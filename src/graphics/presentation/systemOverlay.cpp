@@ -11,6 +11,7 @@
 #include "gpu_blit_shaders/gpu_imgui_hdr_spv.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/presentation/ddsImage.h"
+#include "graphics/presentation/performanceHud.h"
 #include "graphics/presentation/window/hostInput.h"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -1799,7 +1800,8 @@ struct SystemOverlay::Impl {
 		const auto now = Clock::now();
 		if (!has_overlay && !g_trophy_notification_active.load(std::memory_order_acquire) &&
 		    !g_splash_active.load(std::memory_order_acquire) &&
-		    !GetHostInputTouchPadVisualState().enabled) {
+		    !GetHostInputTouchPadVisualState().enabled &&
+		    !g_performance_hud.load(std::memory_order_relaxed)) {
 			return false;
 		}
 		const auto prepared_session = snapshot.session;
@@ -1840,6 +1842,40 @@ struct SystemOverlay::Impl {
 		}
 		DrawTrophyNotification(frame_extent, now);
 		DrawTouchPadCursor(GetHostInputTouchPadVisualState());
+		if (g_performance_hud.load(std::memory_order_relaxed)) {
+			const auto flips = g_guest_flip_count.load(std::memory_order_relaxed);
+			if (hud_sample_time == Clock::time_point {}) {
+				hud_sample_time = now;
+				hud_sample_flips = flips;
+			}
+			const double seconds = std::chrono::duration<double>(now - hud_sample_time).count();
+			if (seconds >= 0.5) {
+				hud_fps = static_cast<double>(flips - hud_sample_flips) / seconds;
+				hud_sample_time = now;
+				hud_sample_flips = flips;
+			}
+			const auto dims = g_guest_flip_extent.load(std::memory_order_relaxed);
+			const auto width = static_cast<uint32_t>(dims >> 32);
+			const auto height = static_cast<uint32_t>(dims);
+			ImGui::SetNextWindowPos({12.0f, 12.0f}, ImGuiCond_Always);
+			ImGui::SetNextWindowBgAlpha(0.75f);
+			constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration |
+			    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
+			    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav;
+			if (ImGui::Begin("##KytyPerformanceHud", nullptr, flags)) {
+				ImGui::Text("Guest flips/s: %.1f", hud_fps);
+				ImGui::Text("Video out: %u x %u -> %u x %u", width, height,
+				            frame_extent.width, frame_extent.height);
+				ImGui::Text("Compiled shader permutations: %llu",
+				            static_cast<unsigned long long>(g_shader_permutations.load(std::memory_order_relaxed)));
+				ImGui::Text("Presentation: %s blit | F10 hide",
+				            g_present_nearest.load(std::memory_order_relaxed) ? "Nearest" : "Linear");
+			}
+			ImGui::End();
+		} else {
+			hud_sample_time = {};
+			hud_fps = 0.0;
+		}
 		ImGui::Render();
 		extent = frame_extent;
 		return true;
@@ -1919,6 +1955,9 @@ struct SystemOverlay::Impl {
 	bool                                        trophy_sound_initialized = false;
 	vk::Extent2D                                extent {};
 	std::chrono::steady_clock::time_point       last_frame;
+	Clock::time_point hud_sample_time {};
+	uint64_t hud_sample_flips = 0;
+	double hud_fps = 0.0;
 };
 
 SystemOverlay::SystemOverlay(GraphicContext& graphics): m_impl(std::make_unique<Impl>(graphics)) {}

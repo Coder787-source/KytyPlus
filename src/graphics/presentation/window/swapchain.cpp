@@ -12,6 +12,7 @@
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/presentation/presenter.h"
+#include "graphics/presentation/performanceHud.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/videoOut.h"
 #include "graphics/presentation/window/windowInternal.h"
@@ -915,9 +916,39 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame* 
 		region.dstOffsets[1].x               = static_cast<int>(m_extent.width);
 		region.dstOffsets[1].y               = static_cast<int>(m_extent.height);
 		region.dstOffsets[1].z               = 1;
-		vk_command.blitImage(source->image.image, vk::ImageLayout::eTransferSrcOptimal,
-		                     m_images[m_image_index], vk::ImageLayout::eTransferDstOptimal, 1,
-		                     &region, vk::Filter::eLinear);
+		const auto requested_filter = Config::GetPresentFilter();
+		const auto features = m_window.graphic_ctx.GetFormatProperties(source->image.format).optimalTilingFeatures;
+		const bool linear_supported = static_cast<bool>(
+		    features & vk::FormatFeatureFlagBits::eSampledImageFilterLinear);
+		const auto filter = requested_filter == Config::PresentFilter::Nearest || !linear_supported
+		                        ? vk::Filter::eNearest : vk::Filter::eLinear;
+		g_present_nearest.store(filter == vk::Filter::eNearest, std::memory_order_relaxed);
+		// The current presenter has no active FSR dispatch or cubic-filter pipeline.
+		// Report the effective path rather than silently treating a setting as implemented.
+		static std::atomic_bool warned_fsr {false};
+		static std::atomic_bool warned_cubic {false};
+		if (Config::GetUpscalerMethod() != Config::UpscalerMethod::Off &&
+		    !warned_fsr.exchange(true, std::memory_order_relaxed)) {
+			PRESENT_PROBE_LOG("Upscaler requested but not active; using presentation blit\n");
+		}
+		if (requested_filter == Config::PresentFilter::Cubic &&
+		    !warned_cubic.exchange(true, std::memory_order_relaxed)) {
+			PRESENT_PROBE_LOG("Cubic presentation unavailable; using supported linear/nearest blit\n");
+		}
+		if (source->image.format == m_format &&
+		    source->image.extent.width == m_extent.width &&
+		    source->image.extent.height == m_extent.height) {
+			vk::ImageCopy copy {};
+			copy.srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+			copy.dstSubresource = copy.srcSubresource;
+			copy.extent = {m_extent.width, m_extent.height, 1};
+			vk_command.copyImage(source->image.image, vk::ImageLayout::eTransferSrcOptimal,
+			                     m_images[m_image_index], vk::ImageLayout::eTransferDstOptimal, copy);
+		} else {
+			vk_command.blitImage(source->image.image, vk::ImageLayout::eTransferSrcOptimal,
+			                     m_images[m_image_index], vk::ImageLayout::eTransferDstOptimal, 1,
+			                     &region, filter);
+		}
 		BeginProbeSample(vk_command, source);
 	} else {
 		const vk::ClearColorValue black {};
@@ -1080,6 +1111,12 @@ void Swapchain::ReleaseProbeBuffer() {
 }
 
 void Swapchain::BeginProbeSample(vk::CommandBuffer command, const Presenter::Frame* source) {
+#if !defined(__APPLE__)
+	// Full-frame GPU readbacks are diagnostic only; avoid synchronous stalls in ordinary gameplay.
+	if (!Config::GraphicsDebugDumpEnabled() && !Config::VulkanValidationEnabled()) {
+		return;
+	}
+#endif
 	if (source == nullptr || source->blank || m_probe_samples >= kPresentCheckMax ||
 	    m_probe_reading) {
 		return;
@@ -1305,6 +1342,9 @@ void Presenter::Present(std::span<const Layer> layers) {
 			m_impl->frames.Release(previous.frame);
 		}
 		previous = layer;
+		if (layer.bus == 0 && layer.frame != nullptr && !layer.frame->blank) {
+			RecordGuestFlip(layer.frame->image.extent.width, layer.frame->image.extent.height);
+		}
 	}
 	m_impl->Present();
 }
@@ -1343,7 +1383,8 @@ void Presenter::Impl::Present() {
 		// is shared with rendering, and it has its own queue_mutex.
 		auto&      command = present_scheduler.BeginCommand();
 		const bool draw_system_overlay =
-		    overlay_visual.active && swapchain.PrepareSystemOverlay();
+		    (overlay_visual.active || g_performance_hud.load(std::memory_order_relaxed)) &&
+		    swapchain.PrepareSystemOverlay();
 		swapchain.RecordPresentCommands(command, layers[0].frame, layers[1],
 		                                draw_system_overlay);
 		const auto tick = swapchain.Submit(present_scheduler);

@@ -18,6 +18,7 @@
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/presentation/renderDoc.h"
 #include "graphics/presentation/systemOverlay.h"
+#include "graphics/presentation/performanceHud.h"
 #include "graphics/presentation/window/hostInput.h"
 #include "graphics/presentation/window/windowInternal.h"
 #include "kytyGitVersion.h"
@@ -463,6 +464,14 @@ void WindowContext::ProcessEvent(double time_s) {
 	    event->key.key == SDLK_F7) {
 		if (event->type == SDL_EVENT_KEY_DOWN && event->key.repeat == 0) {
 			HostInputToggleMouseToJoystick();
+		}
+		return;
+	}
+	if ((event->type == SDL_EVENT_KEY_DOWN || event->type == SDL_EVENT_KEY_UP) &&
+	    event->key.key == SDLK_F10) {
+		if (event->type == SDL_EVENT_KEY_DOWN && event->key.repeat == 0) {
+			g_performance_hud.store(!g_performance_hud.load(std::memory_order_relaxed),
+			                        std::memory_order_relaxed);
 		}
 		return;
 	}
