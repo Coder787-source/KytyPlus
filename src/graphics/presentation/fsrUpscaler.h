@@ -3,7 +3,7 @@
 
 #include "common/common.h"
 #include "graphics/host_gpu/vulkanCommon.h"
-#include "graphics/host_gpu/vulkanInstance.h"
+#include "graphics/host_gpu/graphicContext.h"
 
 #include <mutex>
 #include <utility>
@@ -24,7 +24,7 @@ public:
 
 	// Create compute pipelines, descriptor layouts, and intermediate resources.
 	// Must be called once after the Vulkan device is ready.
-	bool Create(VulkanInstance& gfx);
+	bool Create(GraphicContext& gfx);
 
 	// Destroy all Vulkan resources.
 	void Destroy();
@@ -33,12 +33,13 @@ public:
 	// recorded (not ready, device torn down, resource failure): the caller must then
 	// fall back to the plain blit path. Never crashes on a dying device.
 	// source: guest frame (must be in eTransferSrcOptimal or eShaderReadOnlyOptimal).
-	// dest:   swapchain image (will be transitioned from eUndefined → eTransferDstOptimal → ePresentSrcKHR).
+	// dest: swapchain image already in eTransferDstOptimal; remains in that layout.
+	// src_view is owned by the caller and must outlive the submitted commands.
 	// src_w/h: guest resolution. dst_w/h: FSR output resolution.
 	// present_w/h: actual swapchain resolution (may be smaller than FSR output).
 	// Caller must wait for its frame fence before updating this instance.
 	// sharpness: 0.0–1.0 RCAS strength.
-	bool Dispatch(vk::CommandBuffer cmd, VulkanImage& source, vk::Image dest,
+	bool Dispatch(vk::CommandBuffer cmd, VulkanImage& source, vk::ImageView src_view, vk::Image dest,
 	              vk::Format dest_format,
 	              uint32_t src_w, uint32_t src_h,
 	              uint32_t dst_w, uint32_t dst_h,
@@ -63,7 +64,7 @@ private:
 	bool EnsureResult(uint32_t width, uint32_t height);
 	void DestroyIntermediate(IntermediateImage& img);
 
-	VulkanInstance*      m_gfx   = nullptr;
+	GraphicContext*      m_gfx   = nullptr;
 	bool                 m_ready = false;
 	// KytyPlus: the device handle this instance's pipelines/descriptors were created
 	// on. The window context is a singleton whose vk::Device handle can be swapped by
@@ -114,7 +115,6 @@ private:
 	// The source image may change between frames (guest framebuffer buffering),
 	// so source views are cached per image handle.
 	vk::ImageView m_dst_view = nullptr;
-	std::vector<std::pair<vk::Image, vk::ImageView>> m_src_views;
 	uint32_t m_logged_src_w = 0;
 	uint32_t m_logged_src_h = 0;
 	uint32_t m_logged_dst_w = 0;

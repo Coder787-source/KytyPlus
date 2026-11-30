@@ -52,8 +52,15 @@ FsrUpscaler::~FsrUpscaler() {
 	Destroy();
 }
 
-bool FsrUpscaler::Create(VulkanInstance& gfx) {
+bool FsrUpscaler::Create(GraphicContext& gfx) {
 	m_gfx = &gfx;
+	if (!gfx.device) return false;
+	const auto intermediate = gfx.GetFormatProperties(vk::Format::eR16G16B16A16Sfloat).optimalTilingFeatures;
+	const auto result_format = gfx.GetFormatProperties(vk::Format::eR8G8B8A8Unorm).optimalTilingFeatures;
+	const auto sampled_storage = vk::FormatFeatureFlagBits::eSampledImage | vk::FormatFeatureFlagBits::eStorageImage | vk::FormatFeatureFlagBits::eSampledImageFilterLinear;
+	const auto result_required = sampled_storage | vk::FormatFeatureFlagBits::eBlitSrc;
+	if ((intermediate & sampled_storage) != sampled_storage || (result_format & result_required) != result_required) return false;
+	m_created_device = gfx.device;
 
 	// Sampler: linear filtering, clamp-to-edge.
 	vk::SamplerCreateInfo sampler_info {};
@@ -94,15 +101,12 @@ void FsrUpscaler::Destroy() {
 	// instead of touching objects being destroyed.
 	m_ready = false;
 	if (m_gfx == nullptr) return;
-	auto dev = m_gfx->device;
+	auto dev = m_created_device;
+	if (!dev || dev != m_gfx->device) { m_gfx = nullptr; return; }
 
 	if (m_dst_view != nullptr) { dev.destroyImageView(m_dst_view, nullptr); m_dst_view = nullptr; }
 	DestroyIntermediate(m_intermediate);
 	DestroyIntermediate(m_result);
-	for (auto& [img, view] : m_src_views) {
-		if (view != nullptr) dev.destroyImageView(view, nullptr);
-	}
-	m_src_views.clear();
 	// Both buffers must be destroyed before releasing their shared allocation.
 	if (m_easu_ubo != nullptr) {
 		dev.destroyBuffer(m_easu_ubo, nullptr);
@@ -314,7 +318,7 @@ void FsrUpscaler::DestroyIntermediate(IntermediateImage& img) {
 	auto dev = m_gfx->device;
 	if (img.view != nullptr) dev.destroyImageView(img.view, nullptr);
 	dev.destroyImage(img.image, nullptr);
-	dev.freeMemory(img.memory, nullptr);
+	if (img.memory != nullptr) dev.freeMemory(img.memory, nullptr);
 	img = {};
 }
 
@@ -350,17 +354,20 @@ bool FsrUpscaler::EnsureIntermediate(uint32_t width, uint32_t height) {
 	mem_alloc.allocationSize = mem_req.size;
 	{
 		auto props = m_gfx->GetPhysicalDeviceMemoryProperties();
+		bool found = false;
 		for (uint32_t i = 0; i < props.memoryTypeCount; i++) {
-			if ((mem_req.memoryTypeBits & (1u << i)) &&
-			    (props.memoryTypes[i].propertyFlags & vk::MemoryPropertyFlagBits::eDeviceLocal)) {
+			if (!(mem_req.memoryTypeBits & (1u << i))) continue;
+			if (!found || (props.memoryTypes[i].propertyFlags & vk::MemoryPropertyFlagBits::eDeviceLocal)) {
 				mem_alloc.memoryTypeIndex = i;
-				break;
+				found = true;
 			}
+			if (props.memoryTypes[i].propertyFlags & vk::MemoryPropertyFlagBits::eDeviceLocal) break;
 		}
+		if (!found) return false;
 	}
 	result = dev.allocateMemory(&mem_alloc, nullptr, &m_intermediate.memory);
 	if (result != vk::Result::eSuccess) return false;
-	dev.bindImageMemory(m_intermediate.image, m_intermediate.memory, 0);
+	if (dev.bindImageMemory(m_intermediate.image, m_intermediate.memory, 0) != vk::Result::eSuccess) return false;
 
 	// Create image view.
 	vk::ImageViewCreateInfo view_info {};
@@ -418,17 +425,20 @@ bool FsrUpscaler::EnsureResult(uint32_t width, uint32_t height) {
 	mem_alloc.allocationSize = mem_req.size;
 	{
 		auto props = m_gfx->GetPhysicalDeviceMemoryProperties();
+		bool found = false;
 		for (uint32_t i = 0; i < props.memoryTypeCount; i++) {
-			if ((mem_req.memoryTypeBits & (1u << i)) &&
-			    (props.memoryTypes[i].propertyFlags & vk::MemoryPropertyFlagBits::eDeviceLocal)) {
+			if (!(mem_req.memoryTypeBits & (1u << i))) continue;
+			if (!found || (props.memoryTypes[i].propertyFlags & vk::MemoryPropertyFlagBits::eDeviceLocal)) {
 				mem_alloc.memoryTypeIndex = i;
-				break;
+				found = true;
 			}
+			if (props.memoryTypes[i].propertyFlags & vk::MemoryPropertyFlagBits::eDeviceLocal) break;
 		}
+		if (!found) return false;
 	}
 	result = dev.allocateMemory(&mem_alloc, nullptr, &m_result.memory);
 	if (result != vk::Result::eSuccess) return false;
-	dev.bindImageMemory(m_result.image, m_result.memory, 0);
+	if (dev.bindImageMemory(m_result.image, m_result.memory, 0) != vk::Result::eSuccess) return false;
 
 	vk::ImageViewCreateInfo view_info {};
 	view_info.image            = m_result.image;
@@ -443,7 +453,7 @@ bool FsrUpscaler::EnsureResult(uint32_t width, uint32_t height) {
 	return true;
 }
 
-bool FsrUpscaler::Dispatch(vk::CommandBuffer cmd, VulkanImage& source, vk::Image dest,
+bool FsrUpscaler::Dispatch(vk::CommandBuffer cmd, VulkanImage& source, vk::ImageView src_view, vk::Image dest,
                            vk::Format dest_format,
                            uint32_t src_w, uint32_t src_h,
                            uint32_t dst_w, uint32_t dst_h,
@@ -552,28 +562,8 @@ bool FsrUpscaler::Dispatch(vk::CommandBuffer cmd, VulkanImage& source, vk::Image
 	}
 	dev.unmapMemory(m_easu_ubo_mem);
 
-	// ── Create source image view (for EASU input) ────────────────
-	// Views are cached and reused across frames. They are destroyed only in
-	// Destroy(), never here: the command buffer referencing them is submitted
-	// asynchronously after Dispatch() returns, so destroying them now would be
-	// a use-after-free on the GPU. The source image may change between frames
-	// (guest framebuffer buffering), so views are cached per image handle.
-	vk::ImageView src_view = nullptr;
-	for (const auto& [img, view] : m_src_views) {
-		if (img == source.image) {
-			src_view = view;
-			break;
-		}
-	}
-	if (src_view == nullptr) {
-		vk::ImageViewCreateInfo src_view_info {};
-		src_view_info.image            = source.image;
-		src_view_info.viewType         = vk::ImageViewType::e2D;
-		src_view_info.format           = source.format;
-		src_view_info.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
-		if (dev.createImageView(&src_view_info, nullptr, &src_view) != vk::Result::eSuccess) return false;
-		m_src_views.emplace_back(source.image, src_view);
-	}
+	// The frame pool owns the source view and retires it after its GPU tick.
+	if (!src_view) return false;
 
 	// Create dest image view (for RCAS output → result image).
 	if (m_dst_view == nullptr) {
@@ -800,22 +790,7 @@ bool FsrUpscaler::Dispatch(vk::CommandBuffer cmd, VulkanImage& source, vk::Image
 		              vk::Filter::eLinear);
 	}
 
-	// ── Transition dest: eTransferDstOptimal → ePresentSrcKHR ────
-	{
-		vk::ImageMemoryBarrier barrier {};
-		barrier.sType               = vk::StructureType::eImageMemoryBarrier;
-		barrier.srcAccessMask       = vk::AccessFlagBits::eTransferWrite;
-		barrier.dstAccessMask       = vk::AccessFlagBits::eMemoryRead;
-		barrier.oldLayout           = vk::ImageLayout::eTransferDstOptimal;
-		barrier.newLayout           = vk::ImageLayout::ePresentSrcKHR;
-		barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-		barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-		barrier.image               = dest;
-		barrier.subresourceRange    = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
-		cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
-		                    vk::PipelineStageFlagBits::eAllCommands,
-		                    vk::DependencyFlagBits::eByRegion, 0, nullptr, 0, nullptr, 1, &barrier);
-	}
+	// The caller performs the final swapchain transition and optional overlay.
 
 	if (m_logged_src_w != src_w || m_logged_src_h != src_h ||
 	    m_logged_dst_w != dst_w || m_logged_dst_h != dst_h) {
