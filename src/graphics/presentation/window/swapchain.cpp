@@ -37,11 +37,9 @@ namespace Libs::Graphics {
 
 // Two black screens look identical from the window: the guest never fills the frame it flips, or
 // the frame is filled and the window server never shows it. The probe reports the blank/real split
-// for the whole session, and on Apple it alternates the swapchain image with solid magenta during
-// boot and again over the first real frames, so one run names which side the fault is on.
+// for the whole session. Readback samples are non-destructive and use only supported image usages.
 constexpr uint64_t kPresentProbeLead  = 8;
 constexpr uint64_t kPresentProbeEvery = 600;
-[[maybe_unused]] constexpr uint64_t kPresentProbeCanary = 20;
 
 struct Presenter::Frame {
 	VulkanImage   image;
@@ -372,6 +370,7 @@ private:
 	vk::Extent2D     m_probe_extent {};
 	vk::Format       m_probe_format = vk::Format::eUndefined;
 	bool             m_probe_reading = false;
+	bool             m_probe_destination_supported = false;
 	void             ReleaseProbeBuffer();
 };
 
@@ -515,6 +514,13 @@ void Swapchain::Create() {
 	create_info.imageArrayLayers = 1;
 	create_info.imageUsage =
 	    vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferDst;
+	// Swapchain readback is legal only when the surface supports transfer-source usage.
+	m_probe_destination_supported = static_cast<bool>(
+	    surface.capabilities.supportedUsageFlags & vk::ImageUsageFlagBits::eTransferSrc) &&
+	    static_cast<bool>(swapchain_features & vk::FormatFeatureFlagBits::eTransferSrc);
+	if (m_probe_destination_supported) {
+		create_info.imageUsage |= vk::ImageUsageFlagBits::eTransferSrc;
+	}
 	create_info.imageSharingMode = vk::SharingMode::eExclusive;
 	create_info.preTransform     = transform;
 	create_info.compositeAlpha   = composite;
@@ -863,11 +869,6 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame* 
 		                  source != nullptr ? vk::to_string(source->image.format) : "none",
 		                  overlay.frame != nullptr ? "layer" : "none");
 	}
-#if defined(__APPLE__)
-	const bool canary = (m_probe_presents <= kPresentProbeCanary ||
-	                     (m_probe_real != 0 && m_probe_real <= kPresentProbeCanary)) &&
-	                    m_probe_presents % 2u == 1u;
-#endif
 	auto       vk_command      = command.Handle();
 	const bool draw_overlay    = overlay.frame != nullptr;
 	const bool draw_attachment = draw_overlay || draw_system_overlay;
@@ -924,18 +925,15 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame* 
 		                           &black, 1, &to_transfer.subresourceRange);
 	}
 
-#if defined(__APPLE__)
-	if (canary) {
-		// The image is still in the transfer destination layout the blit above left it in.
-		vk::ClearColorValue magenta {};
-		magenta.float32[0] = 1.0f;
-		magenta.float32[2] = 1.0f;
-		magenta.float32[3] = 1.0f;
-		vk_command.clearColorImage(m_images[m_image_index], vk::ImageLayout::eTransferDstOptimal,
-		                           &magenta, 1, &to_transfer.subresourceRange);
-	}
-#endif
 	ProbeDestination(vk_command, m_images[m_image_index], to_transfer.subresourceRange);
+	if (m_probe_reading) {
+		vk::MemoryBarrier readback {};
+		readback.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
+		readback.dstAccessMask = vk::AccessFlagBits::eHostRead;
+		vk_command.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+		                           vk::PipelineStageFlagBits::eHost, vk::DependencyFlags {}, 1, &readback,
+		                           0, nullptr, 0, nullptr);
+	}
 
 	vk::ImageMemoryBarrier to_present {};
 	to_present.sType               = vk::StructureType::eImageMemoryBarrier;
@@ -1068,16 +1066,17 @@ constexpr uint32_t kPresentCheckMax   = 12;
 
 void Swapchain::ReleaseProbeBuffer() {
 	auto& graphics = m_window.graphic_ctx;
-	if (m_probe_alloc != nullptr) {
-		vmaFreeMemory(graphics.allocator, m_probe_alloc);
-		m_probe_alloc = nullptr;
-	}
 	if (m_probe_buffer != nullptr) {
-		graphics.device.destroyBuffer(m_probe_buffer, nullptr);
-		m_probe_buffer = nullptr;
+		vmaDestroyBuffer(graphics.allocator, m_probe_buffer, m_probe_alloc);
 	}
+	m_probe_alloc = nullptr;
+	m_probe_buffer = nullptr;
 	m_probe_mapped = nullptr;
 	m_probe_size   = 0;
+	m_probe_reading = false;
+	m_probe_src_size = 0;
+	m_probe_dst_size = 0;
+	m_probe_dst_offset = 0;
 }
 
 void Swapchain::BeginProbeSample(vk::CommandBuffer command, const Presenter::Frame* source) {
@@ -1098,9 +1097,11 @@ void Swapchain::BeginProbeSample(vk::CommandBuffer command, const Presenter::Fra
 	}
 	const uint64_t src_size = static_cast<uint64_t>(src_element) * source->image.extent.width *
 	                          source->image.extent.height;
-	const uint64_t dst_size = static_cast<uint64_t>(dst_element) * m_extent.width * m_extent.height;
+	const uint64_t dst_size = m_probe_destination_supported
+	                              ? static_cast<uint64_t>(dst_element) * m_extent.width * m_extent.height
+	                              : 0;
 	const uint64_t dst_offset = Common::AlignUp(src_size, 256ull);
-	if (src_size == 0 || dst_size == 0) {
+	if (src_size == 0) {
 		return;
 	}
 	auto& graphics = m_window.graphic_ctx;
@@ -1181,13 +1182,27 @@ void Swapchain::FinishProbeSample(CommandScheduler& scheduler, uint64_t tick) {
 	}
 	m_probe_reading = false;
 	scheduler.Wait(tick);
+	// HOST_COHERENT is only preferred by the allocator, not guaranteed.
+	if (vmaInvalidateAllocation(m_window.graphic_ctx.allocator, m_probe_alloc, 0,
+	                            VK_WHOLE_SIZE) != VK_SUCCESS) {
+		PRESENT_PROBE_LOG("[present-check] readback invalidation failed\n");
+		return;
+	}
 	const auto* bytes = static_cast<const uint8_t*>(m_probe_mapped);
 	const auto  src   = ProbeContent(bytes, 0, m_probe_src_size);
-	const auto  dst   = ProbeContent(bytes, m_probe_dst_offset, m_probe_dst_size);
 	const auto  at    = [&](uint64_t offset) {
 		return fmt::format("{:02x}{:02x}{:02x}{:02x}", bytes[offset], bytes[offset + 1],
 		                   bytes[offset + 2], bytes[offset + 3]);
 	};
+	if (m_probe_dst_size == 0) {
+		PRESENT_PROBE_LOG("[present-check] real={} src={}x{} {} lit={}/{} hash={:016x} first={} | "
+		                  "dst=unsupported transfer-source usage\n",
+		                  m_probe_real, m_probe_extent.width, m_probe_extent.height,
+		                  vk::to_string(m_probe_format), src.first, m_probe_src_size, src.second,
+		                  at(0));
+		return;
+	}
+	const auto dst = ProbeContent(bytes, m_probe_dst_offset, m_probe_dst_size);
 	PRESENT_PROBE_LOG("[present-check] real={} src={}x{} {} lit={}/{} hash={:016x} first={} | "
 	                  "dst={}x{} {} lit={}/{} hash={:016x} first={}\n",
 	                  m_probe_real, m_probe_extent.width, m_probe_extent.height,
