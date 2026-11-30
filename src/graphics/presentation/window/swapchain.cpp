@@ -12,6 +12,7 @@
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/presentation/presenter.h"
+#include "graphics/presentation/fsrUpscaler.h"
 #include "graphics/presentation/performanceHud.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/videoOut.h"
@@ -350,6 +351,10 @@ private:
 	std::vector<uint64_t>          m_image_acquired_ticks;
 	std::vector<vk::Semaphore>     m_render_complete;
 	std::unique_ptr<SystemOverlay> m_system_overlay;
+	// Each acquired-semaphore slot has private descriptors, UBOs and scratch images.
+	// AcquireNextImage waits for that slot's last submission before reuse.
+	std::vector<std::unique_ptr<FsrUpscaler>> m_spatial_upscalers;
+	std::vector<bool> m_spatial_failed;
 	vk::DescriptorSetLayout        m_overlay_descriptors = nullptr;
 	vk::PipelineLayout             m_overlay_layout      = nullptr;
 	vk::Pipeline                   m_overlay_pipeline    = nullptr;
@@ -582,6 +587,8 @@ void Swapchain::Create() {
 	semaphore_info.sType = vk::StructureType::eSemaphoreCreateInfo;
 	m_image_acquired.resize(m_images.size());
 	m_image_acquired_ticks.assign(m_images.size(), 0);
+	m_spatial_upscalers.resize(m_images.size());
+	m_spatial_failed.assign(m_images.size(), false);
 	m_render_complete.resize(m_images.size());
 	for (size_t i = 0; i < m_images.size(); i++) {
 		RequireVulkanSuccess(
@@ -611,6 +618,8 @@ void Swapchain::Destroy() {
 		RequireVulkanSuccess(m_queue.waitIdle(), "wait for swapchain queue");
 	}
 	ReleaseProbeBuffer();
+	m_spatial_upscalers.clear();
+	m_spatial_failed.clear();
 	if (m_system_overlay != nullptr) {
 		m_system_overlay->ReleaseVulkan();
 	}
@@ -923,34 +932,84 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame* 
 		const auto filter = requested_filter == Config::PresentFilter::Nearest || !linear_supported
 		                        ? vk::Filter::eNearest : vk::Filter::eLinear;
 		g_present_nearest.store(filter == vk::Filter::eNearest, std::memory_order_relaxed);
-		// The current presenter has no active FSR dispatch or cubic-filter pipeline.
-		// Report the effective path rather than silently treating a setting as implemented.
-		static std::atomic_bool warned_fsr {false};
+		const auto method = Config::GetUpscalerMethod();
+		const auto src_width = source->image.extent.width;
+		const auto src_height = source->image.extent.height;
+		const auto dst_width = Config::GetFsrOutputWidth() ? Config::GetFsrOutputWidth() : m_extent.width;
+		const auto dst_height = Config::GetFsrOutputHeight() ? Config::GetFsrOutputHeight() : m_extent.height;
+		const auto limit = m_window.graphic_ctx.GetPhysicalDeviceProperties().limits.maxImageDimension2D;
+		bool spatial = false;
+		// Do not run SDR spatial shaders on HDR frames or downscale through EASU.
+		if (method != Config::UpscalerMethod::Off && !source->blank && !source->hdr && !m_hdr_active &&
+		    linear_supported && dst_width >= src_width && dst_height >= src_height &&
+		    (dst_width > src_width || dst_height > src_height) &&
+		    dst_width <= limit && dst_height <= limit &&
+		    !m_spatial_failed[m_frame_index]) {
+			auto& fsr = m_spatial_upscalers[m_frame_index];
+			if (!fsr) {
+				fsr = std::make_unique<FsrUpscaler>();
+				if (!fsr->Create(m_window.graphic_ctx)) {
+					fsr.reset();
+					m_spatial_failed[m_frame_index] = true;
+				}
+			}
+			if (fsr) {
+				if (!source->view) {
+					vk::ImageViewCreateInfo view {};
+					view.image = source->image.image;
+					view.viewType = vk::ImageViewType::e2D;
+					view.format = source->image.format;
+					view.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+					if (m_window.graphic_ctx.device.createImageView(&view, nullptr, &source->view) !=
+					    vk::Result::eSuccess) {
+						source->view = nullptr;
+					}
+				}
+				if (source->view) {
+					spatial = fsr->Dispatch(vk_command, source->image, source->view,
+					                        m_images[m_image_index], m_format, src_width, src_height,
+					                        dst_width, dst_height, m_extent.width, m_extent.height,
+					                        Config::GetUpscalerSharpness());
+				}
+				if (!spatial) {
+					// Dispatch failure occurs before recording GPU commands.
+					fsr.reset();
+					m_spatial_failed[m_frame_index] = true;
+				}
+			}
+		}
+		g_present_spatial.store(spatial, std::memory_order_relaxed);
+		g_present_upscale_extent.store(spatial ? ((static_cast<uint64_t>(dst_width) << 32) | dst_height) : 0,
+		                               std::memory_order_relaxed);
+		static std::atomic_bool warned_temporal {false};
 		static std::atomic_bool warned_cubic {false};
-		if (Config::GetUpscalerMethod() != Config::UpscalerMethod::Off &&
-		    !warned_fsr.exchange(true, std::memory_order_relaxed)) {
-			PRESENT_PROBE_LOG("Upscaler requested but not active; using presentation blit\n");
+		if (method == Config::UpscalerMethod::Fsr31 &&
+		    !warned_temporal.exchange(true, std::memory_order_relaxed)) {
+			PRESENT_PROBE_LOG("FSR 3.1: no verified guest temporal inputs; using spatial or blit fallback\\n");
 		}
-		if (requested_filter == Config::PresentFilter::Cubic &&
+		if (!spatial && requested_filter == Config::PresentFilter::Cubic &&
 		    !warned_cubic.exchange(true, std::memory_order_relaxed)) {
-			PRESENT_PROBE_LOG("Cubic presentation unavailable; using supported linear/nearest blit\n");
+			PRESENT_PROBE_LOG("Cubic presentation unavailable; using supported linear/nearest blit\\n");
 		}
-		if (source->image.format == m_format &&
-		    source->image.extent.width == m_extent.width &&
-		    source->image.extent.height == m_extent.height) {
-			vk::ImageCopy copy {};
-			copy.srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
-			copy.dstSubresource = copy.srcSubresource;
-			copy.extent = {m_extent.width, m_extent.height, 1};
-			vk_command.copyImage(source->image.image, vk::ImageLayout::eTransferSrcOptimal,
-			                     m_images[m_image_index], vk::ImageLayout::eTransferDstOptimal, copy);
-		} else {
-			vk_command.blitImage(source->image.image, vk::ImageLayout::eTransferSrcOptimal,
-			                     m_images[m_image_index], vk::ImageLayout::eTransferDstOptimal, 1,
-			                     &region, filter);
+		if (!spatial) {
+			if (source->image.format == m_format &&
+			    src_width == m_extent.width && src_height == m_extent.height) {
+				vk::ImageCopy copy {};
+				copy.srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+				copy.dstSubresource = copy.srcSubresource;
+				copy.extent = {m_extent.width, m_extent.height, 1};
+				vk_command.copyImage(source->image.image, vk::ImageLayout::eTransferSrcOptimal,
+				                     m_images[m_image_index], vk::ImageLayout::eTransferDstOptimal, copy);
+			} else {
+				vk_command.blitImage(source->image.image, vk::ImageLayout::eTransferSrcOptimal,
+				                     m_images[m_image_index], vk::ImageLayout::eTransferDstOptimal, 1,
+				                     &region, filter);
+			}
 		}
 		BeginProbeSample(vk_command, source);
 	} else {
+		g_present_spatial.store(false, std::memory_order_relaxed);
+		g_present_upscale_extent.store(0, std::memory_order_relaxed);
 		const vk::ClearColorValue black {};
 		vk_command.clearColorImage(m_images[m_image_index], vk::ImageLayout::eTransferDstOptimal,
 		                           &black, 1, &to_transfer.subresourceRange);

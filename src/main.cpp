@@ -69,7 +69,7 @@ static void PrintUsage() {
 	::printf("  --guest-render-height <num>          Default: 1080; engine may ignore request.\n");
 	::printf("  --fsr-output-width <num>             FSR output width. Default: 3840; 0: window.\n");
 	::printf("  --fsr-output-height <num>            FSR output height. Default: 2160; 0: window.\n");
-	::printf("  --upscaler-method <Off|Fsr1>         Default: Fsr1; Off disables upscaling.\n");
+	::printf("  --upscaler-method <Off|Fsr1|Fsr31>   Default: Fsr1; Fsr31 requires temporal inputs.\n");
 	::printf("  --upscaler-quality <preset>          Default: Performance (1080p to 4K).\n");
 	::printf("  --upscaler-sharpness <0-1>           Default: 0.3.\n");
 	::printf("  --fullscreen                         Run in borderless desktop fullscreen.\n");
@@ -171,15 +171,6 @@ static bool ParseEnum(const std::string& value, E& out) {
 		     std::string(magic_enum::enum_name(enum_value.value())).c_str());
 		out = enum_value.value();
 		return true;
-	}
-	// Deprecated-name migration: Fsr31 was the old (inflated) label for the FSR 1.0
-	// implementation. Map it transparently so configs written against v2.4 keep working.
-	if constexpr (std::is_same_v<E, Config::UpscalerMethod>) {
-		if (value == "Fsr31" || value == "fsr31" || value == "FSR31") {
-			LOGF("Config: deprecated upscaler name '%s' -> 'Fsr1' (FSR 1.0)\n", value.c_str());
-			out = Config::UpscalerMethod::Fsr1;
-			return true;
-		}
 	}
 	// Report the offending value plus the accepted set so the user can fix it.
 	std::string valid = "[";
@@ -507,8 +498,8 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 		return false;
 	}
 	if (!show_help && fsr_output_explicit && options.config.fsr_output_width != 0 &&
-	    options.config.upscaler_method != Config::UpscalerMethod::Fsr1) {
-		::printf("--fsr-output dimensions require --upscaler-method Fsr1\n");
+	    options.config.upscaler_method == Config::UpscalerMethod::Off) {
+		::printf("--fsr-output dimensions require Fsr1 or Fsr31\n");
 		return false;
 	}
 

@@ -382,8 +382,7 @@ static QStringList CreateEmulatorArgs(const Configuration& info) {
 		args << "--guest-render-width" << QString::number(info.guest_render_width);
 		args << "--guest-render-height" << QString::number(info.guest_render_height);
 	}
-	if (info.upscaler_method == Configuration::UpscalerMethod::Fsr1 && info.fsr_output_width > 0 &&
-		    info.fsr_output_height > 0) {
+	if (info.upscaler_method != Configuration::UpscalerMethod::Off) {
 		args << "--fsr-output-width" << QString::number(info.fsr_output_width);
 		args << "--fsr-output-height" << QString::number(info.fsr_output_height);
 	}

@@ -101,7 +101,7 @@ public:
 	enum class PresentMode { Fifo, Mailbox, Immediate };
 	Q_ENUM(PresentMode)
 
-	enum class UpscalerMethod { Off, Fsr1 };
+	enum class UpscalerMethod { Off, Fsr1, Fsr31 };
 	Q_ENUM(UpscalerMethod)
 
 	enum class UpscalerQuality { UltraQuality, Quality, Balanced, Performance };

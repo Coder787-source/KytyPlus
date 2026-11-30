@@ -48,8 +48,9 @@ enum class ResolutionScale { Native, Half, Quarter };
 
 // Upscaling method applied during the final guest->swapchain presentation.
 //   Off   -- plain vkBlitImage (Nearest/Linear per PresentFilter)
-//   Fsr1  -- AMD FSR 1.0-inspired spatial upscaler (EASU + RCAS), works on all Vulkan GPUs
-enum class UpscalerMethod { Off, Fsr1 };
+//   Fsr1  -- spatial EASU + RCAS, with capability-checked blit fallback
+//   Fsr31 -- temporal FSR 3.1 request; spatial fallback when inputs/backend unavailable
+enum class UpscalerMethod { Off, Fsr1, Fsr31 };
 
 // Quality preset for the upscaler. Controls the internal render scale:
 //   UltraQuality -- 77% (barely visible, minimal perf gain)

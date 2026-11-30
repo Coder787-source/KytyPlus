@@ -584,7 +584,7 @@ bool FsrUpscaler::Dispatch(vk::CommandBuffer cmd, VulkanImage& source, vk::Image
 		std::array<vk::ImageMemoryBarrier, 3> barriers {};
 
 		barriers[0].sType               = vk::StructureType::eImageMemoryBarrier;
-		barriers[0].srcAccessMask       = vk::AccessFlagBits::eTransferRead;
+		barriers[0].srcAccessMask       = vk::AccessFlagBits::eTransferRead | vk::AccessFlagBits::eTransferWrite;
 		barriers[0].dstAccessMask       = vk::AccessFlagBits::eShaderRead;
 		barriers[0].oldLayout           = vk::ImageLayout::eTransferSrcOptimal;
 		barriers[0].newLayout           = vk::ImageLayout::eShaderReadOnlyOptimal;
