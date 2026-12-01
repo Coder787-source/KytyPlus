@@ -191,13 +191,33 @@ jobs:
             throw 'Windows distribution ZIP was not created'
           }
 
-      - name: Upload unsigned Windows package to GitHub
+      # SignPath's zip-file configuration examines the GitHub Actions artifact ZIP itself.
+      # Upload the distribution's contents (not a ZIP nested inside the artifact ZIP),
+      # so kyty_emulator.exe and kyty_launcher.exe are at the archive root.
+      - name: Prepare flat Windows files for SignPath
+        if: github.event_name != 'pull_request' && github.repository == 'Coder787-source/KytyPlus'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'KytyPlus-Windows-x64-unsigned.zip'
+          $inputRoot = Join-Path $env:GITHUB_WORKSPACE '_Build/windows/signing-input'
+          if (!(Test-Path -LiteralPath $archive)) { throw 'Unsigned Windows distribution ZIP is missing' }
+          if (Test-Path -LiteralPath $inputRoot) { Remove-Item -LiteralPath $inputRoot -Recurse -Force }
+          New-Item -ItemType Directory -Path $inputRoot -Force | Out-Null
+          Expand-Archive -LiteralPath $archive -DestinationPath $inputRoot -Force
+          foreach ($name in @('kyty_emulator.exe', 'kyty_launcher.exe')) {
+            $file = Join-Path $inputRoot $name
+            if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "SignPath input is missing root-level $name" }
+          }
+          Write-Host 'SignPath input root:'
+          Get-ChildItem -LiteralPath $inputRoot -Force | Select-Object Name, Length
+
+      - name: Upload flat Windows files for SignPath
         id: upload-unsigned-windows
         if: github.event_name != 'pull_request' && github.repository == 'Coder787-source/KytyPlus'
         uses: actions/upload-artifact@v4
         with:
           name: KytyPlus-Windows-x64-unsigned
-          path: ${{ runner.temp }}/KytyPlus-Windows-x64-unsigned.zip
+          path: _Build/windows/signing-input/
           if-no-files-found: error
 
       - name: Sign Windows distribution with SignPath
