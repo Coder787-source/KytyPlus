@@ -1,6 +1,9 @@
 param(
     [Parameter(Mandatory = $true)]
-    [string[]]$Path
+    [string[]]$Path,
+    [Parameter(Mandatory = $true)]
+    [Security.Cryptography.X509Certificates.X509Certificate2]$ExpectedCertificate,
+    [switch]$TestSigning
 )
 
 $ErrorActionPreference = 'Stop'
@@ -90,23 +93,59 @@ public static class KytyPlusWinTrust
 }
 '@
 
-foreach ($file in $Path) {
-    if (!(Test-Path -LiteralPath $file -PathType Leaf)) {
-        throw "Executable to verify does not exist: $file"
+# Read the embedded signer directly. CreateFromSignedFile may wait on network
+# certificate discovery before WinVerifyTrust gets its cache-only flags.
+function Get-EmbeddedSigner([string]$File) {
+    $stream = [IO.File]::OpenRead($File)
+    try {
+        $pe = [Reflection.PortableExecutable.PEReader]::new($stream)
+        $directory = $pe.PEHeaders.PEHeader.CertificateTableDirectory
+        if ($directory.Size -lt 8 -or $directory.RelativeVirtualAddress -le 0 -or
+            ([long]$directory.RelativeVirtualAddress + $directory.Size) -gt $stream.Length) {
+            throw "Missing Authenticode certificate table in $File"
+        }
+        # For the security directory the PE address is a file offset.
+        $stream.Position = $directory.RelativeVirtualAddress
+        $reader = [IO.BinaryReader]::new($stream)
+        $length = $reader.ReadUInt32()
+        $revision = $reader.ReadUInt16()
+        $type = $reader.ReadUInt16()
+        if ($length -le 8 -or $length -gt $directory.Size -or $revision -ne 0x200 -or $type -ne 2) {
+            throw "Invalid WIN_CERTIFICATE in $File"
+        }
+        $cms = [Security.Cryptography.Pkcs.SignedCms]::new()
+        $cms.Decode($reader.ReadBytes([int]$length - 8))
+        if ($cms.SignerInfos.Count -ne 1) { throw "Expected one Authenticode signer in $File" }
+        return $cms.SignerInfos[0].Certificate
+    } finally {
+        if ($pe) { $pe.Dispose() }
+        $stream.Dispose()
     }
+}
 
-    Write-Host "Reading embedded Authenticode signer from $file"
-    $signer = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
-        [System.Security.Cryptography.X509Certificates.X509Certificate]::CreateFromSignedFile($file)
-    )
-    if (!$signer.Thumbprint) {
-        throw "$file has no embedded Authenticode signer certificate"
+$store = $null
+$added = $false
+try {
+    if ($TestSigning) {
+        # Only the certificate fetched independently from the selected test policy
+        # is eligible for temporary trust on this disposable Windows runner.
+        $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root', 'CurrentUser')
+        $store.Open('ReadWrite')
+        if (!$store.Certificates.Contains($ExpectedCertificate)) {
+            $store.Add($ExpectedCertificate)
+            $added = $true
+        }
     }
-
-    Write-Host "Verifying Authenticode signature for $file with WinVerifyTrust (revocation lookups disabled)"
-    $status = [KytyPlusWinTrust]::VerifyFile($file)
-    if ($status -ne 0) {
-        throw "$file Authenticode verification failed: WinVerifyTrust status=$status"
+    foreach ($file in $Path) {
+        $signer = Get-EmbeddedSigner $file
+        if (!$signer -or $signer.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256) -ne $ExpectedCertificate.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256)) {
+            throw "Unexpected Authenticode signer in $file"
+        }
+        $status = [KytyPlusWinTrust]::VerifyFile($file)
+        if ($status -ne 0) { throw "WinVerifyTrust rejected ${file}: $status" }
+        Write-Host "Verified $file with certificate subject $($signer.Subject)"
     }
-    Write-Host "Authenticode signature verified; signer=$($signer.Subject); thumbprint=$($signer.Thumbprint)"
+} finally {
+    if ($added) { $store.Remove($ExpectedCertificate) }
+    if ($store) { $store.Close() }
 }
