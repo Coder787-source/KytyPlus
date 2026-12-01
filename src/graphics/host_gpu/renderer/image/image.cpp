@@ -34,13 +34,28 @@ namespace {
 	}
 }
 
+[[nodiscard]] bool SupportsBlockTexelView(const GraphicContext& graphics, const ImageInfo& info) {
+	if (!info.IsBlock() || !graphics.supports_block_texel_view) {
+		return false;
+	}
+	const auto flags = vk::ImageCreateFlagBits::eMutableFormat |
+	                   vk::ImageCreateFlagBits::eExtendedUsage |
+	                   vk::ImageCreateFlagBits::eBlockTexelViewCompatible;
+	const auto usage = vk::ImageUsageFlagBits::eTransferSrc |
+	                   vk::ImageUsageFlagBits::eTransferDst |
+	                   vk::ImageUsageFlagBits::eSampled;
+	return graphics.GetImageFormatProperties(info.pixel_format, HostImageType(info.type),
+	                                         vk::ImageTiling::eOptimal, usage, flags,
+	                                         nullptr) == vk::Result::eSuccess;
+}
+
 [[nodiscard]] vk::ImageCreateFlags ImageCreateFlags(const GraphicContext& graphics,
                                                    const ImageInfo& info) {
 	vk::ImageCreateFlags flags {};
 	if (DepthAspectTransferFormat(info.pixel_format) == vk::Format::eUndefined) {
 		flags |= vk::ImageCreateFlagBits::eMutableFormat;
 		flags |= vk::ImageCreateFlagBits::eExtendedUsage;
-		if (info.IsBlock() && graphics.supports_block_texel_view) {
+		if (SupportsBlockTexelView(graphics, info)) {
 			flags |= vk::ImageCreateFlagBits::eBlockTexelViewCompatible;
 		}
 	}
@@ -74,7 +89,32 @@ void WarnMissingFormatFeature(vk::Format format, const char* access) {
 	auto usage = vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
 	if (info.IsBlock()) {
 		usage |= vk::ImageUsageFlagBits::eSampled;
-		if (graphics.supports_block_texel_view) {
+		const bool bc5 = info.guest_format == Prospero::BufferFormat::kBc5UNorm ||
+		                 info.guest_format == Prospero::BufferFormat::kBc5SNorm;
+		if (bc5) {
+			const auto flags = ImageCreateFlags(graphics, info);
+			const bool block_view =
+			    static_cast<bool>(flags & vk::ImageCreateFlagBits::eBlockTexelViewCompatible);
+			const bool raw_storage_view = graphics.storage_image_extended_formats_enabled &&
+			    HasFormatFeature(graphics.GetFormatProperties(vk::Format::eR64G64Uint),
+			                     vk::FormatFeatureFlagBits::eStorageImage) &&
+			    graphics.GetImageFormatProperties(vk::Format::eR64G64Uint, HostImageType(info.type),
+			                                      vk::ImageTiling::eOptimal,
+			                                      vk::ImageUsageFlagBits::eStorage, {},
+			                                      nullptr) == vk::Result::eSuccess;
+			if (block_view && raw_storage_view) {
+				// BC5 is two packed 64-bit channel blocks. The storage shader reinterprets each
+				// 128-bit BC5 block as an R64G64_UINT texel through a block-texel-compatible view.
+				usage |= vk::ImageUsageFlagBits::eStorage;
+			} else {
+				static std::atomic_flag warned = ATOMIC_FLAG_INIT;
+				if (!warned.test_and_set(std::memory_order_relaxed)) {
+					Log::WriteToConsoleAndLog(
+					    "note: BC5 storage writes need block-texel views and R64G64_UINT storage-image "
+					    "support; BC5 sampling remains available on this device\n");
+				}
+			}
+		} else if (SupportsBlockTexelView(graphics, info)) {
 			const auto storage = usage | vk::ImageUsageFlagBits::eStorage;
 			if (graphics.GetImageFormatProperties(info.pixel_format, HostImageType(info.type),
 			                                      vk::ImageTiling::eOptimal, storage,
@@ -84,10 +124,6 @@ void WarnMissingFormatFeature(vk::Format format, const char* access) {
 			} else {
 				static std::atomic_flag warned = ATOMIC_FLAG_INIT;
 				if (!warned.test_and_set(std::memory_order_relaxed)) {
-					// This branch is taken for every block image on a device without block-texel
-					// views, whether or not the guest intends to write one, so it cannot claim a
-					// black screen. A guest store to an image created this way is caught later and
-					// reported by ValidateStorageTexture with the descriptor contents.
 					Log::WriteToConsoleAndLog(fmt::format(
 					    "note: this device cannot create block-compressed images with storage "
 					    "access; {} images are created sampled-only\n",
@@ -737,9 +773,17 @@ Image::Image(GraphicContext& graphics, CommandScheduler& scheduler, const ImageI
 	create.usage         = ImageUsageFlags(graphics, info);
 	create.samples       = vulkan_sample_count(info.samples);
 
+	auto query_usage = create.usage;
+	if ((info.guest_format == Prospero::BufferFormat::kBc5UNorm ||
+	     info.guest_format == Prospero::BufferFormat::kBc5SNorm) &&
+	    static_cast<bool>(query_usage & vk::ImageUsageFlagBits::eStorage)) {
+		// EXTENDED_USAGE validates storage through the compatible R64G64_UINT view format,
+		// not through the compressed BC5 base format queried here.
+		query_usage &= ~vk::ImageUsageFlagBits::eStorage;
+	}
 	vk::ImageFormatProperties properties {};
 	if (graphics.GetImageFormatProperties(create.format, create.imageType, create.tiling,
-	                                      create.usage, create.flags,
+	                                      query_usage, create.flags,
 	                                      &properties) != vk::Result::eSuccess ||
 	    !static_cast<bool>(properties.sampleCounts & create.samples)) {
 		EXIT("image format does not support required usage: format=%d type=%d usage=0x%x "

@@ -822,6 +822,7 @@ static bool BuildResourceSpecialization(const ResourcePlan& program, ResourceSna
 	for (uint32_t i = 0; i < specialization.images.size(); i++) {
 		const auto& descriptor = snapshot.images[i];
 		auto&       image      = specialization.images[i];
+		image.bc5_storage_write = false;
 		const auto  base_index = i < program.info.images.size() ? i : image.indirect_root;
 		if (base_index >= program.info.images.size()) {
 			return SpecializationFail(fmt::format("image resource {} has an invalid root", i));
@@ -897,6 +898,19 @@ static bool BuildResourceSpecialization(const ResourcePlan& program, ResourceSna
 			}
 			if (raw_sint_storage || base.atomic) {
 				image.numeric_class = Prospero::TextureNumericClass::Uint;
+			}
+			if (format == Prospero::BufferFormat::kBc5UNorm ||
+			    format == Prospero::BufferFormat::kBc5SNorm) {
+				if (!base.written || base.read || base.atomic ||
+				    image.numeric_class != Prospero::TextureNumericClass::Float ||
+				    image.dimension != Decoder::ImageDimension::Dim2D || image.cube ||
+				    base.mip_mode == ImageMipMode::Dynamic || image.mip_count != 1u ||
+				    descriptor.MsaaDepth()) {
+					return SpecializationFail(
+					    "BC5 storage fallback currently requires a write-only, single-mip, "
+					    "single-sample 2D image");
+				}
+				image.bc5_storage_write = true;
 			}
 		} else if (image.numeric_class == Prospero::TextureNumericClass::Unsupported ||
 		           (base.depth_compare &&

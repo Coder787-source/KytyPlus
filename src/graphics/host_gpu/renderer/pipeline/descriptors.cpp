@@ -557,7 +557,8 @@ TextureBinding RenderExecutor::ResolveTexture(const ShaderRecompiler::IR::ImageR
 		}
 	}
 	const auto raw_sint_format = ShaderRecompiler::IR::RawSignedStorageFormat(resource, format);
-	const auto storage_view_format = resource.atomic64 ? vk::Format::eR64Uint
+	const auto storage_view_format = resource.bc5_storage_write ? vk::Format::eR64G64Uint
+	                                 : resource.atomic64 ? vk::Format::eR64Uint
 	                                 : storage && resource.atomic ? vk::Format::eR32Uint
 	                                 : raw_sint_format != Prospero::BufferFormat::kInvalid
 	                                     ? VulkanFormat(raw_sint_format)
