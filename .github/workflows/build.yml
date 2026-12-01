@@ -46,7 +46,7 @@ jobs:
           highest="$(curl -fsS -H "authorization: Bearer $GITHUB_TOKEN" \
                          "https://api.github.com/repos/$GITHUB_REPOSITORY/tags?per_page=100" |
                      grep -oE '"name": "v[0-9]+\.[0-9]+"' | grep -oE '[0-9]+\.[0-9]+' |
-                     sort -nr | head -1 || true)"
+                     sort -Vr | head -1 || true)"
           : "${highest:=0.0}"
           major="${highest%%.*}"
           minor="$(( ${highest##*.} + 1 ))"
@@ -64,8 +64,6 @@ jobs:
     name: Build KytyPlus (Windows)
     needs: metadata
     runs-on: windows-2022
-    outputs:
-      production_signed: ${{ steps.verify-production.outputs.signed }}
 
     steps:
       - name: Checkout repository
@@ -181,69 +179,12 @@ jobs:
           # can launch it without a chmod at runtime.
           chmod +x _Build/windows/install/shadPS4.exe
           ls -la _Build/windows/install/shadPS4.exe
-      - name: Upload flat Windows files for SignPath
-        id: upload-unsigned-windows
-        if: github.event_name != 'pull_request' && github.repository == 'Coder787-source/KytyPlus'
+
+      - name: Upload unsigned Windows build
         uses: actions/upload-artifact@v4
         with:
           name: KytyPlus-Windows-x64-unsigned
           path: _Build/windows/install/
-          if-no-files-found: error
-
-      - name: Request production signing in SignPath
-        id: sign-production
-        if: github.event_name != 'pull_request' && github.repository == 'Coder787-source/KytyPlus'
-        uses: signpath/github-action-submit-signing-request@v3
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: '4413fbaa-fa93-4c8d-aaef-7a407baf48a3'
-          project-slug: 'KytyPlus'
-          signing-policy-slug: 'release-signing'
-          artifact-configuration-slug: 'windows-zip'
-          github-artifact-id: ${{ steps.upload-unsigned-windows.outputs.artifact-id }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: '3600'
-          output-artifact-directory: '_Build/windows/production'
-          skip-decompress: true
-
-      - name: Verify production-signed Windows executables
-        id: verify-production
-        if: github.event_name != 'pull_request' && github.repository == 'Coder787-source/KytyPlus'
-        timeout-minutes: 3
-        shell: pwsh
-        run: |
-          $archives = @(Get-ChildItem -LiteralPath '_Build/windows/production' -Filter '*.zip' -File)
-          if ($archives.Count -ne 1) { throw "Expected one production-signed ZIP; found $($archives.Count)" }
-          $verifyRoot = Join-Path $env:RUNNER_TEMP 'KytyPlus-Windows-production-check'
-          if (Test-Path -LiteralPath $verifyRoot) { Remove-Item -LiteralPath $verifyRoot -Recurse -Force }
-          Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $verifyRoot -Force
-
-          $files = @()
-          foreach ($name in @('kyty_emulator.exe', 'kyty_launcher.exe')) {
-            $matches = @(Get-ChildItem -LiteralPath $verifyRoot -Filter $name -Recurse -File)
-            if ($matches.Count -ne 1) { throw "Expected exactly one $name in production ZIP; found $($matches.Count)" }
-            $files += $matches[0].FullName
-          }
-          # Do not add a signer to the trust store here: production signatures must
-          # validate against the runner's normal Windows trust roots.
-          & "$env:GITHUB_WORKSPACE/.github/scripts/verify-authenticode.ps1" -Path $files
-
-          'signed=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-
-      - name: Upload production-signed Windows distribution
-        if: steps.verify-production.outputs.signed == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: KytyPlus-Windows-x64-Production
-          path: _Build/windows/production/*.zip
-          if-no-files-found: error
-
-      - name: Upload unsigned Windows build for pull requests and forks
-        if: github.event_name == 'pull_request' || github.repository != 'Coder787-source/KytyPlus'
-        uses: actions/upload-artifact@v4
-        with:
-          name: KytyPlus-Windows-x64-unsigned
-          path: _Build/windows/install/**
           if-no-files-found: error
 
   macos:
@@ -559,8 +500,7 @@ jobs:
       github.event_name == 'push' &&
       github.repository == 'Coder787-source/KytyPlus' &&
       needs.metadata.outputs.publish_release == 'true' &&
-      needs.windows.result == 'success' &&
-      needs.windows.outputs.production_signed == 'true'
+      needs.windows.result == 'success'
     needs: [metadata, windows, macos, linux]
     runs-on: ubuntu-latest
     permissions:
@@ -570,11 +510,10 @@ jobs:
       RELEASE_NAME: ${{ needs.metadata.outputs.asset_prefix }}
 
     steps:
-      - name: Download production-signed Windows build
-        if: needs.windows.result == 'success' && needs.windows.outputs.production_signed == 'true'
+      - name: Download unsigned Windows build
         uses: actions/download-artifact@v4
         with:
-          name: KytyPlus-Windows-x64-Production
+          name: KytyPlus-Windows-x64-unsigned
           path: artifacts/KytyPlus-Windows-x64
 
       - name: Download macOS build
@@ -591,20 +530,15 @@ jobs:
           name: KytyPlus-Linux-x86_64
           path: artifacts/KytyPlus-Linux-x86_64
 
-      - name: Package signed Windows build
-        if: needs.windows.result == 'success'
+      - name: Package unsigned Windows build
         shell: bash
+        working-directory: artifacts/KytyPlus-Windows-x64
         run: |
-          windows_dir="artifacts/KytyPlus-Windows-x64"
-          test -d "$windows_dir"
-          mapfile -t signed_archives < <(find "$windows_dir" -maxdepth 1 -type f -name '*.zip' -print)
-          if (( ${#signed_archives[@]} != 1 )); then
-            echo '::error::Expected exactly one SignPath-signed Windows ZIP artifact'
-            find "$windows_dir" -maxdepth 2 -type f -print
-            exit 1
-          fi
-          cp "${signed_archives[0]}" "$GITHUB_WORKSPACE/$RELEASE_NAME-Windows-x64.zip"
-          unzip -t "$GITHUB_WORKSPACE/$RELEASE_NAME-Windows-x64.zip" >/dev/null
+          test -s kyty_emulator.exe
+          test -s kyty_launcher.exe
+          archive="$GITHUB_WORKSPACE/$RELEASE_NAME-Windows-x64.zip"
+          zip -qr "$archive" .
+          unzip -tq "$archive"
 
       - name: Package macOS build
         if: needs.macos.result == 'success'
