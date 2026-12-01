@@ -64,9 +64,6 @@ jobs:
     name: Build KytyPlus (Windows)
     needs: metadata
     runs-on: windows-2022
-    outputs:
-      signing_policy: ${{ steps.policy.outputs.slug }}
-      signer: ${{ steps.verify.outputs.signer }}
 
     steps:
       - name: Checkout repository
@@ -183,81 +180,19 @@ jobs:
           chmod +x _Build/windows/install/shadPS4.exe
           ls -la _Build/windows/install/shadPS4.exe
 
-      - name: Upload unsigned Windows build
-        id: unsigned
+      - name: Package Windows distribution
+        shell: pwsh
+        run: |
+          $archive = '_Build/windows/KytyPlus-Windows-x64.zip'
+          Compress-Archive -Path '_Build/windows/install/*' -DestinationPath $archive -CompressionLevel Optimal -Force
+          if (!(Test-Path $archive)) { throw 'Windows distribution archive was not created' }
+          Get-Item $archive | Select-Object FullName, Length
+
+      - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: KytyPlus-Windows-x64-unsigned
-          path: _Build/windows/install/
-          if-no-files-found: error
-
-      - name: Select the Windows signing certificate
-        id: policy
-        if: github.event_name != 'pull_request' && github.repository == 'Coder787-source/KytyPlus'
-        shell: pwsh
-        env:
-          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
-        run: |
-          $base = 'https://app.signpath.io/Api/v1/4413fbaa-fa93-4c8d-aaef-7a407baf48a3/Projects/KytyPlus/SigningPolicies'
-          $headers = @{ Authorization = "Bearer $env:SIGNPATH_API_TOKEN" }
-          # This workflow is deliberately test-certificate-only. Never query or fall back
-          # to release-signing, even if a production certificate becomes available.
-          $slug = 'test-signing'
-          $policy = Invoke-RestMethod "$base/$slug" -Headers $headers
-          if ($policy.status -ne 'Valid') { throw "$slug policy is $($policy.status)" }
-          $testCertificate = Invoke-RestMethod "$base/$slug/Certificate" -Headers $headers
-          if ($testCertificate.status -ne 'Valid') { throw "$slug certificate is $($testCertificate.status)" }
-          $headers.Accept = 'application/pkix-cert'
-          $certificatePath = "$env:RUNNER_TEMP/kyty-signer.cer"
-          Invoke-WebRequest "$base/$slug/Certificate/X509Certificate" -Headers $headers -OutFile $certificatePath
-          $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new($certificatePath)
-          $publisher = $certificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
-          if ($publisher -cne 'SignPath') {
-            throw "Test certificate Subject CN must be exactly 'SignPath'; got '$publisher' (Subject: $($certificate.Subject)). Replace the test certificate and associate it with test-signing."
-          }
-          Write-Host "Using test certificate only; verified Subject CN: $publisher"
-          "slug=$slug" >> $env:GITHUB_OUTPUT
-
-      - name: Sign Windows distribution
-        if: steps.policy.outputs.slug != ''
-        uses: signpath/github-action-submit-signing-request@v3
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: '4413fbaa-fa93-4c8d-aaef-7a407baf48a3'
-          project-slug: KytyPlus
-          signing-policy-slug: ${{ steps.policy.outputs.slug }}
-          artifact-configuration-slug: windows-zip
-          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: '3600'
-          skip-decompress: true
-          output-artifact-directory: _Build/windows/signed
-
-      - name: Verify signed emulator and launcher
-        id: verify
-        if: steps.policy.outputs.slug != ''
-        timeout-minutes: 5
-        shell: pwsh
-        env:
-          SIGNING_POLICY: ${{ steps.policy.outputs.slug }}
-        run: |
-          $archives = @(Get-ChildItem _Build/windows/signed -Filter '*.zip' -File)
-          if ($archives.Count -ne 1) { throw 'Expected one signed distribution' }
-          $root = Join-Path $env:RUNNER_TEMP 'kyty-signature-check'
-          [IO.Compression.ZipFile]::ExtractToDirectory($archives[0].FullName, $root, $true)
-          $files = @("$root/kyty_emulator.exe", "$root/kyty_launcher.exe")
-          $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new("$env:RUNNER_TEMP/kyty-signer.cer")
-          & ./.github/scripts/verify-authenticode.ps1 -Path $files -ExpectedCertificate $cert -ExpectedPublisher 'SignPath' -TestSigning:($env:SIGNING_POLICY -eq 'test-signing')
-          $name = $cert.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
-          if ($name -match '[\r\n]' -or !$name) { throw 'Invalid certificate display name' }
-          "signer=$name" >> $env:GITHUB_OUTPUT
-
-      - name: Upload verified Windows distribution
-        if: steps.verify.outputs.signer != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: KytyPlus-Windows-x64-${{ steps.policy.outputs.slug }}
-          path: _Build/windows/signed/*.zip
+          name: KytyPlus-Windows-x64
+          path: _Build/windows/KytyPlus-Windows-x64.zip
           if-no-files-found: error
 
   macos:
@@ -573,8 +508,7 @@ jobs:
       github.event_name == 'push' &&
       github.repository == 'Coder787-source/KytyPlus' &&
       needs.metadata.outputs.publish_release == 'true' &&
-      needs.windows.result == 'success' &&
-      needs.windows.outputs.signer != ''
+      needs.windows.result == 'success'
     needs: [metadata, windows, macos, linux]
     runs-on: ubuntu-latest
     permissions:
@@ -584,10 +518,10 @@ jobs:
       RELEASE_NAME: ${{ needs.metadata.outputs.asset_prefix }}
 
     steps:
-      - name: Download verified Windows build
+      - name: Download Windows build
         uses: actions/download-artifact@v4
         with:
-          name: KytyPlus-Windows-x64-${{ needs.windows.outputs.signing_policy }}
+          name: KytyPlus-Windows-x64
           path: artifacts/KytyPlus-Windows-x64
 
       - name: Download macOS build
@@ -604,7 +538,7 @@ jobs:
           name: KytyPlus-Linux-x86_64
           path: artifacts/KytyPlus-Linux-x86_64
 
-      - name: Package verified Windows build
+      - name: Package Windows build
         shell: bash
         working-directory: artifacts/KytyPlus-Windows-x64
         run: |
@@ -670,10 +604,9 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          WINDOWS_SIGNER: ${{ needs.windows.outputs.signer }}
         run: |
-          title="$RELEASE_TAG (Windows test-signed)"
-          notes="Windows is signed with a self-signed TEST certificate (Subject CN: $WINDOWS_SIGNER). This is not a production-trusted signature; Windows may display an unverified publisher. Do not treat this package as a production-signed release."
+          title="$RELEASE_TAG"
+          notes="The Windows distribution is unsigned. Windows may display security warnings when launching it. Verify the release source before running."
           assets=()
           for artifact in \
             "$RELEASE_NAME-Windows-x64.zip" \
