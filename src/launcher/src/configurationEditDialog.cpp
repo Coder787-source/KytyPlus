@@ -1,4 +1,5 @@
 #include "configurationEditDialog.h"
+#include "responsiveDialog.h"
 
 #include "common/emulatorConfig.h"
 #include "configuration.h"
@@ -126,7 +127,6 @@ ConfigurationEditDialog::ConfigurationEditDialog(Configuration& info, QWidget* p
     : QDialog(parent, Qt::WindowCloseButtonHint), m_ui(new Ui::ConfigurationEditDialog),
       m_info(info) {
 	m_ui->setupUi(this);
-	setMinimumWidth(width());
 	InitGameDirectories();
 	InitControllerMapping();
 	m_ui->controller_group->setVisible(false);
@@ -171,10 +171,12 @@ ConfigurationEditDialog::ConfigurationEditDialog(Configuration& info, QWidget* p
 	        });
 
 	setSizeGripEnabled(true);
-
-	restoreGeometry(g_last_geometry);
-
+	ResponsiveDialog::ScrollTabs(m_ui->settings_tabs);
 	Init(info);
+	if (!g_last_geometry.isEmpty()) {
+		restoreGeometry(g_last_geometry);
+	}
+	ResponsiveDialog::FitToScreen(this);
 }
 
 QByteArray ConfigurationEditDialog::g_last_geometry;
@@ -317,6 +319,7 @@ void ConfigurationEditDialog::Init(const Configuration& info) {
 	m_ui->lineEdit_printf_file->setEnabled(info.printf_direction ==
 	                                       Configuration::LogDirection::File);
 	m_ui->checkBox_profiler->setChecked(info.profiler_enabled);
+	m_ui->checkBox_ps5_pro->setChecked(info.ps5_pro_enabled);
 	ListInit(m_ui->comboBox_upscaler_method, info.upscaler_method);
 	ListInit(m_ui->comboBox_upscaler_quality, info.upscaler_quality);
 	m_ui->horizontalSlider_upscaler_sharpness->setValue(
@@ -431,7 +434,7 @@ void ConfigurationEditDialog::SetGlobalSettings(const QStringList& dirs, const Q
 	m_ui->controller_group->setVisible(true);
 	update_game_directory_buttons();
 	layout()->activate();
-	resize(size().expandedTo(minimumSizeHint()));
+	ResponsiveDialog::FitToScreen(this);
 }
 
 QString ConfigurationEditDialog::GetAddonsDirectory() const {
@@ -524,6 +527,7 @@ static void UpdateInfo(Configuration& info, Ui::ConfigurationEditDialog& ui, boo
 	    TextToEnum<Configuration::LogDirection>(ui.comboBox_printf_direction->currentText());
 	info.printf_output_file = ui.lineEdit_printf_file->text();
 	info.profiler_enabled = ui.checkBox_profiler->isChecked();
+	info.ps5_pro_enabled = ui.checkBox_ps5_pro->isChecked();
 	info.upscaler_method =
 	    TextToEnum<Configuration::UpscalerMethod>(ui.comboBox_upscaler_method->currentText());
 	info.upscaler_quality =
@@ -549,7 +553,7 @@ void ConfigurationEditDialog::save() {
 	for (auto* field: {m_ui->lineEdit_shader_log_folder, m_ui->lineEdit_printf_file,
 	                   m_ui->lineEdit_cmd_dump_folder}) {
 		if (field->isEnabled() && field->text().isEmpty()) {
-			m_ui->settings_tabs->setCurrentWidget(m_ui->debug_tab);
+			for (int i = 0; i < m_ui->settings_tabs->count(); ++i) { if (m_ui->settings_tabs->widget(i)->isAncestorOf(m_ui->debug_tab)) { m_ui->settings_tabs->setCurrentIndex(i); break; } }
 			field->setFocus();
 			break;
 		}

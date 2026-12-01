@@ -583,3 +583,8 @@ labels over “playable.”
 **Why not ship only `kyty_emulator.exe`?**  
 It depends on staged DLLs and data from the install prefix, and GPL requires source availability
 with binaries.
+### Experimental graphics features
+
+- **PS5 Pro mode:** experimental console-mode reporting and AGC compatibility; not native PSSR or a guarantee of Pro-enhanced rendering.
+- **FSR 3.1.3:** Windows x64 builds bundle AMD's official signed Vulkan provider. Genuine temporal upscaling requires verified scene inputs; the spatial fallback is used otherwise. See [FSR 3.1 integration and title-profile discovery](docs/FSR31.md).
+- **Community testing:** report your OS, CPU/GPU, RAM, driver, title ID/version, exact build, settings, FPS, furthest point reached, and emulator logs. Please use legally obtained dumps. In particular, Silent Hill 2's memory-pressure crash and Demon's Souls' low frame rate need verification on additional hardware.

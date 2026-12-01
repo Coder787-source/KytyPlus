@@ -12,6 +12,7 @@ class CommandBuffer;
 class RenderContext;
 struct ImageInfo;
 struct WindowContext;
+struct Fsr31FrameInputs;
 
 class Presenter final {
 public:
@@ -28,7 +29,8 @@ public:
 	KYTY_CLASS_NO_COPY(Presenter);
 
 	[[nodiscard]] Frame&         PrepareFrame(CommandBuffer& command, const ImageInfo& info,
-	                                         bool hdr = false);
+	                                         bool hdr = false,
+                                             const Fsr31FrameInputs* temporal = nullptr);
 	[[nodiscard]] Frame&         PrepareBlankFrame(uint32_t width, uint32_t height, bool opaque,
 	                                               CommandBuffer* producer = nullptr);
 	[[nodiscard]] bool           PresentLastFrame();

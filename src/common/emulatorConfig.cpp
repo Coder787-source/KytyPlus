@@ -57,6 +57,10 @@ void ApplyIgpuDefaults(bool integrated_gpu) {
 	}
 }
 
+bool IsPs5Pro() {
+	return g_config != nullptr && g_config->ps5_pro_enabled;
+}
+
 uint32_t GetScreenWidth() {
 	return g_config->screen_width;
 }

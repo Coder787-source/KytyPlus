@@ -12,6 +12,9 @@
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/presentation/presenter.h"
+#include "graphics/presentation/fsr31Upscaler.h"
+#include "graphics/presentation/fsr31InputCapture.h"
+#include "graphics/presentation/fsr31TitleHook.h"
 #include "graphics/presentation/fsrUpscaler.h"
 #include "graphics/presentation/performanceHud.h"
 #include "graphics/presentation/systemOverlay.h"
@@ -52,6 +55,9 @@ struct Presenter::Frame {
 	bool          busy         = false;
 	bool          hdr          = false;
 	bool          blank        = false;
+	bool          temporal     = false;
+	uint32_t      render_width = 0;
+	uint32_t      render_height = 0;
 
 	void Configure(GraphicContext& graphics, vk::Extent2D extent, vk::Format format);
 	void Transit(vk::CommandBuffer command, vk::ImageLayout layout, vk::AccessFlags2 access);
@@ -420,6 +426,8 @@ struct Presenter::Impl {
 
 	RenderContext&        renderer;
 	WindowContext&        window;
+	Fsr31InputCapture     temporal_capture;
+	Fsr31Upscaler         temporal_upscaler;
 	Swapchain             swapchain;
 	CommandScheduler      present_scheduler;
 	FramePool             frames;
@@ -940,7 +948,7 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame* 
 		const auto limit = m_window.graphic_ctx.GetPhysicalDeviceProperties().limits.maxImageDimension2D;
 		bool spatial = false;
 		// Do not run SDR spatial shaders on HDR frames or downscale through EASU.
-		if (method != Config::UpscalerMethod::Off && !source->blank && !source->hdr && !m_hdr_active &&
+		if (method != Config::UpscalerMethod::Off && !source->temporal && !source->blank && !source->hdr && !m_hdr_active &&
 		    linear_supported && dst_width >= src_width && dst_height >= src_height &&
 		    (dst_width > src_width || dst_height > src_height) &&
 		    dst_width <= limit && dst_height <= limit &&
@@ -978,12 +986,13 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame* 
 				}
 			}
 		}
+		g_present_temporal.store(source->temporal, std::memory_order_relaxed);
 		g_present_spatial.store(spatial, std::memory_order_relaxed);
 		g_present_upscale_extent.store(spatial ? ((static_cast<uint64_t>(dst_width) << 32) | dst_height) : 0,
 		                               std::memory_order_relaxed);
 		static std::atomic_bool warned_temporal {false};
 		static std::atomic_bool warned_cubic {false};
-		if (method == Config::UpscalerMethod::Fsr31 &&
+		if (method == Config::UpscalerMethod::Fsr31 && !source->temporal &&
 		    !warned_temporal.exchange(true, std::memory_order_relaxed)) {
 			PRESENT_PROBE_LOG("FSR 3.1: no verified guest temporal inputs; using spatial or blit fallback\\n");
 		}
@@ -1008,6 +1017,7 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame* 
 		}
 		BeginProbeSample(vk_command, source);
 	} else {
+		g_present_temporal.store(false, std::memory_order_relaxed);
 		g_present_spatial.store(false, std::memory_order_relaxed);
 		g_present_upscale_extent.store(0, std::memory_order_relaxed);
 		const vk::ClearColorValue black {};
@@ -1314,9 +1324,75 @@ Presenter::Presenter(WindowContext& window, uint32_t queue_index)
 
 Presenter::~Presenter() = default;
 
-Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo& info, bool hdr) {
+Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo& info, bool hdr,
+                                          const Fsr31FrameInputs* temporal) {
 	KYTY_PROFILER_FUNCTION();
 	EXIT_IF(buffer.IsInvalid());
+	const auto host_temporal = FsrTitleTakeFrame(buffer.GetScheduler(), info);
+	std::optional<Fsr31FrameInputs> captured;
+	if (Config::GetUpscalerMethod() == Config::UpscalerMethod::Fsr31 && !temporal && !hdr) {
+		Common::LockGuard render_lock(m_impl->renderer.GetMutex());
+		if (m_impl->temporal_capture.Enabled() && m_impl->temporal_upscaler.CanAttempt()) {
+			captured = m_impl->temporal_capture.Capture(buffer, m_impl->renderer.GetTextureCache(), info, host_temporal ? &*host_temporal : nullptr);
+			if (captured) temporal = &*captured;
+		}
+	}
+	if (Config::GetUpscalerMethod() == Config::UpscalerMethod::Fsr31 && temporal && !hdr) {
+		Fsr31Upscaler::Result result;
+		{
+			Common::LockGuard render_lock(m_impl->renderer.GetMutex());
+			buffer.EndRendering();
+			result = m_impl->temporal_upscaler.Dispatch(buffer, *temporal, Config::GetUpscalerSharpness());
+		}
+		if (captured && result == Fsr31Upscaler::Result::DispatchError) m_impl->temporal_capture.Disable();
+		if (result == Fsr31Upscaler::Result::Success) {
+			auto& output = *temporal->output;
+			auto* frame = m_impl->frames.Acquire({output.extent.width, output.extent.height}, output.format);
+			frame->hdr = false;
+			frame->blank = false;
+			frame->temporal = true;
+			frame->render_width = temporal->color->extent.width;
+			frame->render_height = temporal->color->extent.height;
+			Common::LockGuard render_lock(m_impl->renderer.GetMutex());
+			frame->Configure(m_impl->window.graphic_ctx, {output.extent.width, output.extent.height}, output.format);
+			auto& scheduler = buffer.GetScheduler();
+			frame->producer_semaphore = scheduler.GetMasterSemaphore().Handle();
+			frame->producer_tick = scheduler.CurrentTick();
+			auto command = buffer.Handle();
+			frame->Transit(command, vk::ImageLayout::eTransferDstOptimal, vk::AccessFlagBits2::eTransferWrite);
+			vk::ImageMemoryBarrier2 barrier {};
+			barrier.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands;
+			barrier.srcAccessMask = vk::AccessFlagBits2::eMemoryWrite;
+			barrier.dstStageMask = vk::PipelineStageFlagBits2::eTransfer;
+			barrier.dstAccessMask = vk::AccessFlagBits2::eTransferRead;
+			barrier.oldLayout = vk::ImageLayout::eGeneral;
+			barrier.newLayout = vk::ImageLayout::eTransferSrcOptimal;
+			barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			barrier.image = output.image;
+			barrier.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+			vk::DependencyInfo dependency {};
+			dependency.imageMemoryBarrierCount = 1;
+			dependency.pImageMemoryBarriers = &barrier;
+			command.pipelineBarrier2(dependency);
+			vk::ImageCopy copy {};
+			copy.srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+			copy.dstSubresource = copy.srcSubresource;
+			copy.extent = output.extent;
+			command.copyImage(output.image, vk::ImageLayout::eTransferSrcOptimal, frame->image.image,
+			                  vk::ImageLayout::eTransferDstOptimal, copy);
+			barrier.srcStageMask = vk::PipelineStageFlagBits2::eTransfer;
+			barrier.srcAccessMask = vk::AccessFlagBits2::eTransferRead;
+			barrier.dstStageMask = vk::PipelineStageFlagBits2::eAllCommands;
+			barrier.dstAccessMask = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite;
+			barrier.oldLayout = vk::ImageLayout::eTransferSrcOptimal;
+			barrier.newLayout = vk::ImageLayout::eGeneral;
+			command.pipelineBarrier2(dependency);
+			output.state = {barrier.dstStageMask, barrier.dstAccessMask, barrier.newLayout};
+			return *frame;
+		}
+	}
+	m_impl->temporal_upscaler.InvalidateHistory();
 	auto frame_format = info.pixel_format;
 	switch (frame_format) {
 		case vk::Format::eR8G8B8A8Srgb: frame_format = vk::Format::eR8G8B8A8Unorm; break;
@@ -1326,6 +1402,9 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 	auto* frame = m_impl->frames.Acquire({info.extent.width, info.extent.height}, frame_format);
 	frame->hdr   = hdr;
 	frame->blank = false;
+	frame->temporal = false;
+	frame->render_width = info.extent.width;
+	frame->render_height = info.extent.height;
 	Common::LockGuard render_lock(m_impl->renderer.GetMutex());
 	auto&             image = m_impl->ResolveSurface(info);
 	if (image.backing.format == vk::Format::eUndefined) {
@@ -1344,6 +1423,9 @@ Presenter::Frame& Presenter::PrepareBlankFrame(uint32_t width, uint32_t height, 
 	auto*             frame  = m_impl->frames.Acquire({width, height}, format);
 	frame->hdr   = false;
 	frame->blank = true;
+	frame->temporal = false;
+	frame->render_width = width;
+	frame->render_height = height;
 	frame->Configure(m_impl->window.graphic_ctx, {width, height}, format);
 	vk::ClearColorValue clear {};
 	clear.float32[3] = opaque ? 1.0f : 0.0f;
@@ -1402,7 +1484,7 @@ void Presenter::Present(std::span<const Layer> layers) {
 		}
 		previous = layer;
 		if (layer.bus == 0 && layer.frame != nullptr && !layer.frame->blank) {
-			RecordGuestFlip(layer.frame->image.extent.width, layer.frame->image.extent.height);
+			RecordGuestFlip(layer.frame->render_width, layer.frame->render_height);
 		}
 	}
 	m_impl->Present();

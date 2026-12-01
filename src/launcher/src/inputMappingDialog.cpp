@@ -1,4 +1,5 @@
 ﻿#include "inputMappingDialog.h"
+#include "responsiveDialog.h"
 
 #include "controllerPreview.h"
 #include "dualsenseWidget.h"
@@ -351,7 +352,8 @@ InputMappingDialog::InputMappingDialog(const QStringList& mapping, ControllerPre
                                        QWidget* parent)
     : QDialog(parent), m_preview(preview) {
 	setWindowTitle(tr("Controls"));
-	resize(QSize(1360, 780).boundedTo(screen()->availableGeometry().size()));
+	resize(1360, 780);
+	setSizeGripEnabled(true);
 
 	m_bindings        = ParseMapping(mapping);
 	m_custom_bindings = !m_bindings.isEmpty() || mapping.contains(QLatin1String(KEYBOARD_DISABLED));
@@ -389,7 +391,7 @@ InputMappingDialog::InputMappingDialog(const QStringList& mapping, ControllerPre
 	m_sensitivity->setValue(ParseMouseSensitivity(mapping));
 
 	auto* touch_group  = new QGroupBox(tr("Emulated touch pad (shared by both tabs)"), this);
-	auto* touch_layout = new QHBoxLayout(touch_group);
+	auto* touch_layout = new QVBoxLayout(touch_group);
 	touch_layout->addWidget(new QLabel(tr("Particle skin"), touch_group));
 	m_particle_skin = new QComboBox(touch_group);
 	m_particle_skin->setObjectName(QStringLiteral("touchParticleSkin"));
@@ -405,11 +407,10 @@ InputMappingDialog::InputMappingDialog(const QStringList& mapping, ControllerPre
 	                              "image and drawing trail are not shown."));
 	m_touch_cursor->setChecked(!mapping.contains(QLatin1String(TOUCH_CURSOR_OFF)));
 	touch_layout->addWidget(m_touch_cursor);
-	touch_layout->addStretch();
-	touch_layout->addWidget(new QLabel(
-	    tr("Toggle with the touch pad mode key (F6 by default); draw with left mouse / Cross."),
-	    touch_group));
-	layout->addWidget(touch_group);
+	auto* touch_hint = new QLabel(tr("Toggle with the touch pad mode key (F6 by default); draw with left mouse / Cross."), touch_group);
+	touch_hint->setWordWrap(true);
+	touch_layout->addWidget(touch_hint);
+	layout->addWidget(ResponsiveDialog::ScrollContent(touch_group, this));
 	const auto skin_index = m_particle_skin->findData(ParseTouchParticleSkin(mapping));
 	m_particle_skin->setCurrentIndex(skin_index >= 0 ? skin_index : 0);
 
@@ -421,9 +422,9 @@ InputMappingDialog::InputMappingDialog(const QStringList& mapping, ControllerPre
 	defaults->setAutoDefault(false);
 	defaults->setToolTip(tr("Restore the defaults of the current tab."));
 	auto* tip = new QLabel(tr("Tip: right-click a binding to unmap it."), this);
-	auto* footer = new QHBoxLayout;
+	auto* footer = new QVBoxLayout;
+	tip->setWordWrap(true);
 	footer->addWidget(tip);
-	footer->addStretch();
 	footer->addWidget(buttons);
 	layout->addLayout(footer);
 
@@ -437,6 +438,7 @@ InputMappingDialog::InputMappingDialog(const QStringList& mapping, ControllerPre
 	}
 	UpdateButtons();
 	UpdatePreview();
+	ResponsiveDialog::FitToScreen(this);
 }
 
 InputMappingDialog::~InputMappingDialog() {
@@ -527,15 +529,15 @@ QWidget* InputMappingDialog::BuildTab(bool pad) {
 	columns->setColumnStretch(0, 1);
 	columns->setColumnStretch(1, 1);
 	scroll->setWidget(content);
-	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-	scroll->setMinimumWidth(pad ? 640 : 700);
+	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+	scroll->setMinimumWidth(160);
+	columns->setSizeConstraint(QLayout::SetMinimumSize);
 	body->addWidget(scroll, 3);
 
 	if (pad) {
 		m_controller = new DualSenseWidget(page);
 		m_controller->setObjectName(QStringLiteral("controllerDiagram"));
-		m_controller->setMinimumWidth(320);
-		body->addWidget(m_controller, 2);
+		body->addWidget(ResponsiveDialog::ScrollContent(m_controller, page), 2);
 		connect(m_controller, &DualSenseWidget::ControlClicked, this,
 		        [this](const QString& id) {
 			        ChangePadBinding(id == QLatin1String("TouchPadRight") ? QStringLiteral("TouchPad")
@@ -558,8 +560,9 @@ QWidget* InputMappingDialog::BuildTab(bool pad) {
 		m_sensitivity->setSuffix(QStringLiteral("×"));
 		m_sensitivity->setValue(DEFAULT_MOUSE_SENSITIVITY);
 		sensitivity_layout->addWidget(m_sensitivity);
-		sensitivity_layout->addWidget(
-		    new QLabel(tr("F7 in-game toggles mouse movement on the right stick."), page));
+		auto* sensitivity_hint = new QLabel(tr("F7 in-game toggles mouse movement on the right stick."), page);
+		sensitivity_hint->setWordWrap(true);
+		sensitivity_layout->addWidget(sensitivity_hint);
 		sensitivity_layout->addStretch();
 		layout->addLayout(sensitivity_layout);
 

@@ -174,7 +174,8 @@ public:
 #if defined(_WIN32)
 	bool red_zone_protection_enabled = false;
 #endif
-	UpscalerMethod upscaler_method    = UpscalerMethod::Fsr1;
+	bool ps5_pro_enabled = false;
+	UpscalerMethod upscaler_method    = UpscalerMethod::Fsr31;
 	UpscalerQuality upscaler_quality  = UpscalerQuality::Performance;
 	float upscaler_sharpness          = 0.3f;
 	int  guest_render_width           = 0;
@@ -224,6 +225,7 @@ public:
 #if defined(_WIN32)
 		red_zone_protection_enabled = other.red_zone_protection_enabled;
 #endif
+		ps5_pro_enabled    = other.ps5_pro_enabled;
 		upscaler_method    = other.upscaler_method;
 		upscaler_quality   = other.upscaler_quality;
 		upscaler_sharpness = other.upscaler_sharpness;

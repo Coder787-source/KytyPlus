@@ -27,6 +27,11 @@ function(expect_argument_error name expected)
   message(STATUS "PASS: ${name}")
 endfunction()
 
+expect_package_path("default console profile")
+expect_package_path("explicit base profile" --console-model ps5)
+expect_package_path("experimental Trinity profile" --console-model ps5-pro)
+expect_argument_error("reject unknown console model" "invalid console model" --console-model ps6)
+expect_package_path("last model wins" --console-model ps5-pro --console-model ps5)
 expect_package_path("FSR defaults")
 expect_package_path("FSR Off with inherited output dimensions" --upscaler-method Off)
 expect_package_path("FSR Off with explicit window dimensions"

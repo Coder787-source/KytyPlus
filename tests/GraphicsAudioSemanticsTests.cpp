@@ -199,6 +199,18 @@ static void TestPm4PolyOffsetPacketShape() {
 
 int main() {
 	const Config::ConfigOptions defaults;
+	Require(!defaults.ps5_pro_enabled && !Config::IsPs5Pro(), "base console default");
+	Config::Initialize();
+	Config::Load(defaults);
+	Require(!Config::IsPs5Pro(), "base console query");
+	auto pro = defaults;
+	pro.ps5_pro_enabled = true;
+	Config::Load(pro);
+	Require(Config::IsPs5Pro(), "Trinity query enabled");
+	Config::Load(defaults);
+	Require(!Config::IsPs5Pro(), "base console restored");
+	Config::Shutdown();
+	Require(!Config::IsPs5Pro(), "uninitialized query safe");
 	Require(defaults.guest_render_width == 1920 && defaults.guest_render_height == 1080,
 	        "1080p guest resolution request default");
 	Require(defaults.fsr_output_width == 3840 && defaults.fsr_output_height == 2160,

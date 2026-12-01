@@ -654,6 +654,8 @@ endif()
 target_link_libraries(kyty_emulator ${CMAKE_DL_LIBS})
 target_include_directories(kyty_emulator PRIVATE ${inc_headers})
 
+include("${KYTY_SOURCE_DIR}/fidelityfx_bundle.cmake")
+
 clang_tidy_check(kyty_emulator "" "${check_headers}" "${inc_headers}")
 
 include_what_you_use(kyty_emulator "${inc_headers}")

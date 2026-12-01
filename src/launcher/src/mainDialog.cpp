@@ -1,4 +1,5 @@
 #include "mainDialog.h"
+#include "responsiveDialog.h"
 
 #include <functional>
 
@@ -132,7 +133,27 @@ void MainDialogPrivate::Setup(MainDialog* main_dialog) {
 	m_ui->widget->SetMainDialog(main_dialog);
 	m_ui->widget->SetControllerPreview(&m_controller_preview);
 
-	main_dialog->setWindowFlags(Qt::Dialog /*| Qt::MSWindowsFixedSizeDialogHint*/);
+	main_dialog->setWindowFlags(Qt::Dialog | Qt::WindowMinMaxButtonsHint | Qt::WindowCloseButtonHint);
+	main_dialog->setSizeGripEnabled(true);
+	// Only the game browser grows vertically. Keep the status and action
+	// controls at their natural height, even in a maximized window.
+	m_ui->widget->setMinimumSize(0, 120);
+	m_ui->widget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+	m_ui->verticalLayout_3->setStretch(0, 1);
+	m_ui->horizontalLayout_3->setStretch(0, 1);
+	m_ui->verticalLayout_5->setStretch(0, 1);
+	m_ui->verticalLayout_5->setStretch(1, 0);
+	m_ui->verticalLayout_4->setSpacing(4);
+	for (auto* label : {m_ui->label_settings_file, m_ui->label_Interpreter, m_ui->label_Version}) {
+		label->setWordWrap(false);
+		label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+		label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+	}
+	m_ui->check_updates_link->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+	m_ui->check_updates_on_startup->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+	for (auto* button : {m_ui->pushButton_InstallPkg, m_ui->pushButton_LoadGame, m_ui->pushButton_GoToSettings}) {
+		button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+	}
 
 	connect(main_dialog, &MainDialog::Start, this, &MainDialogPrivate::FindInterpreter,
 	        Qt::QueuedConnection);
@@ -171,26 +192,17 @@ void MainDialogPrivate::Setup(MainDialog* main_dialog) {
 	// connect(main_dialog, &MainDialog::Quit, [=]() { m_process.Detach(); });
 
 	m_ui->label_settings_file->setText(tr("Settings file: ") + m_ui->widget->GetSettingsFile());
+	m_ui->label_settings_file->setToolTip(m_ui->label_settings_file->text());
 
 	// KytyPlus: a geometry saved before the minimum size was raised can be too short for
 	// the layout, which makes the tree squeeze over the text labels. A geometry saved while
 	// the launcher was on a larger display also made the window overflow a smaller panel.
 	// Clamp the restored size up to the dialog minimum, then back down to the available
 	// screen work area, so the window always fits and never overlaps its own widgets.
-	const QSize dlg_min = m_main_dialog->minimumSize();
-	if (!g_last_geometry.isEmpty() && m_main_dialog->restoreGeometry(g_last_geometry)) {
-		QSize sz = m_main_dialog->size().expandedTo(dlg_min);
-		QScreen* scr = m_main_dialog->screen() != nullptr ? m_main_dialog->screen()
-		                                                  : QGuiApplication::primaryScreen();
-		if (scr != nullptr) {
-			const QRect avail = scr->availableGeometry();
-			sz.setWidth(qMin(sz.width(), avail.width()));
-			sz.setHeight(qMin(sz.height(), avail.height()));
-		}
-		if (sz != m_main_dialog->size()) {
-			m_main_dialog->resize(sz);
-		}
+	if (!g_last_geometry.isEmpty()) {
+		m_main_dialog->restoreGeometry(g_last_geometry);
 	}
+	ResponsiveDialog::FitToScreen(m_main_dialog);
 	Update();
 }
 
@@ -295,6 +307,8 @@ void MainDialogPrivate::FindInterpreter() {
 	}
 	m_ui->widget->SetRuntimeDirectory(QFileInfo(m_interpreter).absolutePath());
 	m_ui->label_Interpreter->setText(tr("Emulator: ") + m_interpreter);
+	m_ui->label_Interpreter->setToolTip(m_ui->label_Interpreter->text());
+	m_ui->label_Version->setToolTip(m_ui->label_Version->text());
 
 	// Support Explorer's positional path and --open-image <path>.
 	QString startup_image;
@@ -375,6 +389,9 @@ static QStringList CreateEmulatorArgs(const Configuration& info) {
 	args << "--printf-output-file" << info.printf_output_file;
 	args << "--profiler-direction"
 	     << (info.profiler_enabled ? QStringLiteral("Network") : QStringLiteral("None"));
+	if (info.ps5_pro_enabled) {
+		args << "--console-model" << "ps5-pro";
+	}
 	args << "--upscaler-method" << EnumToText(info.upscaler_method);
 	args << "--upscaler-quality" << EnumToText(info.upscaler_quality);
 	args << "--upscaler-sharpness" << QString::number(info.upscaler_sharpness, 'f', 2);

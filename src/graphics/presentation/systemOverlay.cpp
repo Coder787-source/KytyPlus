@@ -1870,14 +1870,17 @@ struct SystemOverlay::Impl {
 				            static_cast<unsigned long long>(g_shader_permutations.load(std::memory_order_relaxed)));
 				const bool spatial = g_present_spatial.load(std::memory_order_relaxed);
 				const auto upscale = g_present_upscale_extent.load(std::memory_order_relaxed);
-				if (spatial) {
+				const bool temporal = g_present_temporal.load(std::memory_order_relaxed);
+				if (temporal) {
+					ImGui::TextUnformatted("FSR 3.1.3 temporal: active");
+				} else if (spatial) {
 					ImGui::Text("Spatial EASU/RCAS: %u x %u", static_cast<uint32_t>(upscale >> 32),
 					            static_cast<uint32_t>(upscale));
 				} else {
 					ImGui::Text("Presentation: %s blit",
 					            g_present_nearest.load(std::memory_order_relaxed) ? "Nearest" : "Linear");
 				}
-				if (Config::GetUpscalerMethod() == Config::UpscalerMethod::Fsr31) {
+				if (Config::GetUpscalerMethod() == Config::UpscalerMethod::Fsr31 && !temporal) {
 					ImGui::TextUnformatted("FSR 3.1 requested; fallback active");
 				}
 				ImGui::TextUnformatted("F10 hide");

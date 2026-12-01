@@ -689,6 +689,12 @@
               <string>KytyPlus</string>
             </attribute>
             <layout class="QFormLayout" name="kytyplus_form">
+              <item row="10" column="0" colspan="2">
+                <widget class="QCheckBox" name="checkBox_ps5_pro">
+                  <property name="text"><string>PS5 Pro (experimental)</string></property>
+                  <property name="toolTip"><string>Enable Trinity guest queries and AGC packet selection. Pro-specific memory, shaders and PSSR are not validated. Keep disabled for PS4.</string></property>
+                </widget>
+              </item>
               <item row="0" column="0">
                 <widget class="QLabel" name="label_upscaler_method">
                   <property name="text">
@@ -831,7 +837,7 @@
                   </property>
                 </widget>
               </item>
-              <item row="3" column="1">
+              <item row="5" column="1">
                 <widget class="QComboBox" name="comboBox_igpu_optimization">
                   <property name="toolTip">
                     <string>Auto: detect integrated GPUs and apply FSR + texture LOD bias. Force: treat this GPU as integrated (useful for testing on discrete GPUs). Off: disable iGPU optimizations.</string>
@@ -858,42 +864,42 @@
                   </property>
                 </widget>
               </item>
-              <item row="5" column="0">
+              <item row="7" column="0">
                 <widget class="QLabel" name="label_present_mode">
                   <property name="text">
                     <string>Present mode:</string>
                   </property>
                 </widget>
               </item>
-              <item row="5" column="1">
+              <item row="7" column="1">
                 <widget class="QComboBox" name="comboBox_present_mode">
                   <property name="toolTip">
                     <string>Vulkan swapchain present mode. FIFO = VSync (default, always available). Mailbox = tear-free low latency (if supported). Immediate = no VSync, lowest latency (may tear).</string>
                   </property>
                 </widget>
               </item>
-              <item row="6" column="0">
+              <item row="8" column="0">
                 <widget class="QLabel" name="label_present_filter">
                   <property name="text">
                     <string>Present filter:</string>
                   </property>
                 </widget>
               </item>
-              <item row="6" column="1">
+              <item row="8" column="1">
                 <widget class="QComboBox" name="comboBox_present_filter">
                   <property name="toolTip">
                     <string>Filter used when stretching the guest frame to the window. Linear = smooth (default). Nearest = sharp pixels. Cubic = highest quality (if the GPU supports it, otherwise falls back to Linear).</string>
                   </property>
                 </widget>
               </item>
-              <item row="7" column="0">
+              <item row="9" column="0">
                 <widget class="QLabel" name="label_aspect_ratio">
                   <property name="text">
                     <string>Aspect ratio:</string>
                   </property>
                 </widget>
               </item>
-              <item row="7" column="1">
+              <item row="9" column="1">
                 <widget class="QComboBox" name="comboBox_aspect_ratio">
                   <property name="toolTip">
                     <string>How the guest frame fits the window. Stretch = fill (default). Fit 16:9 / Fit 4:3 = letterbox/pillarbox bars. Integer = nearest-multiple scaling (sharpest pixels, largest that fits).</string>

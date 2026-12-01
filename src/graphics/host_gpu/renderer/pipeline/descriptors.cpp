@@ -1,4 +1,5 @@
 #include "graphics/host_gpu/renderer/pipeline/descriptors.h"
+#include "graphics/presentation/fsr31TitleHook.h"
 
 #include "common/alignment.h"
 #include "common/assert.h"
@@ -783,6 +784,8 @@ void RenderExecutor::FindBuffers(std::span<PreparedBindings* const> stages) {
 			}
 			size   = clamped;
 			source = {address, size, cache.FindBuffer(address, size)};
+			FsrTitleObserveBuffer(m_context.GetCommandScheduler(), cache, program.shader_hash, resource,
+			                      address, size, metadata.written);
 		}
 	}
 }
@@ -863,6 +866,7 @@ void RenderExecutor::RebindImages(PreparedBindings& prepared) {
 		auto&      image   = texture_cache.GetImage(binding.image_id);
 		const bool storage = binding.desc.type == TextureCache::BindingType::Storage;
 		image.usage.storage |= storage;
+		FsrTitleObserveImage(m_context.GetCommandScheduler(), program.shader_hash, i, image);
 	}
 }
 

@@ -1305,6 +1305,66 @@ void TextureCache::UpdateImage(ImageId id) {
 	RefreshImage(id);
 }
 
+bool TextureCache::CopyFsrInput(CommandBuffer& command, uint64_t address, uint64_t size,
+                                VulkanImage& destination) {
+    if (!GuestRange{address, size}.Valid() || command.IsInvalid() ||
+        &command.GetScheduler() != &m_scheduler || !destination.image) return false;
+    command.EndRendering();
+    std::scoped_lock lock{m_lock};
+    Image* source = nullptr;
+    for (const auto id : FindImagesInRegion(address, size, false)) {
+        auto* candidate = m_slot_images.try_get(id);
+        if (!candidate || !candidate->registered || candidate->depth_id ||
+            candidate->info.data.address != address || candidate->info.data.size != size) continue;
+        auto& backing = candidate->backing;
+        if (!candidate->SafeToDownload() || !backing.image || backing.format != destination.format ||
+            backing.extent.width != destination.extent.width || backing.extent.height != destination.extent.height ||
+            backing.extent.depth != 1 || backing.image_type != vk::ImageType::e2D ||
+            backing.layers != 1 || backing.mip_levels != 1 || backing.samples != 1 ||
+            backing.state.layout == vk::ImageLayout::eUndefined ||
+            !static_cast<bool>(backing.usage & vk::ImageUsageFlagBits::eTransferSrc)) continue;
+        // Multiple exact eligible aliases are ambiguous; never choose one arbitrarily.
+        if (source) return false;
+        source = candidate;
+    }
+    if (!source) return false;
+    TouchImage(*source);
+    const auto aspect = destination.format == vk::Format::eD32Sfloat ?
+        vk::ImageAspectFlagBits::eDepth : vk::ImageAspectFlagBits::eColor;
+    auto cmd = command.Handle();
+    source->Transit(vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead, {}, cmd);
+    vk::ImageMemoryBarrier2 barrier {};
+    barrier.srcStageMask = destination.state.pl_stage;
+    barrier.srcAccessMask = destination.state.access_mask;
+    barrier.dstStageMask = vk::PipelineStageFlagBits2::eTransfer;
+    barrier.dstAccessMask = vk::AccessFlagBits2::eTransferWrite;
+    barrier.oldLayout = destination.state.layout;
+    barrier.newLayout = vk::ImageLayout::eTransferDstOptimal;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = destination.image;
+    barrier.subresourceRange = {aspect, 0, 1, 0, 1};
+    vk::DependencyInfo dependency {};
+    dependency.imageMemoryBarrierCount = 1;
+    dependency.pImageMemoryBarriers = &barrier;
+    cmd.pipelineBarrier2(dependency);
+    vk::ImageCopy copy {};
+    copy.srcSubresource = {aspect, 0, 0, 1};
+    copy.dstSubresource = copy.srcSubresource;
+    copy.extent = destination.extent;
+    cmd.copyImage(source->backing.image, vk::ImageLayout::eTransferSrcOptimal,
+                  destination.image, vk::ImageLayout::eTransferDstOptimal, copy);
+    barrier.srcStageMask = vk::PipelineStageFlagBits2::eTransfer;
+    barrier.srcAccessMask = vk::AccessFlagBits2::eTransferWrite;
+    barrier.dstStageMask = vk::PipelineStageFlagBits2::eComputeShader;
+    barrier.dstAccessMask = vk::AccessFlagBits2::eShaderRead;
+    barrier.oldLayout = vk::ImageLayout::eTransferDstOptimal;
+    barrier.newLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+    cmd.pipelineBarrier2(dependency);
+    destination.state = {barrier.dstStageMask, barrier.dstAccessMask, barrier.newLayout};
+    destination.subresource_states.clear();
+    return true;
+}
+
 ImageId TextureCache::FindImageFromRange(uint64_t address, uint64_t size, bool ensure_valid) {
 	if (!GuestRange {address, size}.Valid()) {
 		return {};

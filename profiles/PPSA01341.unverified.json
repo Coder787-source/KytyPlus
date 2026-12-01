@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "title_id": "PPSA01341",
+  "app_ver": null,
+  "verified": false,
+  "render_width": null,
+  "render_height": null,
+  "reverse_depth": null,
+  "motion_contains_jitter": null,
+  "images": {
+    "color": null,
+    "depth": null,
+    "motion": null,
+    "exposure": null,
+    "reactive": null,
+    "composition": null
+  },
+  "scalars": {
+    "jitter_x": null,
+    "jitter_y": null,
+    "motion_scale_x": null,
+    "motion_scale_y": null,
+    "frame_time_ms": null,
+    "pre_exposure": null,
+    "camera_near": null,
+    "camera_far": null,
+    "vertical_fov": null,
+    "meters_per_unit": null
+  },
+  "history_reset": null
+}

@@ -1323,20 +1323,24 @@ static void* KYTY_SYSV_ABI KernelGetProcParam() {
 static int KYTY_SYSV_ABI KernelIsTrinityMode() {
 	static std::atomic_uint32_t call_count {0};
 
+	const int trinity = Config::IsPs5Pro() ? 1 : 0;
 	auto count = call_count.fetch_add(1, std::memory_order_relaxed);
 	if (count < 8 || (count % 1024) == 0) {
 		PRINT_NAME();
-		LOGF("\tcall = %u, return = 0 (base PS5 mode)\n", count + 1);
+		LOGF("\tcall = %u, return = %d (Trinity mode)\n", count + 1, trinity);
 	}
 
-	return 0;
+	return trinity;
 }
 
 static int KYTY_SYSV_ABI KernelGetOperationMode(int* mode, int* submode) {
 	PRINT_NAME();
 
-	*mode    = 2; // PS5 Base
-	*submode = 0; // None
+	if (mode == nullptr || submode == nullptr) {
+		return KERNEL_ERROR_EFAULT;
+	}
+	*mode    = Config::IsPs5Pro() ? 3 : 2; // Trinity / base PS5
+	*submode = 0; // No low-energy mode
 	LOGF("\t mode = %d, submode = %d\n", *mode, *submode);
 	return OK;
 }

@@ -63,13 +63,14 @@ static void PrintUsage() {
 	    "  --game-patch <json>                  Validated patch plan to apply before entry.\n");
 	::printf("  --install-pkg <pkg>                 Parse/extract a PS4/PS5 .pkg, then exit.\n");
 	::printf("  --addcont-dir <dir>                  Add-ons (DLC) folder (default: none).\n");
+	::printf("  --console-model <ps5|ps5-pro>      Experimental PS5 Pro mode; default: ps5.\n");
 	::printf("  --screen-width <num>                 Window width. Default: 1280.\n");
 	::printf("  --screen-height <num>                Window height. Default: 720.\n");
 	::printf("  --guest-render-width <num>           Engine resolution request. Default: 1920.\n");
 	::printf("  --guest-render-height <num>          Default: 1080; engine may ignore request.\n");
-	::printf("  --fsr-output-width <num>             FSR output width. Default: 3840; 0: window.\n");
-	::printf("  --fsr-output-height <num>            FSR output height. Default: 2160; 0: window.\n");
-	::printf("  --upscaler-method <Off|Fsr1|Fsr31>   Default: Fsr1; Fsr31 requires temporal inputs.\n");
+	::printf("  --fsr-output-width <num>             FSR output width. Default: 0 (window).\n");
+	::printf("  --fsr-output-height <num>            FSR output height. Default: 0 (window).\n");
+	::printf("  --upscaler-method <Off|Fsr1|Fsr31>   Default: Fsr31; spatial fallback without temporal inputs.\n");
 	::printf("  --upscaler-quality <preset>          Default: Performance (1080p to 4K).\n");
 	::printf("  --upscaler-sharpness <0-1>           Default: 0.3.\n");
 	::printf("  --fullscreen                         Run in borderless desktop fullscreen.\n");
@@ -327,6 +328,15 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 				return false;
 			}
 			options.addcont_dir = Common::PathFromUtf8(Common::FixFilenameSlash(value));
+		} else if (arg == "--console-model") {
+			if (value == "ps5") {
+				options.config.ps5_pro_enabled = false;
+			} else if (value == "ps5-pro") {
+				options.config.ps5_pro_enabled = true;
+			} else {
+				::printf("invalid console model: %s (expected ps5 or ps5-pro)\n", value.c_str());
+				return false;
+			}
 		} else if (arg == "--screen-width") {
 			options.config.screen_width = static_cast<uint32_t>(Common::ToInt32(value));
 		} else if (arg == "--screen-height") {
@@ -645,6 +655,10 @@ static int Main(int argc, char* argv[]) {
 		const auto eboot = ResolveEbootHostPath(options.app0_dir, options.elf);
 		const auto platform = DetectPlatform(eboot);
 
+		if (platform == GuestPlatform::Ps4 && options.config.ps5_pro_enabled) {
+			::printf("PS5 Pro mode is not supported by the PS4 backend. Select ps5 or omit --console-model.\n");
+			return 1;
+		}
 		if (platform == GuestPlatform::Ps4 && !options.game_image.empty()) {
 			::printf("IMAGE_MOUNT_ERROR=Direct PS4 image loading is unavailable in the external shadPS4 backend; no files were extracted.\n"); ::fflush(stdout);
 			return 1;
@@ -666,6 +680,11 @@ static int Main(int argc, char* argv[]) {
 		}
 	}
 
+	if (options.config.ps5_pro_enabled) {
+		::printf("Experimental PS5 Pro mode: Trinity queries and AGC packet selection enabled; "
+		         "Pro-specific memory, shaders and PSSR are not validated.\n");
+		::fflush(stdout);
+	}
 	Run(options);
 
 	return 0;

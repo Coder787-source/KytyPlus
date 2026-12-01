@@ -30,10 +30,13 @@ int main(int argc, char** argv) {
 	Check(temp.isValid(), "temporary settings directory");
 	QSettings settings(temp.filePath("settings.ini"), QSettings::IniFormat);
 	Configuration fresh;
+	Check(!fresh.ps5_pro_enabled, "base console is default");
 	Check(fresh.upscaler_method == Configuration::UpscalerMethod::Fsr1 &&
 	          fresh.upscaler_quality == Configuration::UpscalerQuality::Performance &&
 	          fresh.upscaler_sharpness == 0.3f, "fresh launcher FSR defaults");
 	fresh.ReadSettings(&settings);
+	Check(!fresh.ps5_pro_enabled, "legacy settings keep base console");
+	fresh.ps5_pro_enabled = true;
 	Check(fresh.upscaler_method == Configuration::UpscalerMethod::Fsr1 &&
 	          fresh.upscaler_quality == Configuration::UpscalerQuality::Performance &&
 	          fresh.upscaler_sharpness == 0.3f, "missing settings preserve defaults");
@@ -44,11 +47,13 @@ int main(int argc, char** argv) {
 	settings.sync();
 	Configuration loaded;
 	loaded.ReadSettings(&settings);
+	Check(loaded.ps5_pro_enabled, "Trinity preference persisted");
 	Check(loaded.upscaler_method == Configuration::UpscalerMethod::Off &&
 	          loaded.upscaler_quality == Configuration::UpscalerQuality::Balanced &&
 	          loaded.upscaler_sharpness == 0.7f, "explicit user overrides preserved");
 	Configuration copied;
 	copied.CopyEmulatorSettingsFrom(loaded);
+	Check(copied.ps5_pro_enabled, "Trinity preference copied per game");
 	Check(copied.upscaler_method == Configuration::UpscalerMethod::Off,
 	      "copied per-game settings preserve override");
 	std::puts("Launcher configuration regression tests passed");

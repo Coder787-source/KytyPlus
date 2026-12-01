@@ -172,15 +172,15 @@ struct ConfigOptions {
 	bool                   uma_staging_bypass          = false;
 	// --- Upscaler options ---
 	// Upscaling method for the guest->swapchain presentation blit.
-	UpscalerMethod         upscaler_method             = UpscalerMethod::Fsr1;
+	UpscalerMethod         upscaler_method             = UpscalerMethod::Fsr31;
 	// Explicit source/output sizes determine the actual upscale ratio.
 	UpscalerQuality        upscaler_quality            = UpscalerQuality::Performance;
 	// RCAS sharpening strength (0.0 = no sharpening, 1.0 = maximum).
 	float                  upscaler_sharpness          = 0.3f;
 	// FSR result is independent of the window size; smaller displays downsample it.
 	// Zero selects the window extent instead. Ignored when the upscaler is Off.
-	uint32_t               fsr_output_width            = 3840;
-	uint32_t               fsr_output_height           = 2160;
+	uint32_t               fsr_output_width            = 0;
+	uint32_t               fsr_output_height           = 0;
 	// Opt-in native DualSense HID driver (adaptive triggers / lightbar / motion via
 	// libPad). DEFAULT OFF: SDL already handles every standard pad (including a
 	// DualSense), and this driver is unvalidated on hardware, so it is gated behind
@@ -201,6 +201,8 @@ struct ConfigOptions {
 	// specific crash. Applies to the SOFT_* guard macros only; genuine invariant
 	// failures (EXIT_IF/EXIT on invalid internal state) always abort.
 	bool                   strict_unimplemented_enabled = false;
+	// Experimental Trinity profile: opt-in until Pro GPU and memory paths are validated.
+	bool                   ps5_pro_enabled = false;
 	std::vector<std::string> guest_arguments {""};
 };
 
@@ -211,6 +213,7 @@ void Load(const ConfigOptions& cfg);
 // Called once the Vulkan device type is known (see vma.cpp CreateAllocator).
 void ApplyIgpuDefaults(bool integrated_gpu);
 
+bool IsPs5Pro();
 uint32_t GetScreenWidth();
 uint32_t GetScreenHeight();
 uint32_t GetGuestRenderWidth();
