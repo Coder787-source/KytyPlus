@@ -244,15 +244,69 @@ jobs:
           $verifyRoot = Join-Path $env:RUNNER_TEMP 'KytyPlus-Windows-signed-check'
           if (Test-Path -LiteralPath $verifyRoot) { Remove-Item -LiteralPath $verifyRoot -Recurse -Force }
           Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $verifyRoot -Force
+
           foreach ($name in @('kyty_emulator.exe', 'kyty_launcher.exe')) {
             $matches = @(Get-ChildItem -LiteralPath $verifyRoot -Filter $name -Recurse -File)
             if ($matches.Count -ne 1) { throw "Expected exactly one $name in signed ZIP; found $($matches.Count)" }
-            $signature = Get-AuthenticodeSignature -LiteralPath $matches[0].FullName
-            if (!$signature.SignerCertificate -or $signature.Status -notin @('Valid', 'NotTrusted')) {
-              throw "$name has no intact Authenticode signature: $($signature.Status)"
+
+            $file = $matches[0].FullName
+            $signature = Get-AuthenticodeSignature -LiteralPath $file
+            Write-Host "Initial Authenticode result for $name:"
+            $signature | Format-List Status, StatusMessage, SignatureType, SignerCertificate, TimeStamperCertificate | Out-String | Write-Host
+
+            if (!$signature.SignerCertificate) {
+              throw "$name has no embedded Authenticode signer certificate (status=$($signature.Status); detail=$($signature.StatusMessage))"
             }
-            Write-Host "$name signature present; status=$($signature.Status); signer=$($signature.SignerCertificate.Subject)"
+
+            # SignPath's test-signing policy intentionally uses a non-publicly-trusted
+            # development certificate. Trust that exact signer only in this disposable
+            # GitHub runner so Windows can verify the signature digest and code-signing
+            # policy. This is not installed on users' machines and is never used for
+            # production-signature verification.
+            $testSigner = $signature.SignerCertificate
+            $rootStore = [System.Security.Cryptography.X509Certificates.X509Store]::new(
+              [System.Security.Cryptography.X509Certificates.StoreName]::Root,
+              [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser
+            )
+            $addedToRoot = $false
+            try {
+              $rootStore.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+              $existing = $rootStore.Certificates.Find(
+                [System.Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint,
+                $testSigner.Thumbprint,
+                $false
+              )
+              if ($existing.Count -eq 0) {
+                $rootStore.Add($testSigner)
+                $addedToRoot = $true
+              }
+              $rootStore.Close()
+
+              $signature = Get-AuthenticodeSignature -LiteralPath $file
+              $signature | Format-List Status, StatusMessage, SignatureType, SignerCertificate, TimeStamperCertificate | Out-String | Write-Host
+              if ($signature.Status -ne 'Valid') {
+                throw "$name Authenticode verification failed after locally trusting the SignPath test signer: status=$($signature.Status); detail=$($signature.StatusMessage)"
+              }
+              Write-Host "$name Authenticode signature verified; signer=$($signature.SignerCertificate.Subject); thumbprint=$($signature.SignerCertificate.Thumbprint)"
+            }
+            finally {
+              if ($rootStore -and $rootStore.Name) {
+                try { $rootStore.Close() } catch {}
+              }
+              if ($addedToRoot) {
+                $cleanupStore = [System.Security.Cryptography.X509Certificates.X509Store]::new(
+                  [System.Security.Cryptography.X509Certificates.StoreName]::Root,
+                  [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser
+                )
+                try {
+                  $cleanupStore.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+                  $cleanupStore.Remove($testSigner)
+                }
+                finally { $cleanupStore.Close() }
+              }
+            }
           }
+
           $final = Join-Path $env:RUNNER_TEMP 'KytyPlus-Windows-x64.zip'
           Copy-Item -LiteralPath $archives[0].FullName -Destination $final -Force
           if ((Get-FileHash -LiteralPath $final -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $archives[0].FullName -Algorithm SHA256).Hash) {
