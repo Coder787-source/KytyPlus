@@ -7,7 +7,7 @@
 #include <nlohmann/json.hpp>
 #include <array>
 #include <algorithm>
-#include <stdexcept>
+#include <cerrno>
 #include <utility>
 #include <cmath>
 #include <cstdlib>
@@ -49,17 +49,44 @@ struct State {
     std::map<Key,std::vector<uint32_t>> snapshots;
 };
 thread_local State state;
-uint64_t U64(const Json& v) {
-    if (v.is_number_unsigned()) return v.get<uint64_t>();
-    if (!v.is_string()) throw std::runtime_error("expected unsigned integer or hex string");
-    const auto s = v.get<std::string>(); size_t n = 0;
-    if (s.empty() || s.front() == '-') throw std::runtime_error("invalid number");
-    auto value = std::stoull(s,&n,0);
-    if (n != s.size()) throw std::runtime_error("invalid numeric suffix");
-    return value;
+const Json* Find(const Json& j, const char* name) {
+    if (!j.is_object()) return nullptr;
+    const auto it = j.find(name);
+    return it == j.end() ? nullptr : &*it;
 }
-uint32_t U32(const Json& v) { auto n=U64(v); if(n>UINT32_MAX) throw std::runtime_error("integer overflow"); return static_cast<uint32_t>(n); }
-Key ReadKey(const Json& j) { auto k=Key{U64(j.at("shader")),U32(j.at("resource"))}; if(!k.first) throw std::runtime_error("zero shader hash"); return k; }
+bool U64(const Json& v, uint64_t& out) {
+    if (v.is_number_unsigned()) { out = v.get<uint64_t>(); return true; }
+    if (v.is_number_integer()) {
+        const auto n = v.get<int64_t>();
+        if (n < 0) return false;
+        out = static_cast<uint64_t>(n);
+        return true;
+    }
+    if (!v.is_string()) return false;
+    const auto s = v.get<std::string>();
+    if (s.empty() || s.front() == '-') return false;
+    errno = 0;
+    char* end = nullptr;
+    const auto n = std::strtoull(s.c_str(), &end, 0);
+    if (errno == ERANGE || end == s.c_str() || !end || *end != '\0') return false;
+    out = static_cast<uint64_t>(n);
+    return true;
+}
+bool U32(const Json& v, uint32_t& out) {
+    uint64_t n = 0;
+    if (!U64(v, n) || n > UINT32_MAX) return false;
+    out = static_cast<uint32_t>(n);
+    return true;
+}
+bool ReadKey(const Json& j, Key& out) {
+    const auto* shader = Find(j, "shader");
+    const auto* resource = Find(j, "resource");
+    if (!shader || !resource) return false;
+    Key key {};
+    if (!U64(*shader, key.first) || !U32(*resource, key.second) || !key.first) return false;
+    out = key;
+    return true;
+}
 Format Native(vk::Format f) {
     switch (f) {
     case vk::Format::eR8G8B8A8Unorm: return Format::Rgba8;
@@ -71,67 +98,160 @@ Format Native(vk::Format f) {
     default: return Format::None;
     }
 }
-Format ParseFormat(const std::string& f) {
-    if(f=="Rgba8")return Format::Rgba8;
-    if(f=="R32Float")return Format::R32Float;
-    if(f=="D32Float")return Format::D32Float;
-    if(f=="Rg16Float")return Format::Rg16Float;
-    if(f=="Rg32Float")return Format::Rg32Float;
-    if(f=="R8Mask")return Format::R8Mask;
-    throw std::runtime_error("unsupported image format");
+bool ParseFormat(const std::string& f, Format& out) {
+    if (f == "Rgba8") out = Format::Rgba8;
+    else if (f == "R32Float") out = Format::R32Float;
+    else if (f == "D32Float") out = Format::D32Float;
+    else if (f == "Rg16Float") out = Format::Rg16Float;
+    else if (f == "Rg32Float") out = Format::Rg32Float;
+    else if (f == "R8Mask") out = Format::R8Mask;
+    else return false;
+    return true;
 }
-ScalarRule ReadRule(const Json& j, bool allow_literal) {
-    ScalarRule r;
-    if (allow_literal && j.contains("verified_constant")) {
-        r.literal=true; r.value=j.at("verified_constant").get<float>();
-        if(!std::isfinite(r.value))throw std::runtime_error("invalid scalar");
+bool ReadRule(const Json& j, bool allow_literal, ScalarRule& out) {
+    ScalarRule rule;
+    const auto* constant = Find(j, "verified_constant");
+    if (allow_literal && constant) {
+        if (!constant->is_number()) return false;
+        rule.literal = true;
+        rule.value = constant->get<float>();
+        if (!std::isfinite(rule.value)) return false;
     } else {
-        r.key=ReadKey(j); r.offset=U64(j.at("offset"));
-        if(r.offset%4 || r.offset>65532)throw std::runtime_error("invalid scalar offset");
+        const auto* offset = Find(j, "offset");
+        if (!offset || !ReadKey(j, rule.key) || !U64(*offset, rule.offset) ||
+            rule.offset % 4 || rule.offset > 65532) return false;
     }
-    return r;
+    out = rule;
+    return true;
+}
+bool ReadBool(const Json& j, const char* name, bool& out) {
+    const auto* v = Find(j, name);
+    if (!v || !v->is_boolean()) return false;
+    out = v->get<bool>();
+    return true;
+}
+bool ReadString(const Json& j, const char* name, std::string& out) {
+    const auto* v = Find(j, name);
+    if (!v || !v->is_string()) return false;
+    out = v->get<std::string>();
+    return true;
+}
+bool ReadNumber(const Json& j, const char* name, uint32_t& out) {
+    const auto* v = Find(j, name);
+    return v && U32(*v, out);
 }
 bool Init() {
     if (state.initialized) return state.trace || state.valid;
-    const char* trace=std::getenv("KYTY_FSR31_TRACE");
-    const char* profile=std::getenv("KYTY_FSR31_TITLE_PROFILE");
-    if ((!trace || !*trace) && (!profile || !*profile)) {state.initialized=true;return false;}
-    if (!Loader::SystemContentParamSfoGetString("TITLE_ID",&state.title) ||
-        !Loader::SystemContentParamSfoGetString("APP_VER",&state.version)) return false;
-    state.initialized=true;
+    const char* trace = std::getenv("KYTY_FSR31_TRACE");
+    const char* profile = std::getenv("KYTY_FSR31_TITLE_PROFILE");
+    if ((!trace || !*trace) && (!profile || !*profile)) {
+        state.initialized = true;
+        return false;
+    }
+    if (!Loader::SystemContentParamSfoGetString("TITLE_ID", &state.title) ||
+        !Loader::SystemContentParamSfoGetString("APP_VER", &state.version)) return false;
+    state.initialized = true;
     // This hook is intentionally restricted to the title in issue #17.
-    if(state.title!="PPSA01341")return false;
-    if(trace && *trace) {
-        state.log.open(trace,std::ios::out|std::ios::trunc);state.trace=bool(state.log);
-        if (const char* shader=std::getenv("KYTY_FSR31_TRACE_SHADER")) {
-            try { state.trace_shader=U64(Json(std::string(shader))); } catch(...) {}
+    if (state.title != "PPSA01341") return false;
+    if (trace && *trace) {
+        state.log.open(trace, std::ios::out | std::ios::trunc);
+        state.trace = bool(state.log);
+        if (const char* shader = std::getenv("KYTY_FSR31_TRACE_SHADER")) {
+            uint64_t value = 0;
+            if (U64(Json(std::string(shader)), value)) state.trace_shader = value;
         }
     }
-    if(profile && *profile)try {
-        std::ifstream f(profile); Json j; f>>j;
-        if(j.at("title_id")!=state.title || j.at("app_ver")!=state.version ||
-           j.at("schema")!=1 || j.at("verified")!=true) throw std::runtime_error("profile not verified for this title/build");
-        state.width=U32(j.at("render_width"));state.height=U32(j.at("render_height"));
-        if(!state.width||!state.height)throw std::runtime_error("invalid render dimensions");
-        state.flags=(j.at("reverse_depth").get<bool>()?ReverseDepth:0u)|
-                    (j.at("motion_contains_jitter").get<bool>()?MotionContainsJitter:0u);
-        for(size_t i=0;i<Roles.size();++i) {
-            const auto& images=j.at("images");
-            if(!images.contains(Roles[i]) || images.at(Roles[i]).is_null()) {if(i<3)throw std::runtime_error("missing required image");continue;}
-            const auto& r=images.at(Roles[i]);state.image_rules[i]={ReadKey(r),ParseFormat(r.at("format").get<std::string>()),true};
+    if (profile && *profile) {
+        const auto log_profile_error = [&](const char* reason) {
+            if (state.trace) state.log << Json{{"profile_error", reason}}.dump() << '\n';
+        };
+        std::ifstream f(profile);
+        if (!f) {
+            log_profile_error("cannot open title profile");
+            return state.trace;
         }
-        for(size_t i=0;i<Names.size();++i) {
+        // Parse in non-throwing mode: this project builds with C++ exceptions disabled.
+        const Json j = Json::parse(f, nullptr, false);
+        if (j.is_discarded() || !j.is_object()) {
+            log_profile_error("invalid profile JSON");
+            return state.trace;
+        }
+        std::string title_id, app_ver;
+        uint32_t schema = 0;
+        bool verified = false;
+        if (!ReadString(j, "title_id", title_id) || title_id != state.title ||
+            !ReadString(j, "app_ver", app_ver) || app_ver != state.version ||
+            !ReadNumber(j, "schema", schema) || schema != 1 ||
+            !ReadBool(j, "verified", verified) || !verified) {
+            log_profile_error("profile identity, schema, or verification flag mismatch");
+            return state.trace;
+        }
+        if (!ReadNumber(j, "render_width", state.width) ||
+            !ReadNumber(j, "render_height", state.height) ||
+            !state.width || !state.height) {
+            log_profile_error("invalid render dimensions");
+            return state.trace;
+        }
+        bool reverse_depth = false, motion_contains_jitter = false;
+        if (!ReadBool(j, "reverse_depth", reverse_depth) ||
+            !ReadBool(j, "motion_contains_jitter", motion_contains_jitter)) {
+            log_profile_error("invalid depth or motion-vector flags");
+            return state.trace;
+        }
+        state.flags = (reverse_depth ? ReverseDepth : 0u) |
+                      (motion_contains_jitter ? MotionContainsJitter : 0u);
+        const auto* images = Find(j, "images");
+        if (!images || !images->is_object()) {
+            log_profile_error("missing image bindings");
+            return state.trace;
+        }
+        for (size_t i = 0; i < Roles.size(); ++i) {
+            const auto* r = Find(*images, Roles[i]);
+            if (!r || r->is_null()) {
+                if (i < 3) {
+                    log_profile_error("missing required color, depth, or motion image");
+                    return state.trace;
+                }
+                continue;
+            }
+            Key key {};
+            std::string format_name;
+            Format format = Format::None;
+            if (!ReadKey(*r, key) || !ReadString(*r, "format", format_name) ||
+                !ParseFormat(format_name, format)) {
+                log_profile_error("invalid image binding");
+                return state.trace;
+            }
+            state.image_rules[i] = {key, format, true};
+        }
+        const auto* scalars = Find(j, "scalars");
+        if (!scalars || !scalars->is_object()) {
+            log_profile_error("missing scalar bindings");
+            return state.trace;
+        }
+        for (size_t i = 0; i < Names.size(); ++i) {
+            const auto* value = Find(*scalars, Names[i]);
             // Jitter and frame timing must be real per-frame values, never literal defaults.
-            state.rules[i]=ReadRule(j.at("scalars").at(Names[i]),i!=0&&i!=1&&i!=4);
+            if (!value || !ReadRule(*value, i != 0 && i != 1 && i != 4, state.rules[i])) {
+                log_profile_error("invalid or missing scalar binding");
+                return state.trace;
+            }
         }
-        state.reset_rule=ReadRule(j.at("history_reset"),false);
-        state.reset_mask=U32(j.at("history_reset").at("mask"));
-        if(!state.reset_mask)throw std::runtime_error("reset mask is zero");
-        state.valid=true;
-    } catch(const std::exception& e) {
-        if(state.trace)state.log<<Json{{"profile_error",e.what()}}.dump()<<'\n';
+        const auto* history_reset = Find(j, "history_reset");
+        ScalarRule reset_rule {};
+        if (!history_reset || !ReadRule(*history_reset, false, reset_rule)) {
+            log_profile_error("invalid history reset binding");
+            return state.trace;
+        }
+        state.reset_rule = reset_rule;
+        if (!ReadNumber(*history_reset, "mask", state.reset_mask) || !state.reset_mask) {
+            state.reset_rule.reset();
+            log_profile_error("invalid history reset mask");
+            return state.trace;
+        }
+        state.valid = true;
     }
-    return state.trace||state.valid;
+    return state.trace || state.valid;
 }
 bool Enter(CommandScheduler& scheduler) {
     if(!Init())return false;
