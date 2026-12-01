@@ -251,7 +251,7 @@ jobs:
 
             $file = $matches[0].FullName
             $signature = Get-AuthenticodeSignature -LiteralPath $file
-            Write-Host "Initial Authenticode result for $name:"
+            Write-Host "Initial Authenticode result for ${name}:"
             $signature | Format-List Status, StatusMessage, SignatureType, SignerCertificate, TimeStamperCertificate | Out-String | Write-Host
 
             if (!$signature.SignerCertificate) {
