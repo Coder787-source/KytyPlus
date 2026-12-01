@@ -322,26 +322,23 @@ vk::ImageView Image::FindView(const ImageViewInfo& view_info) {
 		normalized.aspect = vk::ImageAspectFlagBits::eStencil;
 	}
 	normalized.usage = is_storage ? vk::ImageUsageFlagBits::eStorage : vk::ImageUsageFlags {};
-	const bool bc5_storage = is_storage &&
-	    (info.guest_format == Prospero::BufferFormat::kBc5UNorm ||
-	     info.guest_format == Prospero::BufferFormat::kBc5SNorm);
+	const bool bc5_storage = is_storage && Prospero::IsBc5Format(info.guest_format);
 	if (bc5_storage) {
-		const auto features = m_graphics.GetFormatProperties(vk::Format::eR64G64Uint);
+		const auto features = m_graphics.GetFormatProperties(normalized.format);
 		const bool valid =
 		    static_cast<bool>(image.flags & vk::ImageCreateFlagBits::eBlockTexelViewCompatible) &&
 		    static_cast<bool>(image.usage & vk::ImageUsageFlagBits::eStorage) &&
-		    m_graphics.storage_image_extended_formats_enabled &&
-		    normalized.format == vk::Format::eR64G64Uint && normalized.level_count == 1 &&
+		    normalized.format == vk::Format::eR32G32B32A32Uint && normalized.level_count == 1 &&
 		    normalized.layer_count == 1 &&
 		    static_cast<bool>(features.optimalTilingFeatures &
 		                      vk::FormatFeatureFlagBits::eStorageImage);
 		if (!valid) {
 			EXIT("BC5 storage view is unsupported: image_usage=0x%x image_flags=0x%x "
-			     "view_format=%d mip_count=%u layer_count=%u extended_formats=%d\n",
+			     "view_format=%d mip_count=%u layer_count=%u\n",
 			     static_cast<vk::ImageUsageFlags::MaskType>(image.usage),
 			     static_cast<vk::ImageCreateFlags::MaskType>(image.flags),
 			     static_cast<int>(normalized.format), normalized.level_count,
-			     normalized.layer_count, m_graphics.storage_image_extended_formats_enabled);
+			     normalized.layer_count);
 		}
 	}
 	for (const auto& cached: views) {

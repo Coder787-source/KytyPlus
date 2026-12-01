@@ -19979,18 +19979,6 @@ private:
     m_runtime_context.maintenance8_enabled = true;
     m_runtime_context.attachment_feedback_loop_enabled = m_rasterization_supported;
     m_runtime_context.provoking_vertex_last_enabled = m_rasterization_supported;
-    const vk::PhysicalDeviceImageFormatInfo2 block_texel_view_info{
-        .format = vk::Format::eBc1RgbaUnormBlock,
-        .type = vk::ImageType::e2D,
-        .tiling = vk::ImageTiling::eOptimal,
-        .usage = vk::ImageUsageFlagBits::eSampled,
-        .flags = vk::ImageCreateFlagBits::eBlockTexelViewCompatible,
-    };
-    const auto block_texel_view_props =
-        m_physical_device.getImageFormatProperties2(block_texel_view_info);
-    m_runtime_context.supports_block_texel_view =
-        block_texel_view_props.result == vk::Result::eSuccess;
-
     VmaVulkanFunctions functions{};
     functions.vkGetInstanceProcAddr =
         VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr;

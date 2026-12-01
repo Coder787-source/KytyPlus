@@ -39,6 +39,10 @@ struct RenderTargetFormatEncoding {
 
 enum class TextureNumericClass { Unsupported, Float, Uint, Sint };
 
+[[nodiscard]] constexpr bool IsBc5Format(BufferFormat format) {
+	return format == BufferFormat::kBc5UNorm || format == BufferFormat::kBc5SNorm;
+}
+
 RenderTargetFormatEncoding ResolveRenderTargetFormat(ChannelLayout layout, ChannelType type);
 uint32_t                   NumBytesPerElement(BufferFormat format);
 uint32_t                   BlockCompressedBytesPerBlock(BufferFormat format);

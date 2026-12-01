@@ -320,6 +320,7 @@ void ValidateStorageTexture(const ShaderRecompiler::IR::ImageResource& resource,
 	const bool raw_float_atomic = format == Prospero::BufferFormat::k32Float && uint_resource &&
 	                              resource.atomic && !resource.atomic64;
 	const bool format_ok =
+	    (Prospero::IsBc5Format(format) && uint_resource && !resource.read && !resource.atomic) ||
 	    raw_sint_storage || raw_float_atomic ||
 	    (numeric_class != Prospero::TextureNumericClass::Unsupported &&
 	     numeric_class != Prospero::TextureNumericClass::Sint &&
@@ -557,7 +558,7 @@ TextureBinding RenderExecutor::ResolveTexture(const ShaderRecompiler::IR::ImageR
 		}
 	}
 	const auto raw_sint_format = ShaderRecompiler::IR::RawSignedStorageFormat(resource, format);
-	const auto storage_view_format = resource.bc5_storage_write ? vk::Format::eR64G64Uint
+	const auto storage_view_format = storage && Prospero::IsBc5Format(format) ? vk::Format::eR32G32B32A32Uint
 	                                 : resource.atomic64 ? vk::Format::eR64Uint
 	                                 : storage && resource.atomic ? vk::Format::eR32Uint
 	                                 : raw_sint_format != Prospero::BufferFormat::kInvalid

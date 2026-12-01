@@ -1,8 +1,6 @@
 param(
     [Parameter(Mandatory = $true)]
-    [string[]]$Path,
-
-    [switch]$TrustEmbeddedSigner
+    [string[]]$Path
 )
 
 $ErrorActionPreference = 'Stop'
@@ -105,52 +103,10 @@ foreach ($file in $Path) {
         throw "$file has no embedded Authenticode signer certificate"
     }
 
-    $addedToRoot = $false
-    if ($TrustEmbeddedSigner) {
-        # The SignPath test policy uses a development certificate. Trust only that
-        # exact certificate in this disposable runner, never on end-user machines.
-        $rootStore = [System.Security.Cryptography.X509Certificates.X509Store]::new(
-            [System.Security.Cryptography.X509Certificates.StoreName]::Root,
-            [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser
-        )
-        try {
-            $rootStore.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
-            $existing = $rootStore.Certificates.Find(
-                [System.Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint,
-                $signer.Thumbprint,
-                $false
-            )
-            if ($existing.Count -eq 0) {
-                $rootStore.Add($signer)
-                $addedToRoot = $true
-            }
-        }
-        finally {
-            $rootStore.Close()
-        }
+    Write-Host "Verifying Authenticode signature for $file with WinVerifyTrust (revocation lookups disabled)"
+    $status = [KytyPlusWinTrust]::VerifyFile($file)
+    if ($status -ne 0) {
+        throw "$file Authenticode verification failed: WinVerifyTrust status=$status"
     }
-
-    try {
-        Write-Host "Verifying Authenticode signature for $file with WinVerifyTrust (revocation lookups disabled)"
-        $status = [KytyPlusWinTrust]::VerifyFile($file)
-        if ($status -ne 0) {
-            throw "$file Authenticode verification failed: WinVerifyTrust status=$status"
-        }
-        Write-Host "Authenticode signature verified; signer=$($signer.Subject); thumbprint=$($signer.Thumbprint)"
-    }
-    finally {
-        if ($addedToRoot) {
-            $cleanupStore = [System.Security.Cryptography.X509Certificates.X509Store]::new(
-                [System.Security.Cryptography.X509Certificates.StoreName]::Root,
-                [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser
-            )
-            try {
-                $cleanupStore.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
-                $cleanupStore.Remove($signer)
-            }
-            finally {
-                $cleanupStore.Close()
-            }
-        }
-    }
+    Write-Host "Authenticode signature verified; signer=$($signer.Subject); thumbprint=$($signer.Thumbprint)"
 }

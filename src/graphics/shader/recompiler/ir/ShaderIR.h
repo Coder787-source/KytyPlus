@@ -157,8 +157,6 @@ struct ImageResource {
 	uint32_t                      shader_swizzle    = ShaderImageIdentitySwizzle;
 	bool                          read              = false;
 	bool                          written           = false;
-	// BC5 write-only storage images are exposed as raw R64G64_UINT block texels.
-	bool                          bc5_storage_write = false;
 	bool                          atomic            = false;
 	bool                          atomic64          = false;
 	bool                          unfiltered_access_only = true;

@@ -1164,6 +1164,53 @@ void TestMixedSamplerVariantsShareRuntimeDescriptor() {
         "sampler variants retained stale or duplicated descriptors after refresh");
 }
 
+void TestBc5StorageSpecialization() {
+  using namespace Libs::Graphics::ShaderRecompiler::IR;
+  using F = Libs::Graphics::Prospero::BufferFormat;
+  using N = Libs::Graphics::Prospero::TextureNumericClass;
+  Program program;
+  program.stage = Libs::Graphics::ShaderType::Compute;
+  program.srt_plan_complete = program.resource_tracking_complete = true;
+  program.user_data_count = 1u;
+  auto &block = AddValueBlock(program);
+  DescriptorSource source;
+  source.dword_count = 8u;
+  source.dwords.fill(Value(0u));
+  source.dwords[0] = Value(0x100u);
+  source.dwords[1] = Value(&block.AppendNewInst(ValueOpcode::GetUserData, {Value(ScalarReg(0))}));
+  constexpr auto swizzle = Libs::Graphics::DstSel(5, 4, 1, 0);
+  source.dwords[3] = Value(swizzle | (3u << 16u) |
+      (uint32_t(Libs::Graphics::Prospero::ImageType::kColor2D) << 28u));
+  program.descriptor_sources.push_back(source);
+  program.info.images.push_back({.source = 0u, .resource_class = ImageResourceClass::Storage,
+      .dimension = Libs::Graphics::ShaderRecompiler::Decoder::ImageDimension::Dim2D, .written = true});
+  auto plan = ExtractResourcePlan(program);
+  std::array<uint32_t, 1> data{};
+  const SrtRuntime runtime{.user_data = data};
+  ResourceSnapshot snapshot;
+  ResourceSpecialization specialization;
+  for (auto format : {F::kBc5UNorm, F::kBc5SNorm}) {
+    data[0] = uint32_t(format) << 20u;
+    auto &image = plan.info.images[0];
+    image.resource_class = ImageResourceClass::Storage;
+    image.read = false;
+    image.written = true;
+    Check(MaterializeResources(plan, runtime, snapshot, specialization) &&
+              specialization.images[0].numeric_class == N::Uint &&
+              specialization.images[0].mip_count == 1,
+          "BC5 static storage view must address one mip as four unsigned words");
+    ApplyResourceSpecialization(program, specialization);
+    Check(program.info.images[0].numeric_class == N::Uint,
+          "BC5 storage shader did not receive the unsigned descriptor class");
+    image.resource_class = ImageResourceClass::Sampled;
+    image.read = true;
+    image.written = false;
+    Check(MaterializeResources(plan, runtime, snapshot, specialization) &&
+              specialization.images[0].numeric_class == N::Float,
+          "BC5 sampling must retain normalized floating-point results");
+  }
+}
+
 void TestSignedStorageSpecialization() {
   using namespace Libs::Graphics::ShaderRecompiler::IR;
   using F = Libs::Graphics::Prospero::BufferFormat;
@@ -1335,6 +1382,7 @@ int main() {
   TestEmptyScalarBufferSpecialization();
   TestMixedSamplerVariantsShareRuntimeDescriptor();
   TestSignedStorageSpecialization();
+  TestBc5StorageSpecialization();
   for (const bool mixed : {false, true}) TestIndirectImageSamplerClasses(mixed);
   std::puts("ResourceMaterializationTests: all cases passed");
   return 0;

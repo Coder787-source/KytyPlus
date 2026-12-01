@@ -36,8 +36,6 @@ struct GraphicContext {
 	bool                               provoking_vertex_last_enabled         = false;
 	bool                               maintenance8_enabled                  = false;
 	bool                               image_view_min_lod_enabled            = false;
-	bool                               supports_block_texel_view              = false;
-	bool                               storage_image_extended_formats_enabled = false;
 	bool                                      mesh_shader_enabled                   = false;
 	vk::PhysicalDeviceMeshShaderPropertiesEXT mesh_shader_properties                = {};
 	uint32_t                           subgroup_size                         = 0;

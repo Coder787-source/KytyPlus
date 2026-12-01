@@ -121,9 +121,8 @@ uint32_t ImageType(EmitterState& state, const IR::ImageResource& image) {
 		EXIT("invalid image resource class");
 	}
 	const auto& info = ImageDimensionInfoFor(image.dimension);
-	const auto  scalar_type = image.bc5_storage_write || image.atomic64
-	                              ? TypeU64(state)
-	                              : ImageScalarType(state, image.numeric_class);
+	const auto  scalar_type =
+	    image.atomic64 ? TypeU64(state) : ImageScalarType(state, image.numeric_class);
 	return state.builder.Type(spv::OpTypeImage, scalar_type,
 	                          info.spirv_dimension, image.depth_compare ? 1u : 0u, info.arrayed,
 	                          info.multisampled, sampled, format);
@@ -219,24 +218,6 @@ void EmitStorageImageWrite(EmitterState& state, uint32_t resource, uint32_t mip_
 	EXIT_IF(image.resource_class != IR::ImageResourceClass::Storage);
 	if (!image.atomic) {
 		state.builder.RequireCapability(spv::CapabilityStorageImageWriteWithoutFormat);
-	}
-	if (image.bc5_storage_write) {
-		// The guest supplies four 32-bit words per BC5 block. Reinterpret those exact bits
-		// as two 64-bit unsigned channels so Vulkan stores the 128-bit block losslessly.
-		const auto u64_type = TypeU64(state);
-		const auto pair_type = state.builder.Type(spv::OpTypeVector, u64_type, 2u);
-		const auto pair = state.builder.AllocateId();
-		state.builder.AddFunction(spv::OpBitcast, pair_type, pair, texel);
-		const auto first = state.builder.AllocateId();
-		const auto second = state.builder.AllocateId();
-		state.builder.AddFunction(spv::OpCompositeExtract, u64_type, first, pair, 0u);
-		state.builder.AddFunction(spv::OpCompositeExtract, u64_type, second, pair, 1u);
-		const auto zero = state.builder.Constant(spv::OpConstantNull, u64_type);
-		const auto texel_type = state.builder.Type(spv::OpTypeVector, u64_type, 4u);
-		const auto raw_texel = state.builder.AllocateId();
-		state.builder.AddFunction(spv::OpCompositeConstruct, texel_type, raw_texel,
-		                          first, second, zero, zero);
-		texel = raw_texel;
 	}
 	const auto EmitWrite = [&](uint32_t mip) {
 		state.builder.AddFunction(spv::OpImageWrite, LoadImageDescriptor(state, resource, mip, array_index),

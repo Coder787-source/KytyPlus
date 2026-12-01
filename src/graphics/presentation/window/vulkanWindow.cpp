@@ -624,10 +624,6 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 	device_features.depthClamp  = VK_TRUE;
 #endif
 	device_features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
-	device_features.shaderStorageImageExtendedFormats =
-	    supported_features2.features.shaderStorageImageExtendedFormats;
-	graphics.storage_image_extended_formats_enabled =
-	    device_features.shaderStorageImageExtendedFormats == VK_TRUE;
 	device_features.shaderImageGatherExtended            = VK_TRUE;
 	device_features.independentBlend                     = VK_TRUE;
 	device_features.dualSrcBlend                         = VK_TRUE;
@@ -1051,18 +1047,6 @@ void WindowContext::CreateVulkan() {
 	const auto& device_properties = graphic_ctx.GetPhysicalDeviceProperties();
 
 	LOGF("Select device: %s\n", device_properties.deviceName.data());
-
-	const vk::PhysicalDeviceImageFormatInfo2 block_texel_view_info {
-	    .format = vk::Format::eBc1RgbaUnormBlock,
-	    .type = vk::ImageType::e2D,
-	    .tiling = vk::ImageTiling::eOptimal,
-	    .usage = vk::ImageUsageFlagBits::eSampled,
-	    .flags = vk::ImageCreateFlagBits::eBlockTexelViewCompatible,
-	};
-	const auto block_texel_view_props =
-	    graphic_ctx.physical_device.getImageFormatProperties2(block_texel_view_info);
-	graphic_ctx.supports_block_texel_view = block_texel_view_props.result == vk::Result::eSuccess;
-	LOGF("Block Texel View support: %s\n", graphic_ctx.supports_block_texel_view ? "Yes" : "No");
 
 	{
 		auto available_extensions = EnumerateVulkan<vk::ExtensionProperties>(

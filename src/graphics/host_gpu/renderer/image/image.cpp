@@ -34,33 +34,23 @@ namespace {
 	}
 }
 
-[[nodiscard]] bool SupportsBlockTexelView(const GraphicContext& graphics, const ImageInfo& info) {
-	if (!info.IsBlock() || !graphics.supports_block_texel_view) {
-		return false;
-	}
-	const auto flags = vk::ImageCreateFlagBits::eMutableFormat |
-	                   vk::ImageCreateFlagBits::eExtendedUsage |
-	                   vk::ImageCreateFlagBits::eBlockTexelViewCompatible;
-	const auto usage = vk::ImageUsageFlagBits::eTransferSrc |
-	                   vk::ImageUsageFlagBits::eTransferDst |
-	                   vk::ImageUsageFlagBits::eSampled;
-	return graphics.GetImageFormatProperties(info.pixel_format, HostImageType(info.type),
-	                                         vk::ImageTiling::eOptimal, usage, flags,
-	                                         nullptr) == vk::Result::eSuccess;
-}
-
 [[nodiscard]] vk::ImageCreateFlags ImageCreateFlags(const GraphicContext& graphics,
                                                    const ImageInfo& info) {
 	vk::ImageCreateFlags flags {};
+	if (info.IsVolume()) flags |= vk::ImageCreateFlagBits::e2DArrayCompatible;
 	if (DepthAspectTransferFormat(info.pixel_format) == vk::Format::eUndefined) {
 		flags |= vk::ImageCreateFlagBits::eMutableFormat;
 		flags |= vk::ImageCreateFlagBits::eExtendedUsage;
-		if (SupportsBlockTexelView(graphics, info)) {
-			flags |= vk::ImageCreateFlagBits::eBlockTexelViewCompatible;
+		if (info.IsBlock()) {
+			const auto block_flags = flags | vk::ImageCreateFlagBits::eBlockTexelViewCompatible;
+			const auto usage = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc |
+			                   vk::ImageUsageFlagBits::eTransferDst;
+			if (graphics.GetImageFormatProperties(info.pixel_format, HostImageType(info.type),
+			                                      vk::ImageTiling::eOptimal, usage, block_flags,
+			                                      nullptr) == vk::Result::eSuccess) {
+				flags = block_flags;
+			}
 		}
-	}
-	if (info.IsVolume()) {
-		flags |= vk::ImageCreateFlagBits::e2DArrayCompatible;
 	}
 	return flags;
 }
@@ -85,40 +75,18 @@ void WarnMissingFormatFeature(vk::Format format, const char* access) {
 	}
 }
 
-[[nodiscard]] vk::ImageUsageFlags ImageUsageFlags(GraphicContext& graphics, const ImageInfo& info) {
+[[nodiscard]] vk::ImageUsageFlags ImageUsageFlags(GraphicContext& graphics, const ImageInfo& info,
+                                                  vk::ImageCreateFlags flags) {
 	auto usage = vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
 	if (info.IsBlock()) {
 		usage |= vk::ImageUsageFlagBits::eSampled;
-		const bool bc5 = info.guest_format == Prospero::BufferFormat::kBc5UNorm ||
-		                 info.guest_format == Prospero::BufferFormat::kBc5SNorm;
-		if (bc5) {
-			const auto flags = ImageCreateFlags(graphics, info);
-			const bool block_view =
-			    static_cast<bool>(flags & vk::ImageCreateFlagBits::eBlockTexelViewCompatible);
-			const bool raw_storage_view = graphics.storage_image_extended_formats_enabled &&
-			    HasFormatFeature(graphics.GetFormatProperties(vk::Format::eR64G64Uint),
-			                     vk::FormatFeatureFlagBits::eStorageImage) &&
-			    graphics.GetImageFormatProperties(vk::Format::eR64G64Uint, HostImageType(info.type),
-			                                      vk::ImageTiling::eOptimal,
-			                                      vk::ImageUsageFlagBits::eStorage, {},
-			                                      nullptr) == vk::Result::eSuccess;
-			if (block_view && raw_storage_view) {
-				// BC5 is two packed 64-bit channel blocks. The storage shader reinterprets each
-				// 128-bit BC5 block as an R64G64_UINT texel through a block-texel-compatible view.
-				usage |= vk::ImageUsageFlagBits::eStorage;
-			} else {
-				static std::atomic_flag warned = ATOMIC_FLAG_INIT;
-				if (!warned.test_and_set(std::memory_order_relaxed)) {
-					Log::WriteToConsoleAndLog(
-					    "note: BC5 storage writes need block-texel views and R64G64_UINT storage-image "
-					    "support; BC5 sampling remains available on this device\n");
-				}
-			}
-		} else if (SupportsBlockTexelView(graphics, info)) {
+		const bool view_supports_storage = !Prospero::IsBc5Format(info.guest_format) ||
+		    HasFormatFeature(graphics.GetFormatProperties(vk::Format::eR32G32B32A32Uint),
+		                     vk::FormatFeatureFlagBits::eStorageImage);
+		if ((flags & vk::ImageCreateFlagBits::eBlockTexelViewCompatible) && view_supports_storage) {
 			const auto storage = usage | vk::ImageUsageFlagBits::eStorage;
 			if (graphics.GetImageFormatProperties(info.pixel_format, HostImageType(info.type),
-			                                      vk::ImageTiling::eOptimal, storage,
-			                                      ImageCreateFlags(graphics, info),
+			                                      vk::ImageTiling::eOptimal, storage, flags,
 			                                      nullptr) == vk::Result::eSuccess) {
 				usage = storage;
 			} else {
@@ -770,20 +738,12 @@ Image::Image(GraphicContext& graphics, CommandScheduler& scheduler, const ImageI
 	create.format        = info.pixel_format;
 	create.tiling        = vk::ImageTiling::eOptimal;
 	create.initialLayout = vk::ImageLayout::eUndefined;
-	create.usage         = ImageUsageFlags(graphics, info);
+	create.usage         = ImageUsageFlags(graphics, info, create.flags);
 	create.samples       = vulkan_sample_count(info.samples);
 
-	auto query_usage = create.usage;
-	if ((info.guest_format == Prospero::BufferFormat::kBc5UNorm ||
-	     info.guest_format == Prospero::BufferFormat::kBc5SNorm) &&
-	    static_cast<bool>(query_usage & vk::ImageUsageFlagBits::eStorage)) {
-		// EXTENDED_USAGE validates storage through the compatible R64G64_UINT view format,
-		// not through the compressed BC5 base format queried here.
-		query_usage &= ~vk::ImageUsageFlagBits::eStorage;
-	}
 	vk::ImageFormatProperties properties {};
 	if (graphics.GetImageFormatProperties(create.format, create.imageType, create.tiling,
-	                                      query_usage, create.flags,
+	                                      create.usage, create.flags,
 	                                      &properties) != vk::Result::eSuccess ||
 	    !static_cast<bool>(properties.sampleCounts & create.samples)) {
 		EXIT("image format does not support required usage: format=%d type=%d usage=0x%x "
