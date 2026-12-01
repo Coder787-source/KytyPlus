@@ -904,7 +904,7 @@ static bool BuildResourceSpecialization(const ResourcePlan& program, ResourceSna
 				if (!base.written || base.read || base.atomic ||
 				    image.numeric_class != Prospero::TextureNumericClass::Float ||
 				    image.dimension != Decoder::ImageDimension::Dim2D || image.cube ||
-				    base.mip_mode == ImageMipMode::Dynamic || image.mip_count != 1u ||
+				    base.mip_mode == ImageMipMode::Dynamic ||
 				    descriptor.MsaaDepth()) {
 					return SpecializationFail(
 					    "BC5 storage fallback currently requires a write-only, single-mip, "
