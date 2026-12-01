@@ -179,10 +179,77 @@ jobs:
           # can launch it without a chmod at runtime.
           chmod +x _Build/windows/install/shadPS4.exe
           ls -la _Build/windows/install/shadPS4.exe
-      - name: Upload Windows artifacts
+      - name: Package unsigned Windows distribution
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'KytyPlus-Windows-x64-unsigned.zip'
+          if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive -Force }
+          Compress-Archive -Path '_Build/windows/install/*' -DestinationPath $archive -CompressionLevel Optimal
+          if (!(Test-Path -LiteralPath $archive) -or (Get-Item -LiteralPath $archive).Length -eq 0) {
+            throw 'Windows distribution ZIP was not created'
+          }
+
+      - name: Upload unsigned Windows package to GitHub
+        id: upload-unsigned-windows
+        if: github.event_name != 'pull_request' && github.repository == 'Coder787-source/KytyPlus'
+        uses: actions/upload-artifact@v4
+        with:
+          name: KytyPlus-Windows-x64-unsigned
+          path: ${{ runner.temp }}/KytyPlus-Windows-x64-unsigned.zip
+          if-no-files-found: error
+
+      - name: Sign Windows distribution with SignPath
+        id: sign-windows
+        if: github.event_name != 'pull_request' && github.repository == 'Coder787-source/KytyPlus'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: '4413fbaa-fa93-4c8d-aaef-7a407baf48a3'
+          project-slug: 'KytyPlus'
+          signing-policy-slug: 'test-signing'
+          artifact-configuration-slug: 'windows-zip'
+          github-artifact-id: ${{ steps.upload-unsigned-windows.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: '_Build/windows/signed'
+          skip-decompress: true
+
+      - name: Verify SignPath-signed Windows executables
+        if: github.event_name != 'pull_request' && github.repository == 'Coder787-source/KytyPlus'
+        shell: pwsh
+        run: |
+          $archives = @(Get-ChildItem -LiteralPath '_Build/windows/signed' -Filter '*.zip' -File)
+          if ($archives.Count -ne 1) { throw "Expected one signed ZIP; found $($archives.Count)" }
+          $verifyRoot = Join-Path $env:RUNNER_TEMP 'KytyPlus-Windows-signed-check'
+          if (Test-Path -LiteralPath $verifyRoot) { Remove-Item -LiteralPath $verifyRoot -Recurse -Force }
+          Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $verifyRoot -Force
+          foreach ($name in @('kyty_emulator.exe', 'kyty_launcher.exe')) {
+            $matches = @(Get-ChildItem -LiteralPath $verifyRoot -Filter $name -Recurse -File)
+            if ($matches.Count -ne 1) { throw "Expected exactly one $name in signed ZIP; found $($matches.Count)" }
+            $signature = Get-AuthenticodeSignature -LiteralPath $matches[0].FullName
+            if (!$signature.SignerCertificate -or $signature.Status -notin @('Valid', 'NotTrusted')) {
+              throw "$name has no intact Authenticode signature: $($signature.Status)"
+            }
+            Write-Host "$name signature present; status=$($signature.Status); signer=$($signature.SignerCertificate.Subject)"
+          }
+          $final = Join-Path $env:RUNNER_TEMP 'KytyPlus-Windows-x64.zip'
+          Copy-Item -LiteralPath $archives[0].FullName -Destination $final -Force
+          if ((Get-FileHash -LiteralPath $final -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $archives[0].FullName -Algorithm SHA256).Hash) {
+            throw 'Signed ZIP copy hash mismatch'
+          }
+
+      - name: Upload signed Windows distribution
+        if: github.event_name != 'pull_request' && github.repository == 'Coder787-source/KytyPlus'
         uses: actions/upload-artifact@v4
         with:
           name: KytyPlus-Windows-x64
+          path: ${{ runner.temp }}/KytyPlus-Windows-x64.zip
+          if-no-files-found: error
+
+      - name: Upload unsigned Windows build for pull requests and forks
+        if: github.event_name == 'pull_request' || github.repository != 'Coder787-source/KytyPlus'
+        uses: actions/upload-artifact@v4
+        with:
+          name: KytyPlus-Windows-x64-unsigned
           path: _Build/windows/install/**
           if-no-files-found: error
 
@@ -499,9 +566,7 @@ jobs:
       github.event_name == 'push' &&
       github.repository == 'Coder787-source/KytyPlus' &&
       needs.metadata.outputs.publish_release == 'true' &&
-      (needs.windows.result == 'success' ||
-       needs.macos.result == 'success' ||
-       needs.linux.result == 'success')
+      needs.windows.result == 'success'
     needs: [metadata, windows, macos, linux]
     runs-on: ubuntu-latest
     permissions:
@@ -532,16 +597,20 @@ jobs:
           name: KytyPlus-Linux-x86_64
           path: artifacts/KytyPlus-Linux-x86_64
 
-      - name: Package Windows build
+      - name: Package signed Windows build
         if: needs.windows.result == 'success'
         shell: bash
         run: |
           windows_dir="artifacts/KytyPlus-Windows-x64"
           test -d "$windows_dir"
-          (
-            cd "$windows_dir"
-            zip -r "$GITHUB_WORKSPACE/$RELEASE_NAME-Windows-x64.zip" .
-          )
+          mapfile -t signed_archives < <(find "$windows_dir" -maxdepth 1 -type f -name '*.zip' -print)
+          if (( ${#signed_archives[@]} != 1 )); then
+            echo '::error::Expected exactly one SignPath-signed Windows ZIP artifact'
+            find "$windows_dir" -maxdepth 2 -type f -print
+            exit 1
+          fi
+          cp "${signed_archives[0]}" "$GITHUB_WORKSPACE/$RELEASE_NAME-Windows-x64.zip"
+          unzip -t "$GITHUB_WORKSPACE/$RELEASE_NAME-Windows-x64.zip" >/dev/null
 
       - name: Package macOS build
         if: needs.macos.result == 'success'
