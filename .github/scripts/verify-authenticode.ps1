@@ -3,6 +3,7 @@ param(
     [string[]]$Path,
     [Parameter(Mandatory = $true)]
     [Security.Cryptography.X509Certificates.X509Certificate2]$ExpectedCertificate,
+    [string]$ExpectedPublisher,
     [switch]$TestSigning
 )
 
@@ -140,6 +141,13 @@ try {
         $signer = Get-EmbeddedSigner $file
         if (!$signer -or $signer.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256) -ne $ExpectedCertificate.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256)) {
             throw "Unexpected Authenticode signer in $file"
+        }
+        if ($ExpectedPublisher) {
+            $publisher = $signer.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+            if ($publisher -cne $ExpectedPublisher) {
+                throw "Unexpected Authenticode publisher in $file. Expected Subject CN '$ExpectedPublisher'; got '$publisher' (Subject: $($signer.Subject))"
+            }
+            Write-Host "Verified Authenticode Subject CN '$publisher' for $file"
         }
         $status = [KytyPlusWinTrust]::VerifyFile($file)
         if ($status -ne 0) { throw "WinVerifyTrust rejected ${file}: $status" }

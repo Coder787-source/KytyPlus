@@ -10,9 +10,9 @@ on:
 env:
   KYTY_BUILD_ORIGIN: ${{ github.repository != 'Coder787-source/KytyPlus' && 'Fork' || github.event_name == 'push' && 'Official' || 'Source' }}
   KYTY_BUILD_REPOSITORY: ${{ github.repository }}
-  # Branch builds publish an auto-numbered release on every push. Set to 'true' to restore that.
-  # A pushed vN.M tag ignores this switch: tagging is already the explicit intent to publish.
-  KYTY_PUBLISH_RELEASE: 'true'
+  # Ordinary branch pushes build and upload Actions artifacts only. A pushed vN.M tag
+  # remains an explicit release request and ignores this switch (including v5.9).
+  KYTY_PUBLISH_RELEASE: 'false'
 
 jobs:
   metadata:
@@ -200,17 +200,22 @@ jobs:
         run: |
           $base = 'https://app.signpath.io/Api/v1/4413fbaa-fa93-4c8d-aaef-7a407baf48a3/Projects/KytyPlus/SigningPolicies'
           $headers = @{ Authorization = "Bearer $env:SIGNPATH_API_TOKEN" }
-          $slug = 'release-signing'
-          $release = Invoke-RestMethod "$base/$slug/Certificate" -Headers $headers
-          if ($release.status -eq 'CsrPending') {
-            $slug = 'test-signing'
-          } elseif ($release.status -ne 'Valid') {
-            throw "Release certificate is $($release.status)"
-          }
+          # This workflow is deliberately test-certificate-only. Never query or fall back
+          # to release-signing, even if a production certificate becomes available.
+          $slug = 'test-signing'
           $policy = Invoke-RestMethod "$base/$slug" -Headers $headers
           if ($policy.status -ne 'Valid') { throw "$slug policy is $($policy.status)" }
+          $testCertificate = Invoke-RestMethod "$base/$slug/Certificate" -Headers $headers
+          if ($testCertificate.status -ne 'Valid') { throw "$slug certificate is $($testCertificate.status)" }
           $headers.Accept = 'application/pkix-cert'
-          Invoke-WebRequest "$base/$slug/Certificate/X509Certificate" -Headers $headers -OutFile "$env:RUNNER_TEMP/kyty-signer.cer"
+          $certificatePath = "$env:RUNNER_TEMP/kyty-signer.cer"
+          Invoke-WebRequest "$base/$slug/Certificate/X509Certificate" -Headers $headers -OutFile $certificatePath
+          $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new($certificatePath)
+          $publisher = $certificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+          if ($publisher -cne 'SignPath') {
+            throw "Test certificate Subject CN must be exactly 'SignPath'; got '$publisher' (Subject: $($certificate.Subject)). Replace the test certificate and associate it with test-signing."
+          }
+          Write-Host "Using test certificate only; verified Subject CN: $publisher"
           "slug=$slug" >> $env:GITHUB_OUTPUT
 
       - name: Sign Windows distribution
@@ -242,7 +247,7 @@ jobs:
           [IO.Compression.ZipFile]::ExtractToDirectory($archives[0].FullName, $root, $true)
           $files = @("$root/kyty_emulator.exe", "$root/kyty_launcher.exe")
           $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new("$env:RUNNER_TEMP/kyty-signer.cer")
-          & ./.github/scripts/verify-authenticode.ps1 -Path $files -ExpectedCertificate $cert -TestSigning:($env:SIGNING_POLICY -eq 'test-signing')
+          & ./.github/scripts/verify-authenticode.ps1 -Path $files -ExpectedCertificate $cert -ExpectedPublisher 'SignPath' -TestSigning:($env:SIGNING_POLICY -eq 'test-signing')
           $name = $cert.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
           if ($name -match '[\r\n]' -or !$name) { throw 'Invalid certificate display name' }
           "signer=$name" >> $env:GITHUB_OUTPUT
@@ -665,16 +670,10 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          SIGNING_POLICY: ${{ needs.windows.outputs.signing_policy }}
           WINDOWS_SIGNER: ${{ needs.windows.outputs.signer }}
         run: |
-          if [[ "$SIGNING_POLICY" == test-signing ]]; then
-            title="$RELEASE_TAG (Windows test-signed)"
-            notes="Windows uses a test certificate. Certificate subject name: $WINDOWS_SIGNER. Windows may display an unverified publisher."
-          else
-            title="$RELEASE_TAG"
-            notes="Windows release signing certificate subject name: $WINDOWS_SIGNER."
-          fi
+          title="$RELEASE_TAG (Windows test-signed)"
+          notes="Windows is signed with a self-signed TEST certificate (Subject CN: $WINDOWS_SIGNER). This is not a production-trusted signature; Windows may display an unverified publisher. Do not treat this package as a production-signed release."
           assets=()
           for artifact in \
             "$RELEASE_NAME-Windows-x64.zip" \
