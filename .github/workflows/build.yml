@@ -238,38 +238,66 @@ jobs:
           if ((Get-FileHash -LiteralPath $final -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $archives[0].FullName -Algorithm SHA256).Hash) {
             throw 'Signed ZIP copy hash mismatch'
           }
-
-      # The release certificate is currently CSR PENDING in SignPath. Keep this disabled
-      # until the CA issues the certificate, it is uploaded to SignPath, and release-signing
-      # becomes VALID. Then set the GitHub repository variable
-      # SIGNPATH_PRODUCTION_SIGNING_ENABLED=true. The resubmit preserves the exact
-      # test-signed artifact and its verified GitHub origin.
       - name: Request production signing in SignPath
-        id: request-production
-        if: vars.SIGNPATH_PRODUCTION_SIGNING_ENABLED == 'true' && github.event_name != 'pull_request' && github.repository == 'Coder787-source/KytyPlus'
+        id: sign-production
+        if: github.event_name != 'pull_request' && github.repository == 'Coder787-source/KytyPlus'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: '4413fbaa-fa93-4c8d-aaef-7a407baf48a3'
+          project-slug: 'KytyPlus'
+          signing-policy-slug: 'release-signing'
+          artifact-configuration-slug: 'windows-zip'
+          github-artifact-id: ${{ steps.upload-unsigned-windows.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: '3600'
+          output-artifact-directory: '_Build/windows/production'
+          skip-decompress: true
+
+      - name: Verify production-signed Windows executables
+        id: verify-production
+        if: github.event_name != 'pull_request' && github.repository == 'Coder787-source/KytyPlus'
         shell: pwsh
-        env:
-          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
-          SIGNPATH_ORGANIZATION_ID: '4413fbaa-fa93-4c8d-aaef-7a407baf48a3'
-          ORIGINAL_SIGNING_REQUEST_ID: ${{ steps.sign-windows.outputs.signing-request-id }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)) { throw 'SIGNPATH_API_TOKEN is not configured in GitHub Actions secrets' }
-          if ([string]::IsNullOrWhiteSpace($env:ORIGINAL_SIGNING_REQUEST_ID)) { throw 'The completed test-signing request did not return a signing-request-id' }
-          $base = "https://app.signpath.io/Api/v1/$($env:SIGNPATH_ORGANIZATION_ID)"
-          $headers = @{ Authorization = "Bearer $($env:SIGNPATH_API_TOKEN)" }
-          $form = @{
-            originalSigningRequestId = $env:ORIGINAL_SIGNING_REQUEST_ID
-            signingPolicySlug = 'release-signing'
-            description = "KytyPlus production signing for $($env:GITHUB_SHA)"
+          $archives = @(Get-ChildItem -LiteralPath '_Build/windows/production' -Filter '*.zip' -File)
+          if ($archives.Count -ne 1) { throw "Expected one production-signed ZIP; found $($archives.Count)" }
+          $verifyRoot = Join-Path $env:RUNNER_TEMP 'KytyPlus-Windows-production-check'
+          if (Test-Path -LiteralPath $verifyRoot) { Remove-Item -LiteralPath $verifyRoot -Recurse -Force }
+          Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $verifyRoot -Force
+          foreach ($name in @('kyty_emulator.exe', 'kyty_launcher.exe')) {
+            $matches = @(Get-ChildItem -LiteralPath $verifyRoot -Filter $name -Recurse -File)
+            if ($matches.Count -ne 1) { throw "Expected exactly one $name in production ZIP; found $($matches.Count)" }
+            $signature = Get-AuthenticodeSignature -LiteralPath $matches[0].FullName
+            if (!$signature.SignerCertificate -or $signature.Status -ne 'Valid') {
+              throw "$name does not have a trusted production Authenticode signature: $($signature.Status)"
+            }
+            Write-Host "$name production signature valid; signer=$($signature.SignerCertificate.Subject)"
           }
-          $response = Invoke-WebRequest -Uri "$base/SigningRequests/Resubmit" -Method Post -Headers $headers -Form $form
-          $location = [string]$response.Headers['Location']
-          if ([string]::IsNullOrWhiteSpace($location)) { throw 'SignPath returned no request Location header; cannot track production signing' }
-          $baseUri = [Uri]("$base/")
-          $requestUri = [Uri]::new($baseUri, $location)
-          $requestId = $requestUri.Segments[-1].Trim('/')
-          if ($requestId -notmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}
+          'signed=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Upload production-signed Windows distribution
+        if: steps.verify-production.outputs.signed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: KytyPlus-Windows-x64-Production
+          path: _Build/windows/production/*.zip
+          if-no-files-found: error
+
+      - name: Upload test-signed Windows distribution (not for production release)
+        if: github.event_name != 'pull_request' && github.repository == 'Coder787-source/KytyPlus'
+        uses: actions/upload-artifact@v4
+        with:
+          name: KytyPlus-Windows-x64-Test-Signed
+          path: ${{ runner.temp }}/KytyPlus-Windows-x64.zip
+          if-no-files-found: error
+
+      - name: Upload unsigned Windows build for pull requests and forks
+        if: github.event_name == 'pull_request' || github.repository != 'Coder787-source/KytyPlus'
+        uses: actions/upload-artifact@v4
+        with:
+          name: KytyPlus-Windows-x64-unsigned
+          path: _Build/windows/install/**
+          if-no-files-found: error
 
   macos:
     name: Build KytyPlus (macOS)
@@ -600,509 +628,6 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: KytyPlus-Windows-x64-Production
-          path: artifacts/KytyPlus-Windows-x64
-
-      - name: Download macOS build
-        if: needs.macos.result == 'success'
-        uses: actions/download-artifact@v4
-        with:
-          name: KytyPlus-macOS-x86_64
-          path: artifacts/KytyPlus-macOS-x86_64
-
-      - name: Download Linux build
-        if: needs.linux.result == 'success'
-        uses: actions/download-artifact@v4
-        with:
-          name: KytyPlus-Linux-x86_64
-          path: artifacts/KytyPlus-Linux-x86_64
-
-      - name: Package signed Windows build
-        if: needs.windows.result == 'success'
-        shell: bash
-        run: |
-          windows_dir="artifacts/KytyPlus-Windows-x64"
-          test -d "$windows_dir"
-          mapfile -t signed_archives < <(find "$windows_dir" -maxdepth 1 -type f -name '*.zip' -print)
-          if (( ${#signed_archives[@]} != 1 )); then
-            echo '::error::Expected exactly one SignPath-signed Windows ZIP artifact'
-            find "$windows_dir" -maxdepth 2 -type f -print
-            exit 1
-          fi
-          cp "${signed_archives[0]}" "$GITHUB_WORKSPACE/$RELEASE_NAME-Windows-x64.zip"
-          unzip -t "$GITHUB_WORKSPACE/$RELEASE_NAME-Windows-x64.zip" >/dev/null
-
-      - name: Package macOS build
-        if: needs.macos.result == 'success'
-        shell: bash
-        run: |
-          macos_dir="artifacts/KytyPlus-macOS-x86_64"
-          test -d "$macos_dir"
-          # The emulator resolves its game-image helper next to its own executable, so the copy of
-          # naps/ at the release root is invisible from inside the bundle.
-          test -d "$macos_dir/naps"
-          rm -rf "$macos_dir/KytyPlus.app/Contents/MacOS/naps"
-          cp -R "$macos_dir/naps" "$macos_dir/KytyPlus.app/Contents/MacOS/naps"
-          # upload-artifact does not carry permission bits, so every program in the downloaded tree
-          # arrives non-executable and only the three paths chmod'd here survived. A bundle whose
-          # helper cannot be exec'd reaches the player as "Can't find emulator" (issue #21), so
-          # restore the bit for every Mach-O image in the release instead of a hand-picked list.
-          while IFS= read -r -d '' candidate; do
-            if file -b "$candidate" | grep -Eq '^Mach-O'; then chmod a+x "$candidate"; fi
-          done < <(find "$macos_dir" -type f -print0)
-          (
-            cd "$macos_dir"
-            zip -r "$GITHUB_WORKSPACE/$RELEASE_NAME-macOS-x86_64.zip" .
-          )
-          python3 - "$GITHUB_WORKSPACE/$RELEASE_NAME-macOS-x86_64.zip" <<'PY'
-          import sys, zipfile
-          required = ("KytyPlus.app/Contents/MacOS/KytyPlus", "KytyPlus.app/Contents/MacOS/kyty_emulator",
-                      "KytyPlus.app/Contents/MacOS/kyty_updater",
-                      "KytyPlus.app/Contents/MacOS/naps/kyty_naps_extractor",
-                      "kyty_emulator", "naps/kyty_naps_extractor", "shadps4")
-          entries = {i.filename.lstrip("./"): i for i in zipfile.ZipFile(sys.argv[1]).infolist()}
-          missing = [n for n in required if n not in entries]
-          unrunnable = [n for n in required if n in entries and not (entries[n].external_attr >> 16) & 0o111]
-          for name in missing:
-              print(f"::error::macOS release is missing {name}")
-          for name in unrunnable:
-              print(f"::error::macOS release stores {name} without the executable bit")
-          sys.exit(1 if missing or unrunnable else 0)
-          PY
-
-      - name: Package Linux build
-        if: needs.linux.result == 'success'
-        shell: bash
-        run: |
-          linux_dir="artifacts/KytyPlus-Linux-x86_64"
-          test -d "$linux_dir"
-          # Same artifact round-trip as macOS: tar stores whatever mode the file has after download,
-          # so the programs the release does not name here ship without the executable bit.
-          while IFS= read -r -d '' candidate; do
-            if file -b "$candidate" | grep -Eq '^ELF'; then chmod a+x "$candidate"; fi
-          done < <(find "$linux_dir" -type f -print0)
-          tar -C "$linux_dir" -czf \
-            "$GITHUB_WORKSPACE/$RELEASE_NAME-Linux-x86_64.tar.gz" .
-
-      - name: Create release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          assets=()
-          for artifact in \
-            "$RELEASE_NAME-Windows-x64.zip" \
-            "$RELEASE_NAME-macOS-x86_64.zip" \
-            "$RELEASE_NAME-Linux-x86_64.tar.gz"; do
-            if [[ -f "$artifact" ]]; then
-              assets+=("$artifact")
-            fi
-          done
-          test "${#assets[@]}" -gt 0
-          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "${assets[@]}" \
-              --clobber \
-              --repo "$GITHUB_REPOSITORY"
-          else
-            gh release create "$RELEASE_TAG" "${assets[@]}" \
-              --generate-notes \
-              --latest \
-              --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" \
-              --title "$RELEASE_TAG"
-          fi
-) { throw "Unexpected SignPath request ID in Location: $location" }
-          "request_id=$requestId" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          Write-Host "Submitted production signing request $requestId using release-signing"
-          $deadline = (Get-Date).AddHours(4)
-          $completed = $false
-          while ((Get-Date) -lt $deadline) {
-            $status = Invoke-RestMethod -Uri "$base/SigningRequests/$requestId/Status" -Headers $headers -Method Get
-            Write-Host "SignPath production request status: $($status.status) / $($status.workflowStatus)"
-            if ($status.status -eq 'Completed') { $completed = $true; break }
-            if ($status.status -in @('Failed', 'Denied', 'Canceled')) { throw "SignPath production signing ended with status $($status.status)" }
-            Start-Sleep -Seconds 20
-          }
-          if (-not $completed) { throw 'Timed out waiting for SignPath production approval/signing after four hours' }
-          $productionZip = Join-Path $env:RUNNER_TEMP 'KytyPlus-Windows-x64-production.zip'
-          Invoke-WebRequest -Uri "$base/SigningRequests/$requestId/SignedArtifact" -Headers $headers -Method Get -OutFile $productionZip
-          if (!(Test-Path -LiteralPath $productionZip) -or (Get-Item -LiteralPath $productionZip).Length -eq 0) { throw 'SignPath completed but returned an empty production-signed artifact' }
-
-      - name: Verify production-signed Windows executables
-        id: verify-production
-        if: vars.SIGNPATH_PRODUCTION_SIGNING_ENABLED == 'true' && github.event_name != 'pull_request' && github.repository == 'Coder787-source/KytyPlus'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $productionZip = Join-Path $env:RUNNER_TEMP 'KytyPlus-Windows-x64-production.zip'
-          $verifyRoot = Join-Path $env:RUNNER_TEMP 'KytyPlus-Windows-production-check'
-          if (Test-Path -LiteralPath $verifyRoot) { Remove-Item -LiteralPath $verifyRoot -Recurse -Force }
-          Expand-Archive -LiteralPath $productionZip -DestinationPath $verifyRoot -Force
-          foreach ($name in @('kyty_emulator.exe', 'kyty_launcher.exe')) {
-            $matches = @(Get-ChildItem -LiteralPath $verifyRoot -Filter $name -Recurse -File)
-            if ($matches.Count -ne 1) { throw "Expected exactly one $name in production-signed ZIP; found $($matches.Count)" }
-            $signature = Get-AuthenticodeSignature -LiteralPath $matches[0].FullName
-            if (!$signature.SignerCertificate -or $signature.Status -ne 'Valid') {
-              throw "$name does not have a valid trusted production Authenticode signature: $($signature.Status)"
-            }
-            Write-Host "$name production signature valid; signer=$($signature.SignerCertificate.Subject)"
-          }
-          $final = Join-Path $env:RUNNER_TEMP 'KytyPlus-Windows-x64.zip'
-          Copy-Item -LiteralPath $productionZip -Destination $final -Force
-          if ((Get-FileHash -LiteralPath $final -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $productionZip -Algorithm SHA256).Hash) { throw 'Production ZIP copy hash mismatch' }
-          'signed=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-
-      - name: Upload production-signed Windows distribution
-        if: steps.verify-production.outputs.signed == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: KytyPlus-Windows-x64-Production
-          path: ${{ runner.temp }}/KytyPlus-Windows-x64.zip
-          if-no-files-found: error
-
-      - name: Upload test-signed Windows distribution (not for production release)
-        if: github.event_name != 'pull_request' && github.repository == 'Coder787-source/KytyPlus' && vars.SIGNPATH_PRODUCTION_SIGNING_ENABLED != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: KytyPlus-Windows-x64-Test-Signed
-          path: ${{ runner.temp }}/KytyPlus-Windows-x64.zip
-          if-no-files-found: error
-
-      - name: Upload unsigned Windows build for pull requests and forks
-        if: github.event_name == 'pull_request' || github.repository != 'Coder787-source/KytyPlus'
-        uses: actions/upload-artifact@v4
-        with:
-          name: KytyPlus-Windows-x64-unsigned
-          path: _Build/windows/install/**
-          if-no-files-found: error
-
-  macos:
-    name: Build KytyPlus (macOS)
-    needs: metadata
-    runs-on: macos-15
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Select Xcode 26
-        shell: bash
-        run: |
-          xcode_path="$(ls -d /Applications/Xcode_26*.app | tail -n 1)"
-          test -n "$xcode_path"
-          sudo xcode-select --switch "$xcode_path/Contents/Developer"
-          xcodebuild -version
-
-      - name: Install build dependencies
-        shell: bash
-        run: brew install glslang ninja
-
-      - name: Install Qt 6.10.3
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: "6.10.3"
-          host: mac
-          target: desktop
-          arch: clang_64
-          cache: true
-
-      - name: Verify toolchain
-        shell: bash
-        run: |
-          git --version
-          cmake --version
-          ninja --version
-          clang++ --version
-          glslangValidator --version
-          echo "Host architecture: $(uname -m)"
-          echo "QT_ROOT_DIR=$QT_ROOT_DIR"
-
-      - name: Configure
-        shell: bash
-        run: |
-          cmake -S . -B _Build/macos \
-            -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
-            -DKYTY_BUILD_ORIGIN="$KYTY_BUILD_ORIGIN" \
-            -DKYTY_BUILD_REPOSITORY="$KYTY_BUILD_REPOSITORY" \
-            -DKYTY_RELEASE_TAG="${{ needs.metadata.outputs.asset_prefix }}" \
-            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
-            -DCMAKE_C_COMPILER=clang \
-            -DCMAKE_CXX_COMPILER=clang++ \
-            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"
-
-      - name: Build
-        shell: bash
-        run: |
-          cmake --build _Build/macos --target launcher --parallel
-
-      - name: Install
-        shell: bash
-        run: |
-          cmake --install _Build/macos --prefix _Build/macos/install
-
-      - name: Re-sign installed emulator (RPATH fixup invalidates POST_BUILD signature)
-        shell: bash
-        run: |
-          codesign -s - --force --options runtime \
-            --entitlements src/macos_jit.entitlements \
-            _Build/macos/install/kyty_emulator
-
-      - name: Bundle MoltenVK
-        shell: bash
-        env:
-          MOLTENVK_VERSION: v1.4.2
-          MOLTENVK_SHA256: f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e
-        run: |
-          archive="$RUNNER_TEMP/MoltenVK-macos.tar"
-          package="$RUNNER_TEMP/MoltenVK"
-          curl --fail --location --retry 3 \
-            --output "$archive" \
-            "https://github.com/KhronosGroup/MoltenVK/releases/download/$MOLTENVK_VERSION/MoltenVK-macos.tar"
-          echo "$MOLTENVK_SHA256  $archive" | shasum -a 256 --check
-          tar -xf "$archive" -C "$RUNNER_TEMP"
-          install -m 755 \
-            "$package/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib" \
-            _Build/macos/install/libMoltenVK.dylib
-          install -m 644 "$package/LICENSE" _Build/macos/install/LICENSE.MoltenVK
-          codesign --force --sign - --timestamp=none _Build/macos/install/libMoltenVK.dylib
-
-      - name: Bundle latest shadPS4 (macOS, prebuilt)
-        # shadPS4 sets CMAKE_OSX_DEPLOYMENT_TARGET 26.0, so it cannot be
-        # built on the macos-15 runner. Keep the prebuilt download here;
-        # the env-var pin in the dispatcher still applies, and the source
-        # build path (scripts/build_shadps4.sh) is available for a macOS
-        # 26+ runner.
-        shell: bash
-        run: |
-          set -euo pipefail
-          # The asset name is pinned to the current shadPS4 release; build the
-          # canonical URL directly instead of querying the unauthenticated
-          # GitHub API. The API call was a failure surface: a rate-limit or
-          # error body produced an empty URL and killed the job at
-          # `test -n "$url"`. The release-assets redirect target carries a
-          # short-lived signed URL that can transiently 404 on the macOS
-          # runner's egress path; --retry-all-errors makes curl retry those
-          # instead of failing the whole job.
-          asset="shadps4-macos-sdl-0.18.0.zip"
-          url="https://github.com/shadps4-emu/shadPS4/releases/download/v.0.18.0/${asset}"
-          curl --fail --location --retry 8 --retry-all-errors --retry-delay 2 \
-            --output "$RUNNER_TEMP/$asset" \
-            "$url"
-          test -s "$RUNNER_TEMP/$asset"
-          unzip -o "$RUNNER_TEMP/$asset" -d "$RUNNER_TEMP/shadps4-macos"
-          install -m 755 "$RUNNER_TEMP/shadps4-macos/shadps4" \
-            _Build/macos/install/shadps4
-          # Grant execute permission ahead of time; codesign below preserves it.
-          chmod +x _Build/macos/install/shadps4
-          install -m 755 "$RUNNER_TEMP/shadps4-macos/libvulkan.dylib" \
-            _Build/macos/install/libvulkan.dylib
-          install -m 755 "$RUNNER_TEMP/shadps4-macos/libvulkan_kosmickrisp.dylib" \
-            _Build/macos/install/libvulkan_kosmickrisp.dylib
-          install -m 644 "$RUNNER_TEMP/shadps4-macos/kosmickrisp_mesa_icd.json" \
-            _Build/macos/install/kosmickrisp_mesa_icd.json
-          codesign --force --sign - --timestamp=none _Build/macos/install/shadps4
-          ls -la _Build/macos/install/shadps4
-      - name: Verify artifacts
-        shell: bash
-        run: |
-          file _Build/macos/install/KytyPlus.app/Contents/MacOS/KytyPlus
-          file _Build/macos/install/kyty_emulator
-          file _Build/macos/install/libMoltenVK.dylib
-          lipo _Build/macos/install/KytyPlus.app/Contents/MacOS/KytyPlus -verify_arch x86_64
-          lipo _Build/macos/install/kyty_emulator -verify_arch x86_64
-          lipo _Build/macos/install/libMoltenVK.dylib -verify_arch x86_64
-          codesign --verify --strict _Build/macos/install/kyty_emulator
-          codesign --verify --strict _Build/macos/install/libMoltenVK.dylib
-
-      - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: KytyPlus-macOS-x86_64
-          path: _Build/macos/install/**
-          if-no-files-found: error
-
-  linux:
-    name: Build KytyPlus (Linux)
-    needs: metadata
-    runs-on: ubuntu-24.04
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Install build dependencies
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends --yes \
-            clang \
-            glslang-tools \
-            libasound2-dev \
-            libdbus-1-dev \
-            libgl1-mesa-dev \
-            libpulse-dev \
-            libudev-dev \
-            libwayland-dev \
-            libx11-dev \
-            libxcursor-dev \
-            libxext-dev \
-            libxfixes-dev \
-            libxi-dev \
-            libxkbcommon-dev \
-            libxrandr-dev \
-            libxss-dev \
-            libxtst-dev \
-            lld \
-            ninja-build \
-            wayland-protocols \
-            libedit-dev \
-            libevdev-dev \
-            libjack-dev \
-            libopenal-dev \
-            libpng-dev \
-            libsdl2-dev \
-            libsndio-dev \
-            libssl-dev \
-            libvulkan-dev \
-            vulkan-validationlayers \
-            zlib1g-dev
-
-      - name: Install Qt 6.10.3
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: "6.10.3"
-          host: linux
-          target: desktop
-          arch: linux_gcc_64
-          cache: true
-
-      - name: Verify toolchain
-        shell: bash
-        run: |
-          git --version
-          cmake --version
-          ninja --version
-          clang++ --version
-          ld.lld --version
-          glslangValidator --version
-          echo "Qt6_DIR=$Qt6_DIR"
-
-      - name: Configure
-        shell: bash
-        run: |
-          mkdir -p _Build
-          cmake -S . -B _Build/linux \
-            -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
-            -DKYTY_BUILD_ORIGIN="$KYTY_BUILD_ORIGIN" \
-            -DKYTY_BUILD_REPOSITORY="$KYTY_BUILD_REPOSITORY" \
-            -DKYTY_RELEASE_TAG="${{ needs.metadata.outputs.asset_prefix }}" \
-            -DCMAKE_C_COMPILER=clang \
-            -DCMAKE_CXX_COMPILER=clang++ \
-            -DCMAKE_PREFIX_PATH="$Qt6_DIR" 2>&1 | tee _Build/configure.log
-          exit "${PIPESTATUS[0]}"
-
-      - name: Verify SDL3 backends
-        shell: bash
-        run: |
-          status=0
-          for feature in SDL_ALSA SDL_PULSEAUDIO SDL_WAYLAND SDL_X11 SDL_LIBUDEV SDL_DBUS; do
-            if grep -qE "^--   ${feature} +\\(Wanted: ON\\): ON" _Build/configure.log; then
-              echo "ok   ${feature}"
-            else
-              echo "FAIL ${feature} is not enabled"
-              status=1
-            fi
-          done
-          exit "$status"
-
-      - name: Build
-        shell: bash
-        run: |
-          cmake --build _Build/linux --target launcher --parallel
-
-      - name: Install
-        shell: bash
-        run: |
-          cmake --install _Build/linux --prefix _Build/linux/install
-
-      - name: Verify artifacts
-        shell: bash
-        run: |
-          file _Build/linux/install/kyty_launcher
-          file _Build/linux/install/kyty_emulator
-          file _Build/linux/install/kyty_emulator | grep -q "ELF 64-bit LSB .*x86-64"
-          ldd _Build/linux/install/kyty_emulator > /dev/null
-          readelf -d _Build/linux/install/kyty_launcher | grep -q 'RPATH.*\$ORIGIN/lib'
-          while IFS= read -r -d '' binary; do
-            while read -r dependency; do
-              test -e "_Build/linux/install/lib/$dependency"
-            done < <(
-              readelf -d "$binary" |
-                sed -n 's/.*Shared library: \[\(libQt6[^]]*\|libicu[^]]*\)\].*/\1/p'
-            )
-          done < <(
-            find _Build/linux/install/kyty_launcher _Build/linux/install/plugins \
-              -type f \( -name kyty_launcher -o -name '*.so' \) -print0
-          )
-          _Build/linux/install/kyty_emulator --help > /dev/null
-
-      - name: Bundle shadPS4 (Linux, pinned upstream release)
-        shell: bash
-        run: |
-          set -euo pipefail
-          url='https://github.com/shadps4-emu/shadPS4/releases/download/v.0.21.0/shadps4-linux-sdl-0.21.0.zip'
-          sha256='7c41c58254461d742b5edf564e23795697b63e9e46de11d0e1ed67bd2cbaae68'
-          staging="$(mktemp -d "$RUNNER_TEMP/shadps4-linux.XXXXXXXX")"
-          trap 'rm -rf -- "$staging"' EXIT
-          archive="$staging/shadps4-linux.zip"
-          curl --fail --location --retry 5 --retry-all-errors --retry-delay 2 --output "$archive" "$url"
-          printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check -
-          unzip -q "$archive" -d "$staging/extracted"
-          mapfile -d '' candidates < <(find "$staging/extracted" -type f -iname '*.appimage' -print0)
-          if (( ${#candidates[@]} != 1 )); then
-            echo '::error::Expected exactly one Linux AppImage in verified shadPS4 archive'
-            exit 1
-          fi
-          LC_ALL=C readelf -h "${candidates[0]}" | grep -Eq 'Class:[[:space:]]+ELF64'
-          LC_ALL=C readelf -h "${candidates[0]}" | grep -Eq 'Machine:.*(X86-64|x86-64)'
-          install -m 755 "${candidates[0]}" _Build/linux/install/shadps4
-          ls -la _Build/linux/install/shadps4
-      - name: Upload Linux artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: KytyPlus-Linux-x86_64
-          path: _Build/linux/install/**
-          if-no-files-found: error
-
-  release:
-    name: Release KytyPlus
-    if: >-
-      always() &&
-      github.event_name == 'push' &&
-      github.repository == 'Coder787-source/KytyPlus' &&
-      needs.metadata.outputs.publish_release == 'true' &&
-      needs.windows.result == 'success'
-    needs: [metadata, windows, macos, linux]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      RELEASE_TAG: ${{ needs.metadata.outputs.release_tag }}
-      RELEASE_NAME: ${{ needs.metadata.outputs.asset_prefix }}
-
-    steps:
-      - name: Download Windows build
-        if: needs.windows.result == 'success'
-        uses: actions/download-artifact@v4
-        with:
-          name: KytyPlus-Windows-x64
           path: artifacts/KytyPlus-Windows-x64
 
       - name: Download macOS build
