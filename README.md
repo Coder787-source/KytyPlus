@@ -1,5 +1,8 @@
 # KytyPlus
 
+> [!IMPORTANT]
+> **Development has resumed.** I have returned to active development of KytyPlus, and the project will remain active for the foreseeable future. Update frequency will vary depending on how much free time I have available: some updates may arrive quickly, while others may take longer. There is no fixed release schedule, but development is continuing.
+
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D4.svg)](#system-requirements)
 [![Status](https://img.shields.io/badge/status-Early%20Development-blue.svg)](#current-status)
 [![License](https://img.shields.io/badge/license-GPL--2.0-blue.svg)](LICENSE)
