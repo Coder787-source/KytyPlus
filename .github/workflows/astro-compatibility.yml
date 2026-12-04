@@ -100,7 +100,7 @@ jobs:
       - name: Checkout compatibility engine with Darwin SSE4a fallback
         uses: actions/checkout@v4
         with:
-          ref: 41de8bd43526b2df6ebeeda945f16346be2ebe3c
+          ref: 7a4b152c7662713246bca0558e47f5a92c86bcce
           submodules: recursive
           persist-credentials: false
 
@@ -158,4 +158,49 @@ jobs:
         with:
           name: KytyPlus-Astro-Compatibility-macOS-x86_64
           path: ${{ runner.temp }}/KytyPlus-Astro-Compatibility-macOS-x86_64.zip
+          if-no-files-found: error
+
+
+      # Keep the stable-driver artifact above intact. This additional artifact
+      # is explicitly experimental and uses the pinned mesh-shader PR revision.
+      - name: Checkout experimental mesh-capable MoltenVK
+        uses: actions/checkout@v4
+        with:
+          repository: KhronosGroup/MoltenVK
+          ref: b93bdef3e3a218a2a670c9a25f65682967ebdc85
+          path: _MoltenVKMesh
+          persist-credentials: false
+
+      - name: Setup Python for MoltenVK dependencies
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Build experimental MoltenVK mesh driver
+        working-directory: _MoltenVKMesh
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = b93bdef3e3a218a2a670c9a25f65682967ebdc85
+          ./fetchDependencies --macos
+          make macos
+
+      - name: Package experimental mesh compatibility engine
+        shell: bash
+        run: |
+          install_dir="_Build/astro-macos/install"
+          driver="_MoltenVKMesh/Package/Release/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib"
+          test -f "$driver"
+          lipo "$driver" -verify_arch x86_64
+          install -m 755 "$driver" "$install_dir/libMoltenVK.dylib"
+          install -m 644 _MoltenVKMesh/LICENSE "$install_dir/LICENSE.MoltenVK"
+          codesign --force --sign - --timestamp=none "$install_dir/libMoltenVK.dylib"
+          codesign --verify --strict "$install_dir/libMoltenVK.dylib"
+          printf '%s\n' 'Experimental MoltenVK mesh shader PR #2842, revision b93bdef3e3a218a2a670c9a25f65682967ebdc85. Device limits remain enforced. Gameplay unverified.' > "$install_dir/MOLTENVK_EXPERIMENTAL.txt"
+          (cd "$install_dir" && zip -r "$RUNNER_TEMP/KytyPlus-Astro-Compatibility-macOS-Mesh-x86_64.zip" .)
+
+      - name: Upload experimental mesh compatibility engine
+        uses: actions/upload-artifact@v4
+        with:
+          name: KytyPlus-Astro-Compatibility-macOS-Mesh-x86_64
+          path: ${{ runner.temp }}/KytyPlus-Astro-Compatibility-macOS-Mesh-x86_64.zip
           if-no-files-found: error

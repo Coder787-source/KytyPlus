@@ -40,10 +40,24 @@ existing installation or share its shader caches with the standalone engine.
 
 ## Experimental macOS x86_64 (Rosetta 2)
 
-The macOS compatibility job builds the Bry-based engine at `41de8bd43526b2df6ebeeda945f16346be2ebe3c`.
+The macOS compatibility job builds the Bry-based engine at `7a4b152c7662713246bca0558e47f5a92c86bcce`.
 Both engines now use a Darwin SSE4a fallback for EXTRQ and INSERTQ (immediate and
 register forms). This addresses the instruction reported in issue #27, not all
 possible Rosetta CPU instructions. The Windows artifact remains pinned to the
 previously boot-tested revision. The macOS artifact is experimental; no Apple
 Silicon gameplay or mesh-shader compatibility has yet been verified. Extract to
 a separate directory and run `./kyty_emulator --game /path/to/game --shader-optimization-type None`.
+
+
+### Descriptor arrays and experimental mesh support
+
+Both engines now select regular descriptor sets instead of push descriptors on
+macOS, addressing the SPIRV-Cross descriptor-array aliasing error reported in
+issue #27. Windows retains its existing descriptor path. The original macOS
+artifact uses MoltenVK 1.4.2; a separate experimental Mesh artifact builds
+MoltenVK [PR #2842](https://github.com/KhronosGroup/MoltenVK/pull/2842) from pinned
+revision `b93bdef3e3a218a2a670c9a25f65682967ebdc85`. It is not a stable MoltenVK
+release. Extract separately. Vulkan mesh feature checks and shared-memory limits
+are deliberately retained. This does not implement a compute mesh fallback
+or resolve the reported 12288-byte LDS allocation versus 12284-byte driver limit.
+The experimental artifact requires actual Apple Silicon testing.

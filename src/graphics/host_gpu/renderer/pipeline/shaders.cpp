@@ -218,7 +218,14 @@ static void CreateDescriptorLayout(GraphicContext& graphics, PipelineCache::Pipe
 		EXIT("native storage-buffer descriptors exceed device limit: %" PRIu64 "/%u\n",
 		     storage_buffers, limits.maxDescriptorSetStorageBuffers);
 	}
+#if defined(__APPLE__)
+	// MoltenVK cannot alias descriptor arrays in push-descriptor layouts.
+	// Use the regular descriptor heap, preserving the original bindings.
+	(void)descriptor_count;
+	pipeline.uses_push_descriptors = false;
+#else
 	pipeline.uses_push_descriptors = descriptor_count <= graphics.max_push_descriptors;
+#endif
 
 	vk::DescriptorSetLayoutCreateInfo create {};
 	create.flags        = pipeline.uses_push_descriptors
