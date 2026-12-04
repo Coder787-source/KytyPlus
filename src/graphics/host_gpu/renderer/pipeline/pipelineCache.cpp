@@ -45,6 +45,7 @@
 #include <shared_mutex>
 #include <span>
 #include <spirv-tools/libspirv.hpp>
+#include <spirv-tools/optimizer.hpp>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -224,6 +225,42 @@ bool ValidateShaderSpirv(const char* label, uint64_t shader_hash,
 	           label, shader_hash, messages.c_str());
 	LOGF("%s\n", text.c_str());
 	return false;
+}
+
+// Keep the guest ABI, resource bindings and numeric operations intact. Unlike the
+// generic performance recipe, this does not introduce fast math, relaxed precision,
+// loop motion, vectorization, or floating-point reassociation.
+bool OptimizeShaderSpirv(const std::vector<uint32_t>& original,
+                         std::vector<uint32_t>& optimized) {
+	const auto mode = Config::GetShaderOptimizationType();
+	if (mode == Config::ShaderOptimizationType::None || original.empty()) {
+		return false;
+	}
+	spvtools::Optimizer optimizer(SPV_ENV_VULKAN_1_3);
+	spvtools::OptimizerOptions settings;
+	settings.set_run_validator(true);
+	settings.set_preserve_bindings(true);
+	settings.set_preserve_spec_constants(true);
+	// Only eliminate unreachable functions, redundant local storage traffic and
+	// unused intermediate values. No resource or stage-interface rewriting.
+	optimizer.RegisterPass(spvtools::CreateEliminateDeadFunctionsPass());
+	if (mode == Config::ShaderOptimizationType::Performance) {
+		optimizer.RegisterPass(spvtools::CreateLocalAccessChainConvertPass());
+		optimizer.RegisterPass(spvtools::CreateLocalSingleBlockLoadStoreElimPass());
+		optimizer.RegisterPass(spvtools::CreateLocalSingleStoreElimPass());
+		optimizer.RegisterPass(spvtools::CreateInsertExtractElimPass());
+		optimizer.RegisterPass(spvtools::CreateDeadInsertElimPass());
+	}
+	optimizer.RegisterPass(spvtools::CreateAggressiveDCEPass(true, false));
+	optimizer.RegisterPass(spvtools::CreateCompactIdsPass());
+	if (!optimizer.Run(original.data(), original.size(), &optimized, settings) ||
+	    optimized.empty() || optimized.size() >= original.size()) {
+		return false;
+	}
+	// Validation is unconditional for modified modules, regardless of the
+	// user's diagnostic shader-validation flag. Retain the original on failure.
+	spvtools::SpirvTools validator(SPV_ENV_VULKAN_1_3);
+	return validator.Validate(optimized);
 }
 
 } // namespace
@@ -410,9 +447,27 @@ struct PipelineCache::ProgramCache {
 			EXIT("%s failed hash=0x%016" PRIx64 ": SPIR-V validation failed\n", options.dump_label,
 			     options.shader_hash);
 		}
+		// The original module remains the authoritative fallback. Only install a
+		// smaller, independently validated module accepted by the host device.
+		vk::ShaderModule module = nullptr;
+		std::vector<uint32_t> optimized;
+		if (OptimizeShaderSpirv(result.spirv, optimized)) {
+			vk::ShaderModuleCreateInfo info {};
+			info.codeSize = optimized.size() * sizeof(uint32_t);
+			info.pCode = optimized.data();
+			if (device.createShaderModule(&info, nullptr, &module) == vk::Result::eSuccess &&
+			    module != nullptr) {
+				LOGF("SPIR-V optimization %s hash=0x%016" PRIx64 ": %zu -> %zu words\n",
+				     stage_name, options.shader_hash, result.spirv.size(), optimized.size());
+				result.spirv.swap(optimized);
+			} else {
+				module = nullptr;
+			}
+		}
 		DumpShaderSpirv(stage_name, options.shader_hash, result.spirv);
-
-		const auto module = CompileSPV(result.spirv, device);
+		if (module == nullptr) {
+			module = CompileSPV(result.spirv, device);
+		}
 		EXIT_IF(module == nullptr);
 		return {
 		    .program     = std::move(result.program).TakeCompiledInfo(),
