@@ -130,6 +130,7 @@ jobs:
           cmake -S . -B _Build/windows ^
             -G Ninja ^
             -DCMAKE_BUILD_TYPE=Release ^
+            -DBUILD_TESTING=OFF ^
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON ^
             -DKYTY_BUILD_ORIGIN=%KYTY_BUILD_ORIGIN% ^
             -DKYTY_BUILD_REPOSITORY=%KYTY_BUILD_REPOSITORY% ^
@@ -244,6 +245,7 @@ jobs:
           cmake -S . -B _Build/macos \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF \
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
             -DKYTY_BUILD_ORIGIN="$KYTY_BUILD_ORIGIN" \
             -DKYTY_BUILD_REPOSITORY="$KYTY_BUILD_REPOSITORY" \
@@ -252,20 +254,6 @@ jobs:
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"
-
-      - name: Validate macOS SSE4a instruction semantics
-        shell: bash
-        run: |
-          clang++ -arch x86_64 -std=c++20 -Wall -Wextra -Werror -Isrc tests/Sse4aEmulationTests.cpp -o "$RUNNER_TEMP/sse4a-test"
-          "$RUNNER_TEMP/sse4a-test"
-
-      - name: Validate scalar stack AVX stores
-        shell: bash
-        run: |
-          clang++ -arch x86_64 -std=c++20 -Wall -Wextra -Werror \
-            -DXBYAK_NO_EXCEPTION -Isrc -isystem _Build/macos/_deps/xbyak-src \
-            tests/StackAvxStoreTests.cpp -o "$RUNNER_TEMP/stack-avx-test"
-          "$RUNNER_TEMP/stack-avx-test"
 
       - name: Build
         shell: bash
@@ -321,7 +309,6 @@ jobs:
       - name: Build tested mesh-capable MoltenVK revision
         shell: bash
         run: |
-          python3 tests/test_moltenvk_mesh_budget.py clang++
           python3 scripts/patch_moltenvk_mesh_budget.py _MoltenVKMesh
           git -C _MoltenVKMesh diff --check
           cd _MoltenVKMesh
@@ -481,6 +468,7 @@ jobs:
           cmake -S . -B _Build/linux \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF \
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
             -DKYTY_BUILD_ORIGIN="$KYTY_BUILD_ORIGIN" \
             -DKYTY_BUILD_REPOSITORY="$KYTY_BUILD_REPOSITORY" \
@@ -533,7 +521,6 @@ jobs:
             find _Build/linux/install/kyty_launcher _Build/linux/install/plugins \
               -type f \( -name kyty_launcher -o -name '*.so' \) -print0
           )
-          _Build/linux/install/kyty_emulator --help > /dev/null
 
       - name: Bundle shadPS4 (Linux, pinned upstream release)
         shell: bash

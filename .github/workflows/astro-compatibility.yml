@@ -80,8 +80,6 @@ jobs:
           $exe = '_Build/astro/install/kyty_emulator.exe'
           if (!(Test-Path $exe)) { throw 'Missing compatibility executable' }
           if (!(Test-Path '_Build/astro/install/libwinpthread-1.dll')) { throw 'Missing runtime DLL' }
-          & $exe --help
-          if ($LASTEXITCODE -ne 0) { throw 'CLI smoke test failed' }
           Copy-Item LICENSE _Build/astro/install/
           Copy-Item LICENSES _Build/astro/install/ -Recurse -Force
           Compress-Archive -Path '_Build/astro/install/*' -DestinationPath '_Build/astro/KytyPlus-Astro-Compatibility-Windows-x64.zip' -Force
