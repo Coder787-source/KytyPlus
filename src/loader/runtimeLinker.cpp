@@ -882,6 +882,31 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 	} else {
 		LOGF("code: unavailable\n");
 	}
+#if defined(__APPLE__)
+	// The preceding instruction may have loaded a zero-extended pointer through
+	// a RIP-relative data slot. Report it, without assuming that it is an HLE
+	// failure or manufacturing a mapping at an invalid guest address.
+	if (info->type == Common::HostException::ExceptionType::AccessViolation &&
+	    info->access_violation_type == Common::HostException::AccessViolationType::Read &&
+	    info->exception_address >= 6 && IsReadableRange(info->exception_address - 6, 6)) {
+		uint8_t preceding[6] {};
+		std::memcpy(preceding, reinterpret_cast<const void*>(info->exception_address - 6), 6);
+		if (preceding[0] == 0x8b && preceding[1] == 0x05) {
+			int32_t displacement = 0;
+			std::memcpy(&displacement, preceding + 2, sizeof(displacement));
+			const uint64_t slot = info->exception_address + static_cast<int64_t>(displacement);
+			if (IsReadableRange(slot, sizeof(uint32_t))) {
+				uint32_t value = 0;
+				std::memcpy(&value, reinterpret_cast<const void*>(slot), sizeof(value));
+				LOGF("preceding RIP-relative mov eax: slot=%016" PRIx64
+				     ", value=%08" PRIx32 ", fault_rax=%016" PRIx64 "\n",
+				     slot, value, info->rax);
+			} else {
+				LOGF("preceding RIP-relative mov eax: slot=%016" PRIx64 " unreadable\n", slot);
+			}
+		}
+	}
+#endif
 	LOGF("exception: type=%s, av_type=%s, av_addr=%016" PRIx64 ", native_code=%08" PRIx32 "\n",
 	     magic_enum::enum_name(info->type).data(),
 	     magic_enum::enum_name(info->access_violation_type).data(), info->access_violation_vaddr,
@@ -2449,8 +2474,12 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 	EXIT_IF(tls_handler_size > UINT64_MAX - program->base_size_aligned);
 	program->mapped_size = program->base_size_aligned + tls_handler_size;
 
-#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS || defined(__APPLE__)
+	#if defined(__APPLE__)
+	const bool protect_memory_faults = true; // Rosetta synchronous guarded-page faults
+#else
 	const bool protect_memory_faults = Config::RedZoneProtectionEnabled();
+#endif
 	const auto host_features = GetGuestInstructionHostFeatures();
 	const bool protect_host_traps = !host_features.sse4a || !host_features.monitorx;
 	const bool use_red_zone_protection = protect_memory_faults || protect_host_traps;
@@ -2466,7 +2495,7 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 	    Common::PathToString(program->file_name.filename()).c_str());
 	EXIT_IF(program->base_vaddr == 0);
 
-#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS || defined(__APPLE__)
 	if (use_red_zone_protection) {
 		const auto trampoline_addr           = program->base_vaddr + program->base_size_aligned;
 		program->instruction_trampoline_size = INSTRUCTION_TRAMPOLINE_SIZE;
@@ -2477,7 +2506,7 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 #endif
 	if (!is_shared) {
 		program->tls.handler_vaddr = program->base_vaddr + program->base_size_aligned;
-#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS || defined(__APPLE__)
 		program->tls.handler_vaddr += program->instruction_trampoline_size;
 #endif
 	}
@@ -2499,7 +2528,7 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 	}
 
 	// program->elf->SetBaseVAddr(program->base_vaddr);
-#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS || defined(__APPLE__)
 	std::vector<std::pair<uint64_t, uint64_t>> executable_segments;
 	uint64_t                                   eh_frame_header_addr = 0;
 	uint64_t                                   eh_frame_header_size = 0;
@@ -2564,7 +2593,7 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 
 			if (Common::VirtualMemory::IsExecute(mode)) {
 				PatchProgram(program, segment_addr, segment_memory_size);
-#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS || defined(__APPLE__)
 				if (use_red_zone_protection) {
 					executable_segments.emplace_back(segment_addr, segment_file_size);
 				}
@@ -2604,7 +2633,7 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 			program->proc_param_vaddr = phdr[i].p_vaddr + program->base_vaddr;
 		}
 
-#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS || defined(__APPLE__)
 		if (use_red_zone_protection && phdr[i].p_type == PT_GNU_EH_FRAME) {
 			eh_frame_header_addr = phdr[i].p_vaddr + program->base_vaddr;
 			eh_frame_header_size = phdr[i].p_memsz;
@@ -2612,29 +2641,31 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 #endif
 	}
 
-#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS || defined(__APPLE__)
 	if (use_red_zone_protection) {
 		std::vector<uintptr_t> function_starts;
 		if (!DecodeEhFrameFunctionStarts(eh_frame_header_addr, eh_frame_header_size,
 		                                 &function_starts)) {
-			LOGF("Windows guest red-zone patching could not decode function boundaries for %s\n",
+			LOGF("Guest red-zone patching could not decode function boundaries for %s\n",
 			     Common::PathToString(program->file_name).c_str());
 		}
 		for (const auto& [segment_addr, segment_size]: executable_segments) {
 			const auto result = PatchGuestInstructions(
 			    segment_addr, segment_size, function_starts, protect_memory_faults, false,
 			    host_features, protect_host_traps);
-			LOGF("Windows guest red-zone patching: %s, functions=%" PRIu64 ", red_zone=%" PRIu64
+			LOGF("Guest red-zone patching: %s, functions=%" PRIu64 ", red_zone=%" PRIu64
 			     ", memory=%" PRIu64 ", patched=%" PRIu64 ", short=%" PRIu64 ", stack=%" PRIu64
 			     ", control=%" PRIu64 ", unrelocatable=%" PRIu64
-			     ", host_emulated=%" PRIu64 ", host_emulated_patched=%" PRIu64 "\n",
+			     ", host_emulated=%" PRIu64 ", host_emulated_patched=%" PRIu64
+			     ", stack_avx=%" PRIu64 ", stack_avx_patched=%" PRIu64 "\n",
 			     Common::PathToString(program->file_name.filename()).c_str(), result.function_count,
 			     result.red_zone_function_count, result.memory_instruction_count,
 			     result.patched_memory_instruction_count, result.short_memory_instruction_count,
 			     result.stack_dependent_memory_instruction_count,
 			     result.control_flow_memory_instruction_count,
 			     result.unrelocatable_memory_instruction_count, result.host_emulated_instruction_count,
-			     result.host_emulated_patched_count);
+			     result.host_emulated_patched_count, result.stack_avx_store_count,
+			     result.stack_avx_store_patched_count);
 			Common::VirtualMemory::FlushInstructionCache(segment_addr, segment_size);
 		}
 		Common::VirtualMemory::FlushInstructionCache(
@@ -2667,7 +2698,7 @@ void RuntimeLinker::DeleteProgram(Program* p) {
 
 	if (program->base_vaddr != 0 || program->mapped_size != 0) {
 		EXIT_IF(program->base_vaddr == 0 || program->mapped_size == 0);
-#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS || defined(__APPLE__)
 		if (program->instruction_trampoline_size != 0) {
 			UnregisterGuestInstructionPatchModule(reinterpret_cast<void*>(program->base_vaddr));
 		}

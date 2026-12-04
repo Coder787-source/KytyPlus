@@ -48,6 +48,8 @@ struct GuestInstructionPatchResult {
 	uint64_t               indirect_red_zone_function_count         = 0;
 	uint64_t host_emulated_instruction_count = 0;
 	uint64_t host_emulated_patched_count = 0;
+	uint64_t stack_avx_store_count = 0;
+	uint64_t stack_avx_store_patched_count = 0;
 	InstructionPatchCounts reciprocal_sqrt;
 	InstructionPatchCounts extrq;
 	InstructionPatchCounts insertq;

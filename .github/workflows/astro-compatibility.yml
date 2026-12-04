@@ -1,4 +1,4 @@
-name: Astro compatibility engine (Windows and experimental macOS)
+name: Astro compatibility engine (Windows)
 
 on:
   push:
@@ -6,8 +6,6 @@ on:
     paths:
       - '.github/workflows/astro-compatibility.yml'
       - 'docs/ASTRO_COMPATIBILITY.md'
-      - 'scripts/patch_moltenvk_mesh_budget.py'
-      - 'tests/test_moltenvk_mesh_budget.py'
   workflow_dispatch:
 
 permissions:
@@ -93,131 +91,4 @@ jobs:
         with:
           name: KytyPlus-Astro-Compatibility-Windows-x64
           path: _Build/astro/KytyPlus-Astro-Compatibility-Windows-x64.zip
-          if-no-files-found: error
-
-
-  macos:
-    runs-on: macos-15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - engine: bry
-            source: 8de138719ae83500e522a91481074b3e650253ac
-            artifact: KytyPlus-Astro-Compatibility
-          - engine: regular
-            source: ${{ github.sha }}
-            artifact: KytyPlus-Regular
-    env:
-      ARTIFACT_PREFIX: ${{ matrix.artifact }}
-    steps:
-      - name: Checkout compatibility engine with Darwin SSE4a fallback
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ matrix.source }}
-          submodules: recursive
-          persist-credentials: false
-
-      - name: Select Xcode 26
-        shell: bash
-        run: |
-          xcode_path="$(ls -d /Applications/Xcode_26*.app | tail -n 1)"
-          test -n "$xcode_path"
-          sudo xcode-select --switch "$xcode_path/Contents/Developer"
-          xcodebuild -version
-
-      - name: Install build dependencies
-        run: brew install glslang ninja
-
-      - name: Validate SSE4a semantics and Darwin context compilation
-        run: |
-          clang++ -arch x86_64 -std=c++20 -Wall -Wextra -Werror -Isrc tests/Sse4aEmulationTests.cpp -o "$RUNNER_TEMP/sse4a-test"
-          "$RUNNER_TEMP/sse4a-test"
-
-      - name: Configure and compile
-        run: |
-          cmake -S . -B _Build/astro-macos -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DKYTY_BUILD_LAUNCHER=OFF \
-            -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-          cmake --build _Build/astro-macos --target kyty_emulator --parallel
-          cmake --install _Build/astro-macos --prefix _Build/astro-macos/install
-
-      - name: Bundle pinned MoltenVK
-        env:
-          MOLTENVK_VERSION: v1.4.2
-          MOLTENVK_SHA256: f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e
-        run: |
-          archive="$RUNNER_TEMP/MoltenVK-macos.tar"
-          package="$RUNNER_TEMP/MoltenVK"
-          mkdir -p "$package"
-          curl --fail --location --retry 3 --output "$archive" "https://github.com/KhronosGroup/MoltenVK/releases/download/$MOLTENVK_VERSION/MoltenVK-macos.tar"
-          echo "$MOLTENVK_SHA256  $archive" | shasum -a 256 --check
-          tar -xf "$archive" -C "$package"
-          install_dir="_Build/astro-macos/install"
-          install -m 755 "$package/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib" "$install_dir/libMoltenVK.dylib"
-          install -m 644 "$package/LICENSE" "$install_dir/LICENSE.MoltenVK"
-          cp LICENSE "$install_dir/"
-          cp -R LICENSES "$install_dir/"
-          codesign --force --sign - --timestamp=none "$install_dir/libMoltenVK.dylib"
-          codesign --force --sign - --options runtime --entitlements src/macos_jit.entitlements "$install_dir/kyty_emulator"
-          lipo "$install_dir/kyty_emulator" -verify_arch x86_64
-          lipo "$install_dir/libMoltenVK.dylib" -verify_arch x86_64
-          codesign --verify --strict "$install_dir/kyty_emulator"
-          codesign --verify --strict "$install_dir/libMoltenVK.dylib"
-          "$install_dir/kyty_emulator" --help
-          (cd "$install_dir" && zip -r "$RUNNER_TEMP/${ARTIFACT_PREFIX}-macOS-x86_64.zip" .)
-
-      - name: Upload experimental macOS compatibility engine
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact }}-macOS-x86_64
-          path: ${{ runner.temp }}/${{ matrix.artifact }}-macOS-x86_64.zip
-          if-no-files-found: error
-
-
-      # Keep the stable-driver artifact above intact. This additional artifact
-      # is explicitly experimental and uses the pinned mesh-shader PR revision.
-      - name: Checkout experimental mesh-capable MoltenVK
-        uses: actions/checkout@v4
-        with:
-          repository: KhronosGroup/MoltenVK
-          ref: b93bdef3e3a218a2a670c9a25f65682967ebdc85
-          path: _MoltenVKMesh
-          persist-credentials: false
-
-      - name: Setup Python for MoltenVK dependencies
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Build experimental MoltenVK mesh driver
-        working-directory: _MoltenVKMesh
-        shell: bash
-        run: |
-          test "$(git rev-parse HEAD)" = b93bdef3e3a218a2a670c9a25f65682967ebdc85
-          python3 ../tests/test_moltenvk_mesh_budget.py clang++
-          python3 ../scripts/patch_moltenvk_mesh_budget.py .
-          git diff --check
-          ./fetchDependencies --macos
-          make macos
-
-      - name: Package experimental mesh compatibility engine
-        shell: bash
-        run: |
-          install_dir="_Build/astro-macos/install"
-          driver="_MoltenVKMesh/Package/Release/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib"
-          test -f "$driver"
-          lipo "$driver" -verify_arch x86_64
-          install -m 755 "$driver" "$install_dir/libMoltenVK.dylib"
-          install -m 644 _MoltenVKMesh/LICENSE "$install_dir/LICENSE.MoltenVK"
-          codesign --force --sign - --timestamp=none "$install_dir/libMoltenVK.dylib"
-          codesign --verify --strict "$install_dir/libMoltenVK.dylib"
-          printf '%s\n' 'Experimental MoltenVK mesh shader PR #2842, revision b93bdef3e3a218a2a670c9a25f65682967ebdc85. Threadgroup budget rebalanced to 12288 bytes LDS and 12280 bytes output on 32 KiB devices; no total memory increase. Gameplay unverified.' > "$install_dir/MOLTENVK_EXPERIMENTAL.txt"
-          (cd "$install_dir" && zip -r "$RUNNER_TEMP/${ARTIFACT_PREFIX}-macOS-Mesh-x86_64.zip" .)
-
-      - name: Upload experimental mesh compatibility engine
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact }}-macOS-Mesh-x86_64
-          path: ${{ runner.temp }}/${{ matrix.artifact }}-macOS-Mesh-x86_64.zip
           if-no-files-found: error

@@ -23,6 +23,7 @@
 #include <vector>
 #include <xbyak/xbyak.h>
 #include <xbyak/xbyak_util.h>
+#include "loader/stackAvxStore.h"
 
 #ifdef min
 #undef min
@@ -139,6 +140,7 @@ struct InstructionRewrite {
 	bool                   protect_red_zone {};
 	bool                   protected_indirect_call {};
 	bool                   protect_host_trap {};
+	bool                   scalar_stack_store {};
 	InstructionReplacement replacement {};
 };
 
@@ -776,6 +778,32 @@ bool GenerateProtectedIndirectCall(const DecodedCodeInstruction& decoded,
 	return true;
 }
 
+[[maybe_unused]] void CollectStackAvxStores(const DecodedFunction& function,
+                           std::map<uintptr_t, InstructionRewrite>& rewrite_sites,
+                           GuestInstructionPatchResult& result) {
+	for (const auto& [address, decoded]: function.instructions) {
+		const auto& inst = decoded.instruction;
+		if (inst.mnemonic != ZYDIS_MNEMONIC_VMOVUPS ||
+		    inst.encoding != ZYDIS_INSTRUCTION_ENCODING_VEX ||
+		    inst.address_width != 64 || inst.operand_count_visible != 2 ||
+		    (inst.attributes & ZYDIS_ATTRIB_HAS_SEGMENT) != 0) {
+			continue;
+		}
+		const auto& dst = decoded.operands[0];
+		const auto& src = decoded.operands[1];
+		if (dst.type != ZYDIS_OPERAND_TYPE_MEMORY || dst.size != 256 ||
+		    dst.mem.base != ZYDIS_REGISTER_RSP || dst.mem.index != ZYDIS_REGISTER_NONE ||
+		    src.type != ZYDIS_OPERAND_TYPE_REGISTER || src.size != 256 ||
+		    src.reg.value < ZYDIS_REGISTER_YMM0 || src.reg.value > ZYDIS_REGISTER_YMM15 ||
+		    !StackAvxStore::SupportedDisplacement(dst.mem.disp.value)) {
+			continue;
+		}
+		rewrite_sites[address].scalar_stack_store = true;
+		++result.stack_avx_store_count;
+		++result.memory_instruction_count;
+	}
+}
+
 void CollectRedZoneMemoryInstructions(const DecodedFunction&                   function,
                                       std::map<uintptr_t, InstructionRewrite>& rewrite_sites,
                                       GuestInstructionPatchResult&             result) {
@@ -1077,7 +1105,13 @@ void RelocateGuestInstructions(PatchModule* module, const DecodedFunction& funct
 				if (protect_red_zone) {
 					generator.lea(rsp, ptr[rsp - GuestRedZoneSize]);
 				}
-				if (replacement != InstructionReplacement::None) {
+				if (rewrite != rewrite_sites.end() && rewrite->second.scalar_stack_store) {
+					const auto source = static_cast<unsigned>(
+					    decoded->operands[1].reg.value - ZYDIS_REGISTER_YMM0);
+					StackAvxStore::Emit(generator, source,
+					    static_cast<int32_t>(decoded->operands[0].mem.disp.value));
+					encoded = true;
+				} else if (replacement != InstructionReplacement::None) {
 					if (uses_trap) {
 						encoded = GenerateInstructionTrap(*decoded, replacement, generator,
 						                                  protect_red_zone ? GuestRedZoneSize : 0);
@@ -1138,8 +1172,11 @@ void RelocateGuestInstructions(PatchModule* module, const DecodedFunction& funct
 			if (rewrite == rewrite_sites.end()) {
 				continue;
 			}
-			if (rewrite->second.protect_red_zone && decoded->accesses_memory) {
+			if ((rewrite->second.protect_red_zone || rewrite->second.scalar_stack_store) && decoded->accesses_memory) {
 				++result.patched_memory_instruction_count;
+			}
+			if (rewrite->second.scalar_stack_store) {
+				++result.stack_avx_store_patched_count;
 			}
 			if (rewrite->second.protect_host_trap) {
 				++result.host_emulated_patched_count;
@@ -1270,7 +1307,7 @@ void RelocateGuestInstructions(PatchModule* module, const DecodedFunction& funct
 	const auto record_unsupported = [&](uintptr_t site) {
 		const auto& decoded = function.instructions.at(site);
 		const auto& rewrite = rewrite_sites.at(site);
-		if (rewrite.protect_red_zone && decoded.accesses_memory) {
+		if ((rewrite.protect_red_zone || rewrite.scalar_stack_store) && decoded.accesses_memory) {
 			++result.unrelocatable_memory_instruction_count;
 		}
 	};
@@ -1594,6 +1631,9 @@ GuestInstructionPatchResult PatchGuestInstructions(u64 segment_addr, u64 segment
 			result.indirect_red_zone_function_count += function.has_indirect_branch;
 		}
 		if (protect_memory) {
+#if defined(__APPLE__) && defined(__x86_64__)
+			CollectStackAvxStores(function, rewrite_sites, result);
+#endif
 			CollectRedZoneMemoryInstructions(function, rewrite_sites, result);
 		}
 		if (emulate_amd) {

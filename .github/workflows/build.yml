@@ -259,6 +259,14 @@ jobs:
           clang++ -arch x86_64 -std=c++20 -Wall -Wextra -Werror -Isrc tests/Sse4aEmulationTests.cpp -o "$RUNNER_TEMP/sse4a-test"
           "$RUNNER_TEMP/sse4a-test"
 
+      - name: Validate scalar stack AVX stores
+        shell: bash
+        run: |
+          clang++ -arch x86_64 -std=c++20 -Wall -Wextra -Werror \
+            -DXBYAK_NO_EXCEPTION -Isrc -isystem _Build/macos/_deps/xbyak-src \
+            tests/StackAvxStoreTests.cpp -o "$RUNNER_TEMP/stack-avx-test"
+          "$RUNNER_TEMP/stack-avx-test"
+
       - name: Build
         shell: bash
         run: |
@@ -294,6 +302,54 @@ jobs:
             _Build/macos/install/libMoltenVK.dylib
           install -m 644 "$package/LICENSE" _Build/macos/install/LICENSE.MoltenVK
           codesign --force --sign - --timestamp=none _Build/macos/install/libMoltenVK.dylib
+
+      # The M4 Pro tester verified this exact mesh-memory patch and source
+      # revision. Keep the released 1.4.2 library as a selectable fallback.
+      - name: Checkout mesh-capable MoltenVK
+        uses: actions/checkout@v4
+        with:
+          repository: KhronosGroup/MoltenVK
+          ref: b93bdef3e3a218a2a670c9a25f65682967ebdc85
+          path: _MoltenVKMesh
+          persist-credentials: false
+
+      - name: Setup MoltenVK dependency tools
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Build tested mesh-capable MoltenVK revision
+        shell: bash
+        run: |
+          python3 tests/test_moltenvk_mesh_budget.py clang++
+          python3 scripts/patch_moltenvk_mesh_budget.py _MoltenVKMesh
+          git -C _MoltenVKMesh diff --check
+          cd _MoltenVKMesh
+          ./fetchDependencies --macos
+          make macos
+
+      - name: Bundle mesh-capable driver and stable fallback
+        shell: bash
+        run: |
+          install_dir="_Build/macos/install"
+          app="$install_dir/KytyPlus.app"
+          frameworks="$app/Contents/Frameworks"
+          driver="_MoltenVKMesh/Package/Latest/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib"
+          test -f "$driver"
+          lipo "$driver" -verify_arch x86_64
+          mv "$install_dir/libMoltenVK.dylib" "$install_dir/libMoltenVK-1.4.2.dylib"
+          install -m 755 "$driver" "$install_dir/libMoltenVK.dylib"
+          install -m 644 _MoltenVKMesh/LICENSE "$install_dir/LICENSE.MoltenVK-mesh"
+          codesign --force --sign - --timestamp=none "$install_dir/libMoltenVK.dylib"
+          mkdir -p "$frameworks"
+          install -m 755 "$install_dir/libMoltenVK.dylib" "$frameworks/libMoltenVK.dylib"
+          install -m 755 "$install_dir/libMoltenVK-1.4.2.dylib" "$frameworks/libMoltenVK-1.4.2.dylib"
+          codesign --force --sign - --options runtime --entitlements src/macos_jit.entitlements "$app/Contents/MacOS/kyty_emulator"
+          codesign --force --sign - --timestamp=none --preserve-metadata=entitlements,requirements,flags "$app"
+          codesign --verify --strict "$app/Contents/MacOS/kyty_emulator"
+          codesign --verify --strict "$frameworks/libMoltenVK.dylib"
+          codesign --verify --strict "$install_dir/libMoltenVK-1.4.2.dylib"
+          printf '%s\n' 'MoltenVK mesh PR #2842 b93bdef3e3a218a2a670c9a25f65682967ebdc85; M4 Pro tester verified 12288-byte LDS and first real frame. Upstream development driver; 1.4.2 fallback included.' > "$install_dir/MOLTENVK_VERSION.txt"
 
       - name: Bundle latest shadPS4 (macOS, prebuilt)
         # shadPS4 sets CMAKE_OSX_DEPLOYMENT_TARGET 26.0, so it cannot be
