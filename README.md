@@ -556,6 +556,3 @@ with binaries.
 - **FSR 3.1.3:** Windows x64 builds bundle AMD's official signed Vulkan provider. Genuine temporal upscaling requires verified scene inputs; the spatial fallback is used otherwise. See [FSR 3.1 integration and title-profile discovery](docs/FSR31.md).
 - **Community testing:** report your OS, CPU/GPU, RAM, driver, title ID/version, exact build, settings, FPS, furthest point reached, and emulator logs. Please use legally obtained dumps. In particular, Silent Hill 2's memory-pressure crash and Demon's Souls' low frame rate need verification on additional hardware.
 
-## Astro Bot compatibility build
-
-For the separately tested Bry-based Windows engine, see [Astro compatibility engine](docs/ASTRO_COMPATIBILITY.md). The regular KytyPlus feature engine and its existing distribution remain available.
