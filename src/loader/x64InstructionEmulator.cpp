@@ -1,4 +1,5 @@
 #include "loader/x64InstructionEmulator.h"
+#include "loader/sse4aEmulation.h"
 
 #include "common/common.h"
 
@@ -1022,6 +1023,8 @@ bool TryEmulate(void* native_context) {
 	       TryEmulateXgetbvXsetbv(context) || TryEmulateRdmsrWrmsr(context) || TryEmulateClzero(context) ||
 	       TryEmulateRdpmc(context) || TryEmulateRdpru(context) || TryEmulateRdpid(context) ||
 	       TryEmulateCacheFlush(context) || TryEmulateDescriptorOps(context);
+#elif defined(__APPLE__) && defined(__x86_64__)
+	return Sse4a::EmulateDarwin(native_context);
 #else
 	(void)native_context;
 	return false;

@@ -36,3 +36,14 @@ engine uses base PS5 behavior; the main feature engine retains the existing laun
 PS5 Pro, FSR 3.1, expanded HLE, and release/signing configuration. Those features have
 not yet been ported into the tested compatibility engine. Do not overwrite the
 existing installation or share its shader caches with the standalone engine.
+
+
+## Experimental macOS x86_64 (Rosetta 2)
+
+The macOS compatibility job builds the Bry-based engine at `41de8bd43526b2df6ebeeda945f16346be2ebe3c`.
+Both engines now use a Darwin SSE4a fallback for EXTRQ and INSERTQ (immediate and
+register forms). This addresses the instruction reported in issue #27, not all
+possible Rosetta CPU instructions. The Windows artifact remains pinned to the
+previously boot-tested revision. The macOS artifact is experimental; no Apple
+Silicon gameplay or mesh-shader compatibility has yet been verified. Extract to
+a separate directory and run `./kyty_emulator --game /path/to/game --shader-optimization-type None`.

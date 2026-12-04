@@ -253,6 +253,12 @@ jobs:
             -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"
 
+      - name: Validate macOS SSE4a instruction semantics
+        shell: bash
+        run: |
+          clang++ -arch x86_64 -std=c++20 -Wall -Wextra -Werror -Isrc tests/Sse4aEmulationTests.cpp -o "$RUNNER_TEMP/sse4a-test"
+          "$RUNNER_TEMP/sse4a-test"
+
       - name: Build
         shell: bash
         run: |
