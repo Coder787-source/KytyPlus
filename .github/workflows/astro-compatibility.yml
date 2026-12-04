@@ -1,0 +1,94 @@
+name: Astro compatibility engine (Windows)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/astro-compatibility.yml'
+      - 'docs/ASTRO_COMPATIBILITY.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout tested compatibility engine
+        uses: actions/checkout@v4
+        with:
+          ref: 51e9c4817675694b757a4e8bac4ec43a68fc6e95
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Setup Visual Studio environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Setup Ninja
+        uses: seanmiddleditch/gha-setup-ninja@v5
+
+      - name: Locate vcpkg
+        id: vcpkg
+        shell: pwsh
+        run: |
+          $vcpkgRoot = Split-Path (Get-Command vcpkg).Source
+          $portHash = (Get-FileHash "$vcpkgRoot\ports\glslang\vcpkg.json" -Algorithm SHA256).Hash
+          "root=$vcpkgRoot" |
+            Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "port_hash=$($portHash.ToLowerInvariant())" |
+            Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Cache glslang
+        id: glslang_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.vcpkg.outputs.root }}\installed\x64-windows
+          key: glslang-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.port_hash }}-tools-opt
+
+      - name: Install glslang
+        shell: pwsh
+        run: |
+          $vcpkgRoot = "${{ steps.vcpkg.outputs.root }}"
+          if ("${{ steps.glslang_cache.outputs.cache-hit }}" -ne "true") {
+            vcpkg install glslang[tools,opt]:x64-windows
+          }
+          "$vcpkgRoot\installed\x64-windows\tools\glslang" |
+            Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+
+      - name: Verify source revision and configure
+        shell: cmd
+        run: |
+          git rev-parse HEAD
+          clang-cl --version
+          glslangValidator --version
+          cmake -S . -B _Build/astro -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DKYTY_BUILD_LAUNCHER=OFF -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl
+
+      - name: Compile compatibility engine
+        shell: cmd
+        run: cmake --build _Build/astro --target kyty_emulator --parallel
+
+      - name: Install
+        shell: cmd
+        run: cmake --install _Build/astro --prefix _Build/astro/install
+
+      - name: Check and package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = '_Build/astro/install/kyty_emulator.exe'
+          if (!(Test-Path $exe)) { throw 'Missing compatibility executable' }
+          if (!(Test-Path '_Build/astro/install/libwinpthread-1.dll')) { throw 'Missing runtime DLL' }
+          & $exe --help
+          if ($LASTEXITCODE -ne 0) { throw 'CLI smoke test failed' }
+          Copy-Item LICENSE _Build/astro/install/
+          Copy-Item LICENSES _Build/astro/install/ -Recurse -Force
+          Compress-Archive -Path '_Build/astro/install/*' -DestinationPath '_Build/astro/KytyPlus-Astro-Compatibility-Windows-x64.zip' -Force
+
+      - name: Upload compatibility build
+        uses: actions/upload-artifact@v4
+        with:
+          name: KytyPlus-Astro-Compatibility-Windows-x64
+          path: _Build/astro/KytyPlus-Astro-Compatibility-Windows-x64.zip
+          if-no-files-found: error
