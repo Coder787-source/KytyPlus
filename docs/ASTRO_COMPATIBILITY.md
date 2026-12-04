@@ -40,7 +40,7 @@ existing installation or share its shader caches with the standalone engine.
 
 ## Experimental macOS x86_64 (Rosetta 2)
 
-The macOS compatibility job builds the Bry-based engine at `7a4b152c7662713246bca0558e47f5a92c86bcce`.
+The macOS compatibility job builds the Bry-based engine at `8de138719ae83500e522a91481074b3e650253ac`.
 Both engines now use a Darwin SSE4a fallback for EXTRQ and INSERTQ (immediate and
 register forms). This addresses the instruction reported in issue #27, not all
 possible Rosetta CPU instructions. The Windows artifact remains pinned to the
@@ -61,3 +61,21 @@ release. Extract separately. Vulkan mesh feature checks and shared-memory limits
 are deliberately retained. This does not implement a compute mesh fallback
 or resolve the reported 12288-byte LDS allocation versus 12284-byte driver limit.
 The experimental artifact requires actual Apple Silicon testing.
+
+The Darwin EXTRQ/INSERTQ path is ported directly from KytyPS5 revision d3e325159e5ce6cdb580c6f6b360430489fd0cda. The first-trap log uses a signal-safe stderr write instead of the upstream logging allocator. macOS CI additionally executes the reported opcode through a native SIGILL handler.
+
+
+### Experimental mesh LDS budget correction
+
+The mesh-capable driver reserves 8,200 bytes for mesh staging on a 32 KiB
+threadgroup-memory device. The upstream driver divides the remaining 24,568
+bytes equally, reporting 12,284 bytes for each category. The patch assigns
+12,288 bytes to LDS and 12,280 bytes to output; the total is unchanged.
+The payload-related properties are updated consistently. Other device tiers
+retain the existing equal partition. Guest LDS allocation and Vulkan feature
+and limit checks are unchanged. This is a driver-budget experiment, not a
+general mesh emulation fallback, and cannot guarantee that a particular
+Metal pipeline fits. The Mac CI matrix packages separate regular and Bry
+engines, each with stable and experimental drivers. Apple Silicon runtime
+validation is still required. Do not use the mesh driver as a system-wide
+replacement.

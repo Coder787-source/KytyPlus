@@ -12,6 +12,38 @@ struct Context {
     void* Xmm(unsigned n) { return n < xmm.size() ? xmm[n].data() : nullptr; }
 };
 
+
+#if defined(__APPLE__) && defined(__x86_64__)
+#include <csignal>
+#include <unistd.h>
+
+static volatile std::sig_atomic_t trap_count = 0;
+static void HandleIllegal(int, siginfo_t*, void* native) {
+    if (!Loader::X64InstructionEmulator::Sse4a::EmulateDarwin(native)) _exit(1);
+    trap_count = trap_count + 1;
+}
+
+// Exercise actual Darwin SIGILL delivery and restoration, using the exact
+// instruction reported in #27, not only a synthetic XMM register file.
+static void TestDarwinSignal() {
+    struct sigaction action{}, old{};
+    action.sa_sigaction = HandleIllegal;
+    action.sa_flags = SA_SIGINFO;
+    sigemptyset(&action.sa_mask);
+    assert(sigaction(SIGILL, &action, &old) == 0);
+    const uint64_t input[2] = {0xaabbccddeeff1122ULL, UINT64_MAX};
+    uint64_t output[2] = {};
+    asm volatile("movdqu (%[src]), %%xmm2\n\t"
+                 ".byte 0x66,0x0f,0x78,0xc2,0x28,0x00\n\t"
+                 "movdqu %%xmm2, (%[dst])"
+                 : : [src] "r"(input), [dst] "r"(output) : "xmm2", "memory");
+    assert(trap_count == 1);
+    assert(output[0] == 0xddeeff1122ULL && output[1] == 0);
+    assert(sigaction(SIGILL, &old, nullptr) == 0);
+    std::puts("Darwin SIGILL recovery passed");
+}
+#endif
+
 int main() {
     Context c;
     const uint8_t reported[]{0x66,0x0f,0x78,0xc2,0x28,0x00,0xc4,0xe3,0x79,0x02,0xc2,0x02};
@@ -46,7 +78,7 @@ int main() {
     assert(Emulate(c) && c.ip == reg_insert + 5);
     assert(c.xmm[10][0] == 0xfabf && c.xmm[10][1] == 123);
 
-    const uint8_t invalid[]{0x66,0x0f,0x78,0xca,8,0};
+    const uint8_t invalid[]{0x66,0x0f,0x78,0x02,8,0};
     c.ip = invalid;
     const auto before = c.xmm;
     assert(!Emulate(c) && c.ip == invalid && c.xmm == before);
@@ -54,4 +86,7 @@ int main() {
     c.ip = not_sse4a;
     assert(!Emulate(c) && c.ip == not_sse4a && c.xmm == before);
     std::puts("SSE4a register semantics passed");
+#if defined(__APPLE__) && defined(__x86_64__)
+    TestDarwinSignal();
+#endif
 }
