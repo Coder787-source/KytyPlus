@@ -206,7 +206,15 @@ static void AddLayoutBindings(std::vector<vk::DescriptorSetLayoutBinding>& descr
 	for (const auto& binding: bindings) {
 		descriptor_count += binding.descriptorCount;
 	}
+#if defined(__APPLE__)
+	// Covers both compute and split graphics layouts. Retain descriptor arrays
+	// through the regular descriptor heap on MoltenVK.
+	(void)graphics;
+	(void)descriptor_count;
+	return false;
+#else
 	return descriptor_count <= graphics.max_push_descriptors;
+#endif
 }
 
 [[nodiscard]] static vk::DescriptorSetLayout
