@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Bundle the released fallback and the pinned mesh-capable MoltenVK driver.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+: "${RUNNER_TEMP:?RUNNER_TEMP must be set}"
+: "${MOLTENVK_VERSION:?MOLTENVK_VERSION must be set}"
+: "${MOLTENVK_SHA256:?MOLTENVK_SHA256 must be set}"
+
+archive="$RUNNER_TEMP/MoltenVK-macos.tar"
+package="$RUNNER_TEMP/MoltenVK"
+curl --fail --location --retry 3 \
+  --output "$archive" \
+  "https://github.com/KhronosGroup/MoltenVK/releases/download/$MOLTENVK_VERSION/MoltenVK-macos.tar"
+echo "$MOLTENVK_SHA256  $archive" | shasum -a 256 --check
+tar -xf "$archive" -C "$RUNNER_TEMP"
+install -m 755 \
+  "$package/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib" \
+  _Build/macos/install/libMoltenVK.dylib
+install -m 644 "$package/LICENSE" _Build/macos/install/LICENSE.MoltenVK
+codesign --force --sign - --timestamp=none _Build/macos/install/libMoltenVK.dylib
+
+revision=b93bdef3e3a218a2a670c9a25f65682967ebdc85
+mesh_dir="$RUNNER_TEMP/MoltenVK-mesh-$revision"
+mkdir "$mesh_dir"
+git -C "$mesh_dir" init
+git -C "$mesh_dir" remote add origin https://github.com/KhronosGroup/MoltenVK.git
+git -C "$mesh_dir" fetch --no-tags --depth=1 origin "$revision"
+git -C "$mesh_dir" checkout --detach FETCH_HEAD
+if [[ "$(git -C "$mesh_dir" rev-parse HEAD)" != "$revision" ]]; then
+  echo "Unexpected MoltenVK revision" >&2
+  exit 1
+fi
+python3 scripts/patch_moltenvk_mesh_budget.py "$mesh_dir"
+git -C "$mesh_dir" diff --check
+(
+  cd "$mesh_dir"
+  ./fetchDependencies --macos
+  make macos
+)
+
+install_dir="_Build/macos/install"
+app="$install_dir/KytyPlus.app"
+frameworks="$app/Contents/Frameworks"
+driver="$mesh_dir/Package/Latest/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib"
+test -f "$driver"
+lipo "$driver" -verify_arch x86_64
+mv "$install_dir/libMoltenVK.dylib" "$install_dir/libMoltenVK-1.4.2.dylib"
+install -m 755 "$driver" "$install_dir/libMoltenVK.dylib"
+install -m 644 "$mesh_dir/LICENSE" "$install_dir/LICENSE.MoltenVK-mesh"
+codesign --force --sign - --timestamp=none "$install_dir/libMoltenVK.dylib"
+mkdir -p "$frameworks"
+install -m 755 "$install_dir/libMoltenVK.dylib" "$frameworks/libMoltenVK.dylib"
+install -m 755 "$install_dir/libMoltenVK-1.4.2.dylib" "$frameworks/libMoltenVK-1.4.2.dylib"
+codesign --force --sign - --options runtime --entitlements src/macos_jit.entitlements "$app/Contents/MacOS/kyty_emulator"
+codesign --force --sign - --timestamp=none --preserve-metadata=entitlements,requirements,flags "$app"
+codesign --verify --strict "$app/Contents/MacOS/kyty_emulator"
+codesign --verify --strict "$frameworks/libMoltenVK.dylib"
+codesign --verify --strict "$install_dir/libMoltenVK-1.4.2.dylib"
+printf '%s\n' 'MoltenVK mesh PR #2842 b93bdef3e3a218a2a670c9a25f65682967ebdc85; M4 Pro tester verified 12288-byte LDS and first real frame. Upstream development driver; 1.4.2 fallback included.' > "$install_dir/MOLTENVK_VERSION.txt"
+

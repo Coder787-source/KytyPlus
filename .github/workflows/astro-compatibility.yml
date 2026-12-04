@@ -1,11 +1,6 @@
 name: Astro compatibility engine (Windows)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/astro-compatibility.yml'
-      - 'docs/ASTRO_COMPATIBILITY.md'
   workflow_dispatch:
 
 permissions:

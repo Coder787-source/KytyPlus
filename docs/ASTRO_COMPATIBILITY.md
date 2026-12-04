@@ -8,7 +8,7 @@ with KytyPlus branding and optional conservative SPIR-V optimization. Thanks to
 
 ## Build and use
 
-In Actions, open **Astro compatibility engine (Windows)** and download the
+In Actions, manually run **Astro compatibility engine (Windows)** and download the
 `KytyPlus-Astro-Compatibility-Windows-x64` artifact after a successful build.
 Extract it into a separate directory. Use your own game dump:
 
