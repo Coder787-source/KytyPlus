@@ -512,8 +512,23 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 	(void)SynchronizeBuffer(buffer, vaddr, size, is_written, is_texel_buffer);
 	if (is_written) {
 		m_gpu_modified_ranges.Add(vaddr, size);
+		m_texture_cache.InvalidateDccChecks(vaddr, size);
 	}
 	return {&buffer, buffer.Offset(vaddr)};
+}
+
+bool BufferCache::IsRepeatedImageStage(uint64_t vaddr, uint64_t size) {
+	constexpr uint64_t MinSize = 1024 * 1024;
+	constexpr auto Window = std::chrono::seconds(2);
+	if (size < MinSize || m_total_used_memory >= m_critical_gc_memory ||
+	    size > m_critical_gc_memory - m_total_used_memory) {
+		return false;
+	}
+	const auto now = std::chrono::steady_clock::now();
+	auto& stage = m_image_stages[(vaddr >> 16u) % m_image_stages.size()];
+	const bool hit = stage.vaddr == vaddr && stage.size == size && now - stage.time <= Window;
+	stage = {.vaddr = vaddr, .size = size, .time = now};
+	return hit;
 }
 
 std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferForImage(uint64_t vaddr, uint64_t size) {
@@ -529,7 +544,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferForImage(uint64_t vaddr, u
 			return {&buffer, buffer.Offset(vaddr)};
 		}
 	}
-	if (IsRegionGpuModified(vaddr, size)) {
+	if (IsRegionGpuModified(vaddr, size) || IsRepeatedImageStage(vaddr, size)) {
 		return ObtainBuffer(vaddr, size, false, false);
 	}
 

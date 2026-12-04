@@ -130,6 +130,7 @@ struct ConfigOptions {
 	// alongside the newer launcher binding-list fields for upstream compatibility.
 	Keymap                  keymap;
 	bool                   readback_linear_images      = false;
+	bool                   dcc_gpu_clear_enabled       = true;
 	bool                   fullscreen                  = false;
 	// Upscaling filter applied during the final guest->swapchain blit. The guest frame is
 	// always stretched to the full window extent; this only changes the sampling quality of
@@ -259,6 +260,7 @@ bool GpuAssistedValidationEnabled();
 bool RenderDocEnabled();
 bool NggRectlistDrawEnabled();
 bool ReadbackLinearImagesEnabled();
+bool DccGpuClearEnabled();
 bool SyncRawImageBuffersEnabled();
 bool TessellationEnabled();
 bool TrophyEnabled();

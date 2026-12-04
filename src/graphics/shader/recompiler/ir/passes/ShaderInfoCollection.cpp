@@ -510,8 +510,15 @@ void Visit(Program& program, ShaderStageInputInfo input_info, InputUsage& inputs
 		case ValueOpcode::StoreCompletion: info.subgroup_barrier = true; break;
 		case ValueOpcode::BvhIntersect: info.bvh = true; break;
 		case ValueOpcode::ConditionRef:
-			info.subgroup_vote |=
-			    inst.Flags<CFG::BranchCondition>() != CFG::BranchCondition::ScalarInstruction;
+			if (inst.Flags<CFG::BranchCondition>() != CFG::BranchCondition::ScalarInstruction) {
+				info.subgroup_vote = true;
+				if (program.wave_size == 32u &&
+				    (program.stage == ShaderType::Vertex || program.stage == ShaderType::Local ||
+				     program.stage == ShaderType::TessellationEvaluation)) {
+					info.subgroup_ballot = true;
+					info.subgroup_local_invocation_id = true;
+				}
+			}
 			break;
 		case ValueOpcode::Ballot: info.subgroup_ballot = true; break;
 		case ValueOpcode::SubgroupUMinU32: info.subgroup_arithmetic = true; break;

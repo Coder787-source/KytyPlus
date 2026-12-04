@@ -687,6 +687,18 @@ void RenderExecutor::ResetBindings() {
 	m_bound_images.clear();
 }
 
+// A sampled texture whose descriptor enables mip statistics counts in its counter, which texture
+// streamers read back (RenderContext::ReportMipStats).
+static void MarkMipStats(RenderContext& context, const ShaderRecompiler::IR::ImageResource& resource,
+                         const ShaderRecompiler::IR::DescriptorValue& value) {
+	if (resource.written || value.dword_count < 8) {
+		return;
+	}
+	const auto descriptor = DecodeNativeDescriptor<ShaderTextureResource>(value);
+	if (descriptor.MipStatsCntEn()) {
+		context.MarkMipStatsCounter(descriptor.MipStatsCntId());
+	}
+}
 void RenderExecutor::PrepareBindings(const ShaderStageRuntime& runtime,
                                      PreparedBindings& prepared) {
 	KYTY_PROFILER_FUNCTION();
@@ -702,6 +714,7 @@ void RenderExecutor::PrepareBindings(const ShaderStageRuntime& runtime,
 	prepared.samplers.clear();
 	prepared.shader_data.clear();
 	for (uint32_t i = 0; i < program.info.images.size(); i++) {
+		MarkMipStats(m_context, program.info.images[i], snapshot.images[i]);
 		auto binding = ResolveTexture(program.info.images[i], snapshot.images[i]);
 		BindImage(binding.image_id, binding.desc.type == TextureCache::BindingType::Storage);
 		binding.mip_views.swap(prepared.images[i].mip_views);

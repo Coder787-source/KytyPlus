@@ -144,6 +144,7 @@ struct EmitterState {
 	const IR::Block*           current_block                         = nullptr;
 	uint32_t                   pixel_valid_mask_variable             = 0;
 	uint32_t                   subgroup_local_invocation_id_variable = 0;
+	uint32_t                   helper_invocation_variable = 0;
 	// Metal refuses to compile a subgroup builtin into a vertex, tessellation or geometry function,
 	// so those stages emit as a wave of one lane instead of failing the whole pipeline.
 	bool                       scalar_subgroups                      = false;
@@ -311,6 +312,22 @@ uint32_t OutputVariableForExport(const EmitterState& state, const IR::ExportInfo
 uint32_t ConstantU32(EmitterState& state, uint32_t value);
 
 uint32_t EmitSubgroupLocalInvocationId(EmitterState& state);
+// Whether a wave32 guest program may run in a 64-lane host subgroup (vertex stages: drivers need
+// not take a required subgroup size there). Host lanes 32-63 are then a second guest wave, so
+// lane choices and ballots stay within the invocation's own 32 lanes.
+bool     WaveHalvesInHostSubgroup(const EmitterState& state);
+// The invocation's own 32-lane word of a host ballot, per WaveHalvesInHostSubgroup.
+uint32_t EmitOwnWaveHalfWord(EmitterState& state, uint32_t ballot);
+// 32 in host lanes 32-63 when WaveHalvesInHostSubgroup, else 0.
+uint32_t EmitOwnWaveHalfBase(EmitterState& state);
+// The lane that V_READLANE and V_PERMLANE(X)16 read for guest lane `lane`: the lane itself if the
+// host launched it, else the highest launched lane below it in the same guest wave. A partly
+// filled host wave has no invocations for its last lanes, which the guest still has: a shader can
+// switch them on (S_OR/S_ORN2_SAVEEXEC) and read them back, and a host shuffle from them is
+// undefined. Those lanes are outside every guest live mask, so a wave-wide OR/AND/MIN/MAX (row
+// scans with DPP row_shr, V_PERMLANEX16, V_READLANE of each row's last lane) leaves them holding
+// what the highest launched lane below holds.
+uint32_t EmitLaunchedLaneAtOrBelow(EmitterState& state, uint32_t lane);
 
 [[noreturn]] void ExitDescriptorBindingFailure(const EmitterState&       state,
                                                IR::DescriptorBindingKind kind, uint32_t resource,
@@ -401,6 +418,7 @@ uint32_t EmitLocalInvocationIndex(EmitterState& state);
 uint32_t EmitBallotLaneActiveBool(EmitterState& state, uint32_t ballot, uint32_t lane);
 
 uint32_t EmitSubgroupLaneActiveBool(EmitterState& state, uint32_t lane);
+uint32_t EmitLiveInvocationPredicate(EmitterState& state, uint32_t predicate);
 
 inline constexpr auto EmitAddU32 = EmitNative<spv::OpIAdd, IR::Type::U32, uint32_t, uint32_t>;
 

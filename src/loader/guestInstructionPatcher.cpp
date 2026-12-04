@@ -138,6 +138,7 @@ enum class InstructionReplacement {
 struct InstructionRewrite {
 	bool                   protect_red_zone {};
 	bool                   protected_indirect_call {};
+	bool                   protect_host_trap {};
 	InstructionReplacement replacement {};
 };
 
@@ -950,6 +951,36 @@ void CollectAmdInstructions(const DecodedFunction&                   function,
 	}
 }
 
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+// Windows exception delivery can overwrite the SysV guest red zone. Protect AMD
+// instructions that the host will execute through the illegal-instruction handler.
+void CollectHostEmulatedAmdInstructions(
+    const DecodedFunction& function, std::map<uintptr_t, InstructionRewrite>& rewrite_sites,
+    GuestInstructionPatchResult& result, GuestInstructionHostFeatures host_features) {
+	if (!function.uses_red_zone) {
+		return;
+	}
+	for (const auto& [address, decoded]: function.instructions) {
+		if (!decoded.red_zone_live.any()) {
+			continue;
+		}
+		const auto mnemonic = decoded.instruction.mnemonic;
+		const bool sse4a = mnemonic == ZYDIS_MNEMONIC_EXTRQ || mnemonic == ZYDIS_MNEMONIC_INSERTQ;
+		const bool monitorx = mnemonic == ZYDIS_MNEMONIC_MONITORX || mnemonic == ZYDIS_MNEMONIC_MWAITX;
+		if ((!sse4a || host_features.sse4a) && (!monitorx || host_features.monitorx)) {
+			continue;
+		}
+		auto& rewrite = rewrite_sites[address];
+		if (rewrite.replacement != InstructionReplacement::None) {
+			continue;
+		}
+		rewrite.protect_red_zone = true;
+		rewrite.protect_host_trap = true;
+		++result.host_emulated_instruction_count;
+	}
+}
+#endif
+
 void MarkInstructionTrap(u8* code, const ZydisDecodedInstruction& instruction,
                          InstructionReplacement replacement) {
 	if (replacement == InstructionReplacement::ReciprocalSquareRoot) {
@@ -1061,6 +1092,12 @@ void RelocateGuestInstructions(PatchModule* module, const DecodedFunction& funct
 						    *decoded, generator, protect_red_zone ? GuestRedZoneSize : 0,
 						    ZYDIS_MNEMONIC_CLFLUSH);
 					}
+				} else if (rewrite != rewrite_sites.end() && rewrite->second.protect_host_trap) {
+					// These encodings contain no RIP-relative or RSP-relative operands.
+					// Preserve the original bytes for the host exception decoder.
+					generator.db(reinterpret_cast<const u8*>(decoded->address),
+					             decoded->instruction.length);
+					encoded = true;
 				} else if (protected_indirect_call) {
 					encoded = GenerateProtectedIndirectCall(*decoded, generator);
 				} else {
@@ -1103,6 +1140,9 @@ void RelocateGuestInstructions(PatchModule* module, const DecodedFunction& funct
 			}
 			if (rewrite->second.protect_red_zone && decoded->accesses_memory) {
 				++result.patched_memory_instruction_count;
+			}
+			if (rewrite->second.protect_host_trap) {
+				++result.host_emulated_patched_count;
 			}
 			if (rewrite->second.replacement != InstructionReplacement::None) {
 				auto& counts = ReplacementCounts(result, rewrite->second.replacement);
@@ -1488,8 +1528,14 @@ GuestInstructionHostFeatures GetGuestInstructionHostFeatures() {
 			Xbyak::util::Cpu::getCpuidEx(7, 0, leaf);
 			rdpid = (leaf[2] & (1u << 22)) != 0;
 		}
+		Xbyak::util::Cpu::getCpuid(0x80000000u, leaf);
+		bool monitorx = false;
+		if (leaf[0] >= 0x80000001u) {
+			Xbyak::util::Cpu::getCpuid(0x80000001u, leaf);
+			monitorx = (leaf[2] & (1u << 29)) != 0;
+		}
 		return GuestInstructionHostFeatures {cpu.has(Xbyak::util::Cpu::tSSE4a), rdpid,
-		                                     cpu.has(Xbyak::util::Cpu::tCLWB)};
+		                                     cpu.has(Xbyak::util::Cpu::tCLWB), monitorx};
 	}();
 	return features;
 }
@@ -1497,9 +1543,10 @@ GuestInstructionHostFeatures GetGuestInstructionHostFeatures() {
 GuestInstructionPatchResult PatchGuestInstructions(u64 segment_addr, u64 segment_size,
                                                    std::span<const uintptr_t> function_starts,
                                                    bool protect_memory, bool emulate_amd,
-                                                   GuestInstructionHostFeatures host_features) {
+                                                   GuestInstructionHostFeatures host_features,
+                                                   bool protect_host_traps) {
 	GuestInstructionPatchResult result {};
-	if (!protect_memory && !emulate_amd) {
+	if (!protect_memory && !emulate_amd && !protect_host_traps) {
 		return result;
 	}
 	auto*              module = GetContainingModule(reinterpret_cast<void*>(segment_addr));
@@ -1523,7 +1570,7 @@ GuestInstructionPatchResult PatchGuestInstructions(u64 segment_addr, u64 segment
 	const size_t     trampoline_begin = module->trampoline_gen.getSize();
 	bool analyze_red_zone = protect_memory;
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
-	analyze_red_zone |= emulate_amd;
+	analyze_red_zone |= emulate_amd || protect_host_traps;
 #endif
 	for (size_t function_index = 0; function_index < starts.size(); ++function_index) {
 		const uintptr_t function_start = starts[function_index];
@@ -1552,6 +1599,11 @@ GuestInstructionPatchResult PatchGuestInstructions(u64 segment_addr, u64 segment
 		if (emulate_amd) {
 			CollectAmdInstructions(function, rewrite_sites, result, host_features);
 		}
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+		if (protect_host_traps) {
+			CollectHostEmulatedAmdInstructions(function, rewrite_sites, result, host_features);
+		}
+#endif
 		if (!rewrite_sites.empty()) {
 			RelocateGuestInstructions(module, function, rewrite_sites, result);
 			TrapUnrelocatedInstructions(*module, function, rewrite_sites, result);

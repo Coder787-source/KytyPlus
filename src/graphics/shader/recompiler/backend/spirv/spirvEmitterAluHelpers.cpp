@@ -16,17 +16,23 @@ uint32_t EmitCompareU32Constant(EmitterState& state, spv::Op opcode, uint32_t va
 	return ret;
 }
 
-F32Class EmitClassifyF32Bits(EmitterState& state, uint32_t bits) {
+// OpIsNan handles every NaN encoding, including signaling NaNs, while the bit view
+// preserves the exact payload and signed-zero information required by min/max.
+static F32Class EmitClassifyF32Value(EmitterState& state, uint32_t value, uint32_t bits) {
 	F32Class cls;
-	cls.bits            = bits;
-	const auto abs_bits = EmitAndConstant(state, cls.bits, 0x7fffffffu);
-	cls.nan  = EmitCompareU32Constant(state, spv::OpUGreaterThan, abs_bits, 0x7f800000u);
-	cls.zero = EmitCompareU32Constant(state, spv::OpIEqual, abs_bits, 0);
+	cls.bits = bits;
+	cls.nan  = Unary(state, spv::OpIsNan, TypeBool(state), value);
+	cls.zero = EmitCompareU32Constant(state, spv::OpIEqual,
+	                                  EmitAndConstant(state, bits, 0x7fffffffu), 0);
 	return cls;
 }
 
+F32Class EmitClassifyF32Bits(EmitterState& state, uint32_t bits) {
+	return EmitClassifyF32Value(state, EmitBitcastU32ToF32(state, bits), bits);
+}
+
 F32Class EmitClassifyF32(EmitterState& state, uint32_t value) {
-	return EmitClassifyF32Bits(state, EmitBitcastF32ToU32(state, value));
+	return EmitClassifyF32Value(state, value, EmitBitcastF32ToU32(state, value));
 }
 
 uint32_t EmitClassMaskBitMatch(EmitterState& state, uint32_t mask, uint32_t bit,
@@ -110,7 +116,10 @@ uint32_t EmitMinMaxF32Value(EmitterState& state, uint32_t lhs, uint32_t rhs, boo
 	const auto ordered_bits =
 	    EmitSelectValueU32(state, numeric_cond, lhs_class.bits, rhs_class.bits);
 
-	const auto both_zero    = EmitLogicalAndBool(state, lhs_class.zero, rhs_class.zero);
+	// Both operands are zero when neither has a bit set outside the sign position.
+	const auto both_zero = EmitCompareU32Constant(
+	    state, spv::OpIEqual,
+	    EmitAndConstant(state, EmitOrU32(state, lhs_class.bits, rhs_class.bits), 0x7fffffffu), 0);
 	const auto zero_bits    = max_value ? EmitAndU32(state, lhs_class.bits, rhs_class.bits)
 	                                    : EmitOrU32(state, lhs_class.bits, rhs_class.bits);
 	const auto numeric_bits = EmitSelectValueU32(state, both_zero, zero_bits, ordered_bits);
@@ -122,51 +131,28 @@ uint32_t EmitMinMaxF32Value(EmitterState& state, uint32_t lhs, uint32_t rhs, boo
 }
 
 uint32_t EmitFlushF32DenormToSignedZero(EmitterState& state, uint32_t value) {
-	const auto bits      = state.builder.AllocateId();
-	const auto abs_bits  = state.builder.AllocateId();
-	const auto sign_bits = state.builder.AllocateId();
-	const auto subnormal = state.builder.AllocateId();
-	const auto selected  = state.builder.AllocateId();
-	const auto ret       = state.builder.AllocateId();
-	state.builder.AddFunction(spv::OpBitcast, TypeU32(state), bits, value);
-	state.builder.AddFunction(spv::OpBitwiseAnd, TypeU32(state), abs_bits, bits,
-	                          ConstantU32(state, 0x7fffffffu));
-	state.builder.AddFunction(spv::OpBitwiseAnd, TypeU32(state), sign_bits, bits,
-	                          ConstantU32(state, 0x80000000u));
-	state.builder.AddFunction(spv::OpULessThan, TypeBool(state), subnormal, abs_bits,
-	                          ConstantU32(state, 0x00800000u));
-	state.builder.AddFunction(spv::OpSelect, TypeU32(state), selected, subnormal, sign_bits, bits);
-	state.builder.AddFunction(spv::OpBitcast, TypeF32(state), ret, selected);
-	return ret;
+	// A zero exponent field means a zero or denormal. Retaining only the sign bit preserves
+	// signed zero and flushes every denormal without a separate nonzero/subnormal comparison.
+	const auto bits          = Unary(state, spv::OpBitcast, TypeU32(state), value);
+	const auto exponent_zero = EmitCompareU32Constant(
+	    state, spv::OpIEqual, EmitAndConstant(state, bits, 0x7f800000u), 0);
+	const auto selected = EmitSelectValueU32(state, exponent_zero,
+	                                         EmitAndConstant(state, bits, 0x80000000u), bits);
+	return Unary(state, spv::OpBitcast, TypeF32(state), selected);
 }
 
 uint32_t EmitTrigCycleF32(EmitterState& state, uint32_t src, bool preserve_signed_zero) {
-	const auto fract        = state.builder.AllocateId();
-	const auto bits         = state.builder.AllocateId();
-	const auto abs_bits     = state.builder.AllocateId();
-	const auto large        = state.builder.AllocateId();
-	const auto finite       = state.builder.AllocateId();
-	const auto large_finite = state.builder.AllocateId();
-	const auto reduced      = state.builder.AllocateId();
-	state.builder.AddFunction(spv::OpExtInst, TypeF32(state), fract, GlslStd450(state),
+	// Every finite value with magnitude at least 2^23 is already integral, so Fract returns +0.
+	const auto reduced = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpExtInst, TypeF32(state), reduced, GlslStd450(state),
 	                          GLSLstd450Fract, src);
-	state.builder.AddFunction(spv::OpBitcast, TypeU32(state), bits, src);
-	state.builder.AddFunction(spv::OpBitwiseAnd, TypeU32(state), abs_bits, bits,
-	                          ConstantU32(state, 0x7fffffffu));
-	state.builder.AddFunction(spv::OpUGreaterThanEqual, TypeBool(state), large, abs_bits,
-	                          ConstantU32(state, 0x4b000000u));
-	state.builder.AddFunction(spv::OpULessThan, TypeBool(state), finite, abs_bits,
-	                          ConstantU32(state, 0x7f800000u));
-	state.builder.AddFunction(spv::OpLogicalAnd, TypeBool(state), large_finite, large, finite);
-	state.builder.AddFunction(spv::OpSelect, TypeF32(state), reduced, large_finite,
-	                          ConstantF32(state, 0), fract);
 	if (!preserve_signed_zero) {
 		return reduced;
 	}
-	const auto zero = state.builder.AllocateId();
-	const auto ret  = state.builder.AllocateId();
-	state.builder.AddFunction(spv::OpIEqual, TypeBool(state), zero, abs_bits,
-	                          ConstantU32(state, 0));
+	const auto bits = Unary(state, spv::OpBitcast, TypeU32(state), src);
+	const auto zero = EmitCompareU32Constant(
+	    state, spv::OpIEqual, EmitAndConstant(state, bits, 0x7fffffffu), 0);
+	const auto ret = state.builder.AllocateId();
 	state.builder.AddFunction(spv::OpSelect, TypeF32(state), ret, zero, src, reduced);
 	return ret;
 }

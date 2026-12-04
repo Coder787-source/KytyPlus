@@ -122,7 +122,7 @@ TextureCache::TextureCache(GraphicContext& graphics, CommandScheduler& scheduler
     : m_graphics(graphics), m_scheduler(scheduler), m_page_manager(page_manager),
       m_blit_helper(graphics, scheduler),
       m_tiler(graphics, scheduler, buffer_cache.GetUtilityBuffer(MemoryUsage::Stream)),
-      m_buffer_cache(buffer_cache),
+      m_buffer_cache(buffer_cache), m_dcc_resolver(graphics, scheduler),
       m_readback_linear_images(Config::ReadbackLinearImagesEnabled()) {
 	if (m_graphics.CanReportMemoryUsage()) {
 		constexpr int64_t GiB = 1024ll * 1024 * 1024;
@@ -1070,10 +1070,15 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
 	}
 	// Finish native metadata writes before reading backing bytes. This can submit the scheduler,
 	// so discovery runs before final draw uploads and never holds the texture lock across it.
+	const auto slice_size = range.size / layers;
 	if (m_buffer_cache.IsRegionGpuModified(range.address, range.size)) {
+		if (desc.info.metadata.kind == ImageMetadataKind::Dcc &&
+		    MaterializeDccClearOnGpu(id, desc, range.address + slice_size * first,
+		                            slice_size, image_first, count)) {
+			return;
+		}
 		m_buffer_cache.ReadMemory(range.address, range.size, false);
 	}
-	const auto slice_size = range.size / layers;
 	for (uint32_t slice = 0; slice < count; slice++) {
 		const auto address = range.address + slice_size * (first + slice);
 		uint8_t code = 0;
@@ -1110,6 +1115,162 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
 			std::fill(bytes.begin(), bytes.end(), uint8_t {0xff});
 			m_buffer_cache.InvalidateMemory(address, slice_size);
 			LibKernel::Memory::WriteBacking(address, bytes.data(), bytes.size());
+		}
+	}
+}
+
+// DCC keys written by shaders can be checked and consumed entirely on the GPU.
+// Keep the native CPU path for unsupported formats, volumes, and devices.
+bool TextureCache::MaterializeDccClearOnGpu(ImageId id, const ImageDesc& desc,
+                                            uint64_t slices_address, uint64_t slice_size,
+                                            uint32_t image_first, uint32_t count) {
+	if (!Config::DccGpuClearEnabled() || !m_dcc_resolver.Available() || count == 0) {
+		return false;
+	}
+	std::array<vk::ClearColorValue, DccClearResolver::CodeCount> colors {};
+	uint32_t code_mask = 0;
+	for (uint32_t index = 0; index < DccClearResolver::CodeCount; ++index) {
+		if (DecodeColorClear(desc, DccClearResolver::Code(index), colors[index])) {
+			code_mask |= 1u << index;
+		}
+	}
+	if (code_mask == 0) {
+		return true;
+	}
+	{
+		std::scoped_lock lock(m_dcc_checked_mutex);
+		bool checked = true;
+		for (uint32_t slice = 0; slice < count; ++slice) {
+			const auto it = m_dcc_checked.find(slices_address + slice_size * slice);
+			if (it == m_dcc_checked.end() || it->second.size != slice_size ||
+			    (it->second.code_mask & code_mask) != code_mask) {
+				checked = false;
+				break;
+			}
+		}
+		if (checked) {
+			return true;
+		}
+	}
+	const auto& view = desc.view_info;
+	const auto& limits = m_graphics.GetPhysicalDeviceProperties().limits;
+	if ((desc.type != BindingType::RenderTarget && desc.type != BindingType::Texture) ||
+	    desc.info.IsDepth() || desc.info.IsVolume() || count > DccClearResolver::MaxSlices ||
+	    count > limits.maxComputeWorkGroupCount[0] || count > limits.maxFramebufferLayers ||
+	    view.base_level != 0 || view.level_count != 1 ||
+	    slice_size * count > limits.maxStorageBufferRange ||
+	    !(m_graphics.GetFormatProperties(view.format).optimalTilingFeatures &
+	      vk::FormatFeatureFlagBits::eColorAttachment)) {
+		return false;
+	}
+	{
+		std::scoped_lock lock(m_lock);
+		auto& image = m_slot_images[id];
+		if (image.depth_id || image.info.IsDepth() || image.backing.image == nullptr ||
+		    !(image.backing.usage & vk::ImageUsageFlagBits::eColorAttachment) ||
+		    image_first >= image.backing.layers || count > image.backing.layers - image_first) {
+			return false;
+		}
+		// A conditional clear may do nothing; preserve the pre-existing image first.
+		TrackImage(id);
+		if (image.IsBufferModified() || image.IsCpuDirty()) {
+			InitializeImage(id);
+			if (image.IsBufferModified() || image.IsCpuDirty()) {
+				return false;
+			}
+		}
+	}
+	// ObtainBuffer may synchronize/restart recording; do not capture a native
+	// command handle before it and any image initialization have finished.
+	const auto [metadata, metadata_offset] =
+	    m_buffer_cache.ObtainBuffer(slices_address, slice_size * count, true, false);
+	uint64_t generation;
+	{
+		std::scoped_lock lock(m_dcc_checked_mutex);
+		generation = m_dcc_generation;
+	}
+	auto& command = m_scheduler.Current();
+	command.EndRendering();
+	const auto native = command.Handle();
+	m_dcc_resolver.Record(native, *metadata, metadata_offset, slice_size, count, code_mask, true);
+	{
+		std::scoped_lock lock(m_lock);
+		auto& image = m_slot_images[id];
+		image.Transit(vk::ImageLayout::eColorAttachmentOptimal,
+		              vk::AccessFlagBits2::eColorAttachmentRead |
+		                  vk::AccessFlagBits2::eColorAttachmentWrite,
+		              ImageSubresourceRange {0, 1, image_first, count}, native);
+		ImageViewInfo attachment_view {};
+		attachment_view.format = view.format;
+		attachment_view.type = count == 1 ? vk::ImageViewType::e2D : vk::ImageViewType::e2DArray;
+		attachment_view.base_layer = image_first;
+		attachment_view.layer_count = count;
+		attachment_view.usage = vk::ImageUsageFlagBits::eColorAttachment;
+		vk::RenderingAttachmentInfo attachment {};
+		attachment.imageView = image.FindView(attachment_view);
+		attachment.imageLayout = vk::ImageLayout::eColorAttachmentOptimal;
+		attachment.loadOp = vk::AttachmentLoadOp::eLoad;
+		attachment.storeOp = vk::AttachmentStoreOp::eStore;
+		const vk::Extent2D extent {image.info.extent.width, image.info.extent.height};
+		vk::RenderingInfo rendering {};
+		rendering.renderArea.extent = extent;
+		rendering.layerCount = count;
+		rendering.colorAttachmentCount = 1;
+		rendering.pColorAttachments = &attachment;
+		native.beginRendering(&rendering);
+		for (uint32_t slice = 0; slice < count; ++slice) {
+			for (uint32_t index = 0; index < DccClearResolver::CodeCount; ++index) {
+				if ((code_mask & (1u << index)) == 0) {
+					continue;
+				}
+				vk::ConditionalRenderingBeginInfoEXT condition {};
+				condition.buffer = m_dcc_resolver.PredicateBuffer();
+				condition.offset = DccClearResolver::PredicateOffset(slice, index);
+				native.beginConditionalRenderingEXT(&condition);
+				const vk::ClearAttachment clear {vk::ImageAspectFlagBits::eColor, 0,
+				                                 vk::ClearValue {colors[index]}};
+				const vk::ClearRect rect {vk::Rect2D {{0, 0}, extent}, slice, 1};
+				native.clearAttachments(1, &clear, 1, &rect);
+				native.endConditionalRenderingEXT();
+			}
+		}
+		native.endRendering();
+		vk::MemoryBarrier2 ordered {};
+		ordered.srcStageMask = vk::PipelineStageFlagBits2::eColorAttachmentOutput;
+		ordered.srcAccessMask = vk::AccessFlagBits2::eColorAttachmentWrite;
+		ordered.dstStageMask = vk::PipelineStageFlagBits2::eAllCommands;
+		ordered.dstAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite;
+		vk::DependencyInfo dependency {};
+		dependency.memoryBarrierCount = 1;
+		dependency.pMemoryBarriers = &ordered;
+		native.pipelineBarrier2(dependency);
+		CommitGpuWrite(image);
+	}
+	{
+		std::scoped_lock lock(m_dcc_checked_mutex);
+		if (generation == m_dcc_generation) {
+			for (uint32_t slice = 0; slice < count; ++slice) {
+				m_dcc_checked[slices_address + slice_size * slice] = {slice_size, code_mask};
+			}
+		}
+	}
+	return true;
+}
+
+void TextureCache::InvalidateDccChecks(uint64_t address, uint64_t size) {
+	if (!GuestRange {address, size}.Valid()) {
+		return;
+	}
+	std::scoped_lock lock(m_dcc_checked_mutex);
+	++m_dcc_generation;
+	// Entries can overlap when guest allocations are reinterpreted; erase every
+	// checked slice intersecting a write, not only the immediately preceding key.
+	const auto end = address + size;
+	for (auto it = m_dcc_checked.begin(); it != m_dcc_checked.end() && it->first < end;) {
+		if (it->first + it->second.size > address) {
+			it = m_dcc_checked.erase(it);
+		} else {
+			++it;
 		}
 	}
 }
@@ -1687,6 +1848,7 @@ void TextureCache::InvalidateMemory(uint64_t address, uint64_t size) {
 	if (!GuestRange {address, size}.Valid()) {
 		EXIT("TextureCache: invalid memory-invalidation range\n");
 	}
+	InvalidateDccChecks(address, size);
 	std::scoped_lock lock {m_lock};
 	InvalidateCpuAliases(address, size);
 }
@@ -1867,9 +2029,24 @@ void TextureCache::InvalidateMemoryFromGPU(uint64_t address, uint64_t size) {
 		return;
 	}
 	std::scoped_lock lock {m_lock};
-	for (const auto id: FindImagesInRegion(address, size, true)) {
+	const auto images = FindImagesInRegion(address, size, true);
+	// Sky Garden writes tiled render-target surfaces as raw storage buffers. When a write exactly
+	// matches one image's range, only that image and images contained by the range are modified;
+	// a larger image that merely overlaps the same allocation is another surface using the memory
+	// at a different time. Marking it buffer-modified would re-upload unrelated bytes and replace
+	// the parts of its previous render that lie outside the write.
+	bool exact = false;
+	for (const auto id: images) {
+		const auto& data = m_slot_images[id].info.data;
+		exact = exact || (data.address == address && data.size == size);
+	}
+	for (const auto id: images) {
 		auto& image = m_slot_images[id];
-		if (image.info.data.address != address) {
+		if (!image.Overlaps(address, size)) {
+			continue;
+		}
+		if (exact && (image.info.data.address < address ||
+		              image.info.data.End() > address + size)) {
 			continue;
 		}
 		if (image.IsGpuModified()) {
@@ -1948,6 +2125,7 @@ void TextureCache::UnmapMemory(uint64_t address, uint64_t size) {
 	if (!GuestRange {address, size}.Valid()) {
 		EXIT("TextureCache: invalid unmap range\n");
 	}
+	InvalidateDccChecks(address, size);
 	std::scoped_lock lock {m_lock};
 	for (auto metadata = m_surface_metas.begin(); metadata != m_surface_metas.end();) {
 		const auto base = metadata->first;

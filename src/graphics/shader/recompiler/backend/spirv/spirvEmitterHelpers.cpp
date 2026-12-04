@@ -134,6 +134,98 @@ DppTargetLane EmitDppTargetLane(EmitterState& state, const IR::DppMoveFlags& fla
 	return {subid, ConstantBool(state, true)};
 }
 
+bool WaveHalvesInHostSubgroup(const EmitterState& state) {
+	// KYTY_DEBUG_WAVE_HALVES=0 emits as if the host subgroup matched the guest wave (A/B).
+	static const bool enabled = [] {
+		const char* text = std::getenv("KYTY_DEBUG_WAVE_HALVES");
+		return text == nullptr || std::strcmp(text, "0") != 0;
+	}();
+	const auto stage = state.program.stage;
+	return enabled && state.program.wave_size == 32u && state.lane_count == 1 &&
+	       (stage == ShaderType::Vertex || stage == ShaderType::Local ||
+	        stage == ShaderType::TessellationEvaluation);
+}
+
+uint32_t EmitOwnWaveHalfBase(EmitterState& state) {
+	return EmitBinaryU32(state, spv::OpBitwiseAnd, EmitSubgroupLocalInvocationId(state),
+	                     ConstantU32(state, 32));
+}
+
+uint32_t EmitOwnWaveHalfWord(EmitterState& state, uint32_t ballot) {
+	const auto low   = state.builder.AllocateId();
+	const auto high  = state.builder.AllocateId();
+	const auto upper = state.builder.AllocateId();
+	const auto word  = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpCompositeExtract, TypeU32(state), low, ballot, 0);
+	state.builder.AddFunction(spv::OpCompositeExtract, TypeU32(state), high, ballot, 1);
+	state.builder.AddFunction(spv::OpINotEqual, TypeBool(state), upper, EmitOwnWaveHalfBase(state),
+	                          ConstantU32(state, 0));
+	state.builder.AddFunction(spv::OpSelect, TypeU32(state), word, upper, high, low);
+	return word;
+}
+
+uint32_t EmitLaunchedLaneAtOrBelow(EmitterState& state, uint32_t lane) {
+	if (state.scalar_subgroups) {
+		return ConstantU32(state, 0);
+	}
+	const auto ballot = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpGroupNonUniformBallot, TypeU32Vector(state, 4), ballot,
+	                          ConstantU32(state, spv::ScopeSubgroup),
+	                          EmitLiveInvocationPredicate(state, ConstantBool(state, true)));
+	const auto low      = state.builder.AllocateId();
+	const auto in_row   = EmitBinaryU32(state, spv::OpBitwiseAnd, lane, ConstantU32(state, 31));
+	const auto excluded = EmitBinaryU32(state, spv::OpShiftLeftLogical,
+	                                    ConstantU32(state, 0xfffffffeu), in_row);
+	const auto below    = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpCompositeExtract, TypeU32(state), low, ballot, 0);
+	state.builder.AddFunction(spv::OpNot, TypeU32(state), below, excluded);
+	uint32_t word = 0;
+	uint32_t base = 0;
+	if (state.program.wave_size == 64u && state.lane_count == 1) {
+		// A search from the high word falls back to the low one when no high lane launched.
+		const auto high      = state.builder.AllocateId();
+		const auto in_high   = state.builder.AllocateId();
+		const auto high_hit  = state.builder.AllocateId();
+		const auto use_high  = state.builder.AllocateId();
+		const auto low_word  = state.builder.AllocateId();
+		state.builder.AddFunction(spv::OpCompositeExtract, TypeU32(state), high, ballot, 1);
+		const auto high_below = EmitBinaryU32(state, spv::OpBitwiseAnd, high, below);
+		state.builder.AddFunction(
+		    spv::OpINotEqual, TypeBool(state), in_high,
+		    EmitBinaryU32(state, spv::OpBitwiseAnd, lane, ConstantU32(state, 32)),
+		    ConstantU32(state, 0));
+		state.builder.AddFunction(spv::OpINotEqual, TypeBool(state), high_hit, high_below,
+		                          ConstantU32(state, 0));
+		state.builder.AddFunction(spv::OpLogicalAnd, TypeBool(state), use_high, in_high, high_hit);
+		state.builder.AddFunction(spv::OpSelect, TypeU32(state), low_word, in_high, low,
+		                          EmitBinaryU32(state, spv::OpBitwiseAnd, low, below));
+		word = state.builder.AllocateId();
+		base = state.builder.AllocateId();
+		state.builder.AddFunction(spv::OpSelect, TypeU32(state), word, use_high, high_below,
+		                          low_word);
+		state.builder.AddFunction(spv::OpSelect, TypeU32(state), base, use_high,
+		                          ConstantU32(state, 32), ConstantU32(state, 0));
+	} else {
+		// One word: a wave32 in its own subgroup, the invocation's own half of a 64-lane one, or
+		// both halves of a wave64 emulated two lanes per invocation (launched together).
+		const auto launched = WaveHalvesInHostSubgroup(state) ? EmitOwnWaveHalfWord(state, ballot)
+		                                                      : low;
+		word = EmitBinaryU32(state, spv::OpBitwiseAnd, launched, below);
+		base = state.program.wave_size == 64u || WaveHalvesInHostSubgroup(state)
+		           ? EmitBinaryU32(state, spv::OpBitwiseAnd, lane, ConstantU32(state, 32))
+		           : ConstantU32(state, 0);
+	}
+	const auto highest = state.builder.AllocateId();
+	const auto any     = state.builder.AllocateId();
+	const auto result  = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpExtInst, TypeU32(state), highest, GlslStd450(state),
+	                          GLSLstd450FindUMsb, word);
+	const auto launched = EmitAddU32(state, base, highest);
+	state.builder.AddFunction(spv::OpINotEqual, TypeBool(state), any, word, ConstantU32(state, 0));
+	state.builder.AddFunction(spv::OpSelect, TypeU32(state), result, any, launched, lane);
+	return result;
+}
+
 uint32_t EmitSubgroupLocalInvocationId(EmitterState& state) {
 	if (state.scalar_subgroups) {
 		return ConstantU32(state, 0);
@@ -220,6 +312,19 @@ uint32_t EmitVertexParameterComponentU32(EmitterState& state, const InputBinding
 	return bits;
 }
 
+uint32_t EmitLiveInvocationPredicate(EmitterState& state, uint32_t predicate) {
+	if (state.helper_invocation_variable == 0) {
+		return predicate;
+	}
+	const auto helper = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpLoad, TypeBool(state), helper,
+	                          state.helper_invocation_variable);
+	const auto live = EmitLogicalNotBool(state, helper);
+	const auto result = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpLogicalAnd, TypeBool(state), result, predicate, live);
+	return result;
+}
+
 uint32_t EmitSubgroupLaneActiveBool(EmitterState& state, uint32_t lane) {
 	if (state.scalar_subgroups) {
 		// The value on hand is the only one the wave has, so treat its lane as present.
@@ -227,14 +332,15 @@ uint32_t EmitSubgroupLaneActiveBool(EmitterState& state, uint32_t lane) {
 	}
 	const auto active_ballot = state.builder.AllocateId();
 	state.builder.AddFunction(spv::OpGroupNonUniformBallot, TypeU32Vector(state, 4), active_ballot,
-	                          ConstantU32(state, spv::ScopeSubgroup), ConstantBool(state, true));
+	                          ConstantU32(state, spv::ScopeSubgroup),
+	                          EmitLiveInvocationPredicate(state, ConstantBool(state, true)));
 	return EmitBallotLaneActiveBool(state, active_ballot, lane);
 }
 uint32_t EmitBallotLaneActiveBool(EmitterState& state, uint32_t active_ballot, uint32_t lane) {
 	const auto low = state.builder.AllocateId();
 	state.builder.AddFunction(spv::OpCompositeExtract, TypeU32(state), low, active_ballot, 0);
 	uint32_t mask = low;
-	if (state.program.wave_size == 64u) {
+	if (state.program.wave_size == 64u || WaveHalvesInHostSubgroup(state)) {
 		const auto high     = state.builder.AllocateId();
 		const auto in_high  = state.builder.AllocateId();
 		const auto selected = state.builder.AllocateId();
@@ -260,7 +366,8 @@ uint32_t EmitBallotLaneActiveBool(EmitterState& state, uint32_t active_ballot, u
 	state.builder.AddFunction(spv::OpINotEqual, TypeBool(state), active, hit,
 	                          ConstantU32(state, 0));
 	state.builder.AddFunction(spv::OpULessThan, TypeBool(state), in_range, lane,
-	                          ConstantU32(state, state.program.wave_size));
+	                          ConstantU32(state, WaveHalvesInHostSubgroup(state)
+	                                                 ? 64u : state.program.wave_size));
 	state.builder.AddFunction(spv::OpLogicalAnd, TypeBool(state), ret, active, in_range);
 	return ret;
 }

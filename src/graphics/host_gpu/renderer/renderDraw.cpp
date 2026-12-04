@@ -17,6 +17,7 @@
 #include "graphics/host_gpu/renderer/debug.h"
 #include "graphics/host_gpu/renderer/depthRenderTarget.h"
 #include "graphics/host_gpu/renderer/image/textureCommon.h"
+#include "graphics/host_gpu/renderer/meshDispatch.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineCache.h"
 #include "graphics/host_gpu/renderer/pipeline/shaderResourceBarrier.h"
 #include "graphics/host_gpu/renderer/render.h"
@@ -548,8 +549,13 @@ RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderCo
 			             : vk::ImageLayout::eGeneral;
 		}
 		// The attachment store writes even when guest depth/stencil tests do not.
-		const auto access = vk::AccessFlagBits2::eDepthStencilAttachmentRead |
-		                    vk::AccessFlagBits2::eDepthStencilAttachmentWrite;
+		auto access = vk::AccessFlagBits2::eDepthStencilAttachmentRead |
+		              vk::AccessFlagBits2::eDepthStencilAttachmentWrite;
+		// Keep sampled, read-only depth attachments in the same access state as their
+		// texture descriptors; this avoids two rendering restarts for each sand-trail draw.
+		if (sampled_aspects && !feedback_aspects) {
+			access |= vk::AccessFlagBits2::eShaderRead;
+		}
 		image.binding.attachment_layout = layout;
 		image.binding.attachment_access = access;
 		const auto& view                = depth.desc.view_info;
@@ -585,17 +591,31 @@ RenderState RenderExecutor::AcquireRenderTargets(CommandBuffer& buffer, RenderCo
 	return state;
 }
 
+// Slots the render target and shader masks let a draw write, whatever their export format.
+static uint32_t DrawColorWriteMask(const HW::Context& ctx) {
+	const auto& sh_regs    = ctx.GetShaderRegisters();
+	const auto  write_mask = ctx.GetRenderTargetMask() & sh_regs.m_cbShaderMask;
+	uint32_t    mask       = ctx.HasObjectPrimitiveIdOutput() ? 1u << 7u : 0;
+	for (uint32_t slot = 0; slot < RENDER_COLOR_ATTACHMENTS_MAX; slot++) {
+		if (render_target_mask_slot(write_mask, slot) != 0) {
+			mask |= 1u << slot;
+		}
+	}
+	return mask;
+}
+
+// The writable slots that also have a nonzero SPI_SHADER_COL_FORMAT: whether the pixel shader
+// runs for its colour outputs, and which export mappings it is compiled with.
 static uint32_t DrawColorOutputMask(const HW::Context& ctx) {
 	const auto& sh_regs     = ctx.GetShaderRegisters();
-	const auto  write_mask  = ctx.GetRenderTargetMask() & sh_regs.m_cbShaderMask;
+	const auto  write_mask  = DrawColorWriteMask(ctx);
 	uint32_t    output_mask = ctx.HasObjectPrimitiveIdOutput() ? 1u << 7u : 0;
 	for (uint32_t index = 0; index < RENDER_COLOR_ATTACHMENTS_MAX; index++) {
 		const auto slot = ShaderPixelExportTarget(sh_regs.m_cbShaderMask, index);
 		if (slot >= RENDER_COLOR_ATTACHMENTS_MAX) {
 			break;
 		}
-		if (sh_regs.target_output_mode[index] != 0 &&
-		    render_target_mask_slot(write_mask, slot) != 0) {
+		if (sh_regs.target_output_mode[index] != 0 && (write_mask & (1u << slot)) != 0) {
 			output_mask |= 1u << slot;
 		}
 	}
@@ -914,7 +934,10 @@ bool RenderExecutor::PrepareDrawRenderState(CommandBuffer& buffer, const DrawCal
 			}
 		}
 	}
-	mrt_mask &= color_output_mask;
+	// Attachments follow the write masks, not the export format: in Astro Bot's Sky Garden the tall
+	// grass beside the path (an alpha-tested shader, so it runs anyway) writes a slot whose format
+	// register reads 0 at the draw, and binding only formatted slots dropped that grass.
+	mrt_mask &= DrawColorWriteMask(buffer.GetRegisters());
 	if (draw.IsIndexed()) {
 		LogDrawPhase(draw.Name(), "ResolveRenderColorTarget");
 	}
@@ -1123,14 +1146,7 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 			return;
 		}
 		mesh_groups        = (primitives - 1u) / mesh.primitives_per_group + 1u;
-		const auto& limits = m_context.GetGraphics().mesh_shader_properties;
-		if (mesh_groups > limits.maxMeshWorkGroupCount[0] ||
-		    draw.instance_count > limits.maxMeshWorkGroupCount[1] ||
-		    static_cast<uint64_t>(mesh_groups) * draw.instance_count >
-		        limits.maxMeshWorkGroupTotalCount) {
-			EXIT("mesh draw exceeds host workgroup limits: %ux%u\n", mesh_groups,
-			     draw.instance_count);
-		}
+		// Mesh dispatches are split below to respect host per-dimension and total limits.
 	}
 
 	if (mesh_active && draw.IsIndexed()) {
@@ -1191,23 +1207,11 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	}
 	const auto draw_dwords = ShaderRecompiler::IR::PushData::GraphicsDrawDwords(
 	    mesh_active, state.ps_input_info.object_primitive_id);
-	if (draw_dwords != 0) {
-		std::array<uint32_t, ShaderRecompiler::IR::PushData::MeshDrawDwordCount> draw_data {};
-		const auto draw_stages = vk::ShaderStageFlagBits::eFragment |
-		                         (mesh_active ? vk::ShaderStageFlagBits::eMeshEXT
-		                                      : vk::ShaderStageFlagBits::eVertex);
-		if (mesh_active) {
-			draw_data = {
-			    draw.index_count,
-			    draw.IsIndexed() ? static_cast<uint32_t>(emit.vertex_offset) : emit.first_vertex,
-			    emit.first_instance, index_source.guest_element_size,
-			    static_cast<uint32_t>(index_source.address),
-			    static_cast<uint32_t>(index_source.address >> 32u)};
-		} else {
-			draw_data[0] = buffer.GetUserConfig().GetObjectId();
-		}
-		vk_buffer.pushConstants(pipeline.pipeline_layout, draw_stages, 0,
-		                        draw_dwords * sizeof(uint32_t), draw_data.data());
+	if (!mesh_active && draw_dwords != 0) {
+		const uint32_t object_id = buffer.GetUserConfig().GetObjectId();
+		vk_buffer.pushConstants(pipeline.pipeline_layout,
+		                        vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eVertex,
+		                        0, sizeof(object_id), &object_id);
 	}
 
 	auto& dynamic_state = m_context.GetCommandScheduler().GetDynamicState();
@@ -1226,7 +1230,24 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		SetDrawDebugPhase(buffer, submit_id, draw, 0x500u);
 	}
 	if (mesh_active) {
-		vk_buffer.drawMeshTasksEXT(mesh_groups, draw.instance_count, 1);
+		const auto& limits = m_context.GetGraphics().mesh_shader_properties;
+		ForEachMeshDispatch(mesh_groups, draw.instance_count, limits.maxMeshWorkGroupCount[0],
+		                    limits.maxMeshWorkGroupCount[1], limits.maxMeshWorkGroupTotalCount,
+		                    [&](const MeshDispatchSlice& slice) {
+			const uint32_t draw_data[] {
+			    draw.index_count,
+			    draw.IsIndexed() ? static_cast<uint32_t>(emit.vertex_offset) : emit.first_vertex,
+			    emit.first_instance + slice.instance_offset,
+			    index_source.guest_element_size,
+			    static_cast<uint32_t>(index_source.address),
+			    static_cast<uint32_t>(index_source.address >> 32u),
+			    slice.group_offset};
+			static_assert(std::size(draw_data) == ShaderRecompiler::IR::PushData::MeshDrawDwordCount);
+			vk_buffer.pushConstants(pipeline.pipeline_layout,
+			                        vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eMeshEXT,
+			                        0, sizeof(draw_data), draw_data);
+			vk_buffer.drawMeshTasksEXT(slice.group_count, slice.instance_count, 1);
+		});
 	} else {
 		EmitDrawPrimitives(ucfg, vk_buffer, draw, emit);
 	}

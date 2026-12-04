@@ -306,6 +306,9 @@ bool TestWaitRegMemValue(uint64_t value, uint64_t ref, uint64_t mask, uint32_t f
 	return false;
 }
 
+void CommandProcessor::ReportMipStats(void* dst, uint32_t size, bool reset) {
+	m_renderer.ReportMipStats(dst, size, reset);
+}
 template <typename T>
 void CommandProcessor::WaitRegMem(uint32_t func, const T* addr, T ref, T mask, uint32_t poll,
                                   uint32_t wait_op) {

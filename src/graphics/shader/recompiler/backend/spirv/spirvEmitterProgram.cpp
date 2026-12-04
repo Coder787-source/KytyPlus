@@ -552,8 +552,9 @@ uint32_t ValueEmitContext::Ballot(IR::Value predicate) {
 	const auto scope = ConstantU32(state, spv::ScopeSubgroup);
 	const auto low         = state.builder.AllocateId();
 	state.builder.AddFunction(spv::OpGroupNonUniformBallot, ballot_type, low, scope,
-	                          other_half == nullptr || half == 0 ? Def(predicate)
-	                                                             : other_half->Def(predicate));
+	                          EmitLiveInvocationPredicate(
+	                              state, other_half == nullptr || half == 0 ? Def(predicate)
+	                                                                       : other_half->Def(predicate)));
 	if (other_half == nullptr) {
 		return low;
 	}
@@ -562,7 +563,8 @@ uint32_t ValueEmitContext::Ballot(IR::Value predicate) {
 	const auto high_word = state.builder.AllocateId();
 	const auto ballot    = state.builder.AllocateId();
 	state.builder.AddFunction(spv::OpGroupNonUniformBallot, ballot_type, high, scope,
-	                          half == 1 ? Def(predicate) : other_half->Def(predicate));
+	                          EmitLiveInvocationPredicate(
+	                              state, half == 1 ? Def(predicate) : other_half->Def(predicate)));
 	state.builder.AddFunction(spv::OpCompositeExtract, TypeU32(state), low_word, low, 0);
 	state.builder.AddFunction(spv::OpCompositeExtract, TypeU32(state), high_word, high, 0);
 	state.builder.AddFunction(spv::OpCompositeConstruct, ballot_type, ballot, low_word, high_word,
@@ -573,6 +575,12 @@ uint32_t ValueEmitContext::Ballot(IR::Value predicate) {
 uint32_t ValueEmitContext::FirstLane(uint32_t ballot) {
 	if (state.scalar_subgroups) {
 		return ConstantU32(state, 0);
+	}
+	if (other_half == nullptr && WaveHalvesInHostSubgroup(state)) {
+		const auto first = state.builder.AllocateId();
+		state.builder.AddFunction(spv::OpExtInst, TypeU32(state), first, GlslStd450(state),
+		                          GLSLstd450FindILsb, EmitOwnWaveHalfWord(state, ballot));
+		return EmitAddU32(state, first, EmitOwnWaveHalfBase(state));
 	}
 	if (other_half == nullptr) {
 		const auto result = state.builder.AllocateId();

@@ -2450,7 +2450,10 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 	program->mapped_size = program->base_size_aligned + tls_handler_size;
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
-	const bool use_red_zone_protection = Config::RedZoneProtectionEnabled();
+	const bool protect_memory_faults = Config::RedZoneProtectionEnabled();
+	const auto host_features = GetGuestInstructionHostFeatures();
+	const bool protect_host_traps = !host_features.sse4a || !host_features.monitorx;
+	const bool use_red_zone_protection = protect_memory_faults || protect_host_traps;
 	constexpr uint64_t INSTRUCTION_TRAMPOLINE_SIZE = 8u * 1024u * 1024u;
 	if (use_red_zone_protection) {
 		EXIT_IF(INSTRUCTION_TRAMPOLINE_SIZE > UINT64_MAX - program->mapped_size);
@@ -2618,18 +2621,20 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 			     Common::PathToString(program->file_name).c_str());
 		}
 		for (const auto& [segment_addr, segment_size]: executable_segments) {
-			// This loader path reserves a trampoline only for red-zone protection.
-			const auto result =
-			    PatchGuestInstructions(segment_addr, segment_size, function_starts, true, false);
+			const auto result = PatchGuestInstructions(
+			    segment_addr, segment_size, function_starts, protect_memory_faults, false,
+			    host_features, protect_host_traps);
 			LOGF("Windows guest red-zone patching: %s, functions=%" PRIu64 ", red_zone=%" PRIu64
 			     ", memory=%" PRIu64 ", patched=%" PRIu64 ", short=%" PRIu64 ", stack=%" PRIu64
-			     ", control=%" PRIu64 ", unrelocatable=%" PRIu64 "\n",
+			     ", control=%" PRIu64 ", unrelocatable=%" PRIu64
+			     ", host_emulated=%" PRIu64 ", host_emulated_patched=%" PRIu64 "\n",
 			     Common::PathToString(program->file_name.filename()).c_str(), result.function_count,
 			     result.red_zone_function_count, result.memory_instruction_count,
 			     result.patched_memory_instruction_count, result.short_memory_instruction_count,
 			     result.stack_dependent_memory_instruction_count,
 			     result.control_flow_memory_instruction_count,
-			     result.unrelocatable_memory_instruction_count);
+			     result.unrelocatable_memory_instruction_count, result.host_emulated_instruction_count,
+			     result.host_emulated_patched_count);
 			Common::VirtualMemory::FlushInstructionCache(segment_addr, segment_size);
 		}
 		Common::VirtualMemory::FlushInstructionCache(
