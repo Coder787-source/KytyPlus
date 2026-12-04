@@ -1,4 +1,5 @@
 #include "loader/x64InstructionEmulator.h"
+#include "loader/sse4aEmulation.h"
 
 #include "common/common.h"
 
@@ -775,7 +776,7 @@ bool TryEmulate(void* native_context) {
 	return TryEmulateMonitorxMwaitx(context) || TryEmulateSse4a(context) ||
 	       TryEmulateShaNi(context);
 #else
-	return TryEmulateSse4a(context);
+	return Sse4a::EmulateDarwin(native_context);
 #endif
 }
 
