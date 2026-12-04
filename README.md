@@ -196,7 +196,7 @@ KytyPlus itself. Listed for context only.
 ---
 
 ## Screenshots
-Screenshots below are from the KytyPS5 lineage and illustrate early boot capability — not KytyPlus
+Screenshots below are from KytyPlus illustrate early boot capability — not KytyPlus
 playability guarantees.
 
 ### Silent Hill 2 Remake (PPSA08709):first rendered run on an iGPU
