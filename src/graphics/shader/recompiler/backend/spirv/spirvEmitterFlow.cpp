@@ -173,9 +173,16 @@ uint32_t EmitAttribute(EmitterState& state, uint32_t attr, uint32_t chan) {
 	const auto load_per_vertex = [&](uint32_t vertex) {
 		const auto pointer = state.builder.AllocateId();
 		const auto value   = state.builder.AllocateId();
-		state.builder.AddFunction(
-		    spv::OpAccessChain, TypePointer(state, spv::StorageClassInput, TypeF32(state)), pointer,
-		    input->variable_id, ConstantU32(state, vertex), ConstantU32(state, chan & 3u));
+		if (input->component_count == 1u) {
+			state.builder.AddFunction(
+			    spv::OpAccessChain, TypePointer(state, spv::StorageClassInput, TypeF32(state)),
+			    pointer, input->variable_id, ConstantU32(state, vertex));
+		} else {
+			state.builder.AddFunction(
+			    spv::OpAccessChain, TypePointer(state, spv::StorageClassInput, TypeF32(state)),
+			    pointer, input->variable_id, ConstantU32(state, vertex),
+			    ConstantU32(state, chan & 3u));
+		}
 		state.builder.AddFunction(spv::OpLoad, TypeF32(state), value, pointer);
 		return value;
 	};
@@ -214,12 +221,17 @@ uint32_t EmitAttribute(EmitterState& state, uint32_t attr, uint32_t chan) {
 		state.builder.AddFunction(spv::OpBitcast, TypeU32(state), bits, sum);
 		return bits;
 	}
-	const auto vector    = state.builder.AllocateId();
 	const auto component = state.builder.AllocateId();
 	const auto bits      = state.builder.AllocateId();
-	state.builder.AddFunction(spv::OpLoad, TypeF32Vector(state, 4), vector, input->variable_id);
-	state.builder.AddFunction(spv::OpCompositeExtract, TypeF32(state), component, vector,
-	                          chan & 3u);
+	if (input->component_count == 1u) {
+		state.builder.AddFunction(spv::OpLoad, TypeF32(state), component, input->variable_id);
+	} else {
+		const auto vector = state.builder.AllocateId();
+		state.builder.AddFunction(spv::OpLoad, TypeF32Vector(state, input->component_count), vector,
+		                          input->variable_id);
+		state.builder.AddFunction(spv::OpCompositeExtract, TypeF32(state), component, vector,
+		                          chan & 3u);
+	}
 	state.builder.AddFunction(spv::OpBitcast, TypeU32(state), bits, component);
 	return bits;
 }
@@ -234,9 +246,16 @@ uint32_t EmitInterpolationParameter(ValueEmitContext& ctx, uint32_t attr, uint32
 	const auto load_vertex = [&](uint32_t vertex) {
 		const auto pointer = state.builder.AllocateId();
 		const auto value   = state.builder.AllocateId();
-		state.builder.AddFunction(
-		    spv::OpAccessChain, TypePointer(state, spv::StorageClassInput, TypeF32(state)), pointer,
-		    input->variable_id, ConstantU32(state, vertex), ConstantU32(state, chan & 3u));
+		if (input->component_count == 1u) {
+			state.builder.AddFunction(
+			    spv::OpAccessChain, TypePointer(state, spv::StorageClassInput, TypeF32(state)),
+			    pointer, input->variable_id, ConstantU32(state, vertex));
+		} else {
+			state.builder.AddFunction(
+			    spv::OpAccessChain, TypePointer(state, spv::StorageClassInput, TypeF32(state)),
+			    pointer, input->variable_id, ConstantU32(state, vertex),
+			    ConstantU32(state, chan & 3u));
+		}
 		state.builder.AddFunction(spv::OpLoad, TypeF32(state), value, pointer);
 		return value;
 	};
