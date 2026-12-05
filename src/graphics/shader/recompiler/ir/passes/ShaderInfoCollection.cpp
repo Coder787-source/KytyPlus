@@ -111,8 +111,22 @@ void CollectPixelInputs(const ShaderPixelInputInfo* pixel, ShaderInfo& info,
 		}
 	}
 	for (uint32_t input = 0; input < pixel->input_num; input++) {
-		AddInput(info, StageInputKind::Parameter, input, 4, fmt::format("in_param_{}", input),
-		         per_vertex[input]);
+		uint32_t components = 4;
+		if (pixel->mesh_stage) {
+			components = 0;
+			for (uint32_t alias = 0; alias < pixel->input_num; alias++) {
+				const bool same_mode = ShaderPixelParameterIsFlat(*pixel, input) ==
+				                       ShaderPixelParameterIsFlat(*pixel, alias);
+				if (ShaderPixelParameterMappedLocation(*pixel, input) ==
+				        ShaderPixelParameterMappedLocation(*pixel, alias) &&
+				    (pixel->parameter_mode != ShaderPixelParameterMode::Rectangle || same_mode)) {
+					components = std::max(components, static_cast<uint32_t>(used_components[alias]));
+				}
+			}
+			components = std::clamp(components, 1u, 4u);
+		}
+		AddInput(info, StageInputKind::Parameter, input, components,
+		         fmt::format("in_param_{}", input), per_vertex[input]);
 	}
 	for (uint32_t input = 0; input < pixel->input_num; input++) {
 		if (used_components[input] != 0 && per_vertex[input] &&
