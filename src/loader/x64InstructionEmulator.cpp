@@ -1008,6 +1008,47 @@ static bool TryEmulateDescriptorOps(ucontext_t* context) {
 
 #endif
 
+#if defined(__APPLE__) && defined(__x86_64__)
+static bool TryEmulateHintableNopDarwin(void* native_context) noexcept {
+	auto* context = static_cast<ucontext_t*>(native_context);
+	if (context == nullptr || context->uc_mcontext == nullptr) {
+		return false;
+	}
+
+	auto& rip_register = context->uc_mcontext->__ss.__rip;
+	const auto* rip = reinterpret_cast<const uint8_t*>(rip_register);
+	if (rip[0] != 0x0f || rip[1] < 0x19 || rip[1] > 0x1f) {
+		return false;
+	}
+
+	// Rosetta 2 may raise SIGILL for these otherwise inert hint-NOP encodings.
+	const uint8_t modrm = rip[2];
+	const uint8_t mod = static_cast<uint8_t>(modrm >> 6u);
+	const uint8_t rm = static_cast<uint8_t>(modrm & 7u);
+	size_t length = 3;
+	if (mod != 3u) {
+		if (rm == 4u) {
+			const uint8_t sib = rip[length++];
+			if (mod == 0u && (sib & 7u) == 5u) {
+				length += 4u;
+			}
+		} else if (mod == 0u && rm == 5u) {
+			length += 4u;
+		}
+		if (mod == 1u) {
+			length += 1u;
+		} else if (mod == 2u) {
+			length += 4u;
+		}
+	}
+	if (length > 15u) {
+		return false;
+	}
+	rip_register += static_cast<uint64_t>(length);
+	return true;
+}
+#endif
+
 bool TryEmulate(void* native_context) {
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 	auto* context = static_cast<PCONTEXT>(native_context);
@@ -1024,7 +1065,7 @@ bool TryEmulate(void* native_context) {
 	       TryEmulateRdpmc(context) || TryEmulateRdpru(context) || TryEmulateRdpid(context) ||
 	       TryEmulateCacheFlush(context) || TryEmulateDescriptorOps(context);
 #elif defined(__APPLE__) && defined(__x86_64__)
-	return Sse4a::EmulateDarwin(native_context);
+	return TryEmulateHintableNopDarwin(native_context) || Sse4a::EmulateDarwin(native_context);
 #else
 	(void)native_context;
 	return false;

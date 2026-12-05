@@ -167,6 +167,30 @@ bool IsStackPointerRegister(ZydisRegister reg) {
 	       ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LONG_64, reg) == ZYDIS_REGISTER_RSP;
 }
 
+#if defined(__APPLE__)
+int XbyakGpr64Index(ZydisRegister reg) {
+	switch (reg) {
+		case ZYDIS_REGISTER_RAX: return 0;
+		case ZYDIS_REGISTER_RCX: return 1;
+		case ZYDIS_REGISTER_RDX: return 2;
+		case ZYDIS_REGISTER_RBX: return 3;
+		case ZYDIS_REGISTER_RSP: return 4;
+		case ZYDIS_REGISTER_RBP: return 5;
+		case ZYDIS_REGISTER_RSI: return 6;
+		case ZYDIS_REGISTER_RDI: return 7;
+		case ZYDIS_REGISTER_R8: return 8;
+		case ZYDIS_REGISTER_R9: return 9;
+		case ZYDIS_REGISTER_R10: return 10;
+		case ZYDIS_REGISTER_R11: return 11;
+		case ZYDIS_REGISTER_R12: return 12;
+		case ZYDIS_REGISTER_R13: return 13;
+		case ZYDIS_REGISTER_R14: return 14;
+		case ZYDIS_REGISTER_R15: return 15;
+		default: return -1;
+	}
+}
+#endif
+
 bool IsControlFlowTerminator(const ZydisDecodedInstruction& instruction) {
 	return instruction.meta.category == ZYDIS_CATEGORY_UNCOND_BR ||
 	       instruction.meta.category == ZYDIS_CATEGORY_RET ||
@@ -783,8 +807,13 @@ bool GenerateProtectedIndirectCall(const DecodedCodeInstruction& decoded,
                            GuestInstructionPatchResult& result) {
 	for (const auto& [address, decoded]: function.instructions) {
 		const auto& inst = decoded.instruction;
-		if (inst.mnemonic != ZYDIS_MNEMONIC_VMOVUPS ||
-		    inst.encoding != ZYDIS_INSTRUCTION_ENCODING_VEX ||
+#if defined(__APPLE__)
+		const bool supported_store = inst.mnemonic == ZYDIS_MNEMONIC_VMOVUPS ||
+		                              inst.mnemonic == ZYDIS_MNEMONIC_VMOVAPS;
+#else
+		const bool supported_store = inst.mnemonic == ZYDIS_MNEMONIC_VMOVUPS;
+#endif
+		if (!supported_store || inst.encoding != ZYDIS_INSTRUCTION_ENCODING_VEX ||
 		    inst.address_width != 64 || inst.operand_count_visible != 2 ||
 		    (inst.attributes & ZYDIS_ATTRIB_HAS_SEGMENT) != 0) {
 			continue;
@@ -792,10 +821,20 @@ bool GenerateProtectedIndirectCall(const DecodedCodeInstruction& decoded,
 		const auto& dst = decoded.operands[0];
 		const auto& src = decoded.operands[1];
 		if (dst.type != ZYDIS_OPERAND_TYPE_MEMORY || dst.size != 256 ||
-		    dst.mem.base != ZYDIS_REGISTER_RSP || dst.mem.index != ZYDIS_REGISTER_NONE ||
 		    src.type != ZYDIS_OPERAND_TYPE_REGISTER || src.size != 256 ||
-		    src.reg.value < ZYDIS_REGISTER_YMM0 || src.reg.value > ZYDIS_REGISTER_YMM15 ||
-		    !StackAvxStore::SupportedDisplacement(dst.mem.disp.value)) {
+		    src.reg.value < ZYDIS_REGISTER_YMM0 || src.reg.value > ZYDIS_REGISTER_YMM15) {
+			continue;
+		}
+#if defined(__APPLE__)
+		const bool supported_base = XbyakGpr64Index(dst.mem.base) >= 0;
+		const bool supported_displacement = StackAvxStore::SupportedDisplacement(dst.mem.disp.value);
+#else
+		const bool supported_base = dst.mem.base == ZYDIS_REGISTER_RSP;
+		const bool supported_displacement =
+		    StackAvxStore::SupportedStackDisplacement(dst.mem.disp.value);
+#endif
+		if (!supported_base || dst.mem.index != ZYDIS_REGISTER_NONE ||
+		    !supported_displacement) {
 			continue;
 		}
 		rewrite_sites[address].scalar_stack_store = true;
@@ -1108,8 +1147,18 @@ void RelocateGuestInstructions(PatchModule* module, const DecodedFunction& funct
 				if (rewrite != rewrite_sites.end() && rewrite->second.scalar_stack_store) {
 					const auto source = static_cast<unsigned>(
 					    decoded->operands[1].reg.value - ZYDIS_REGISTER_YMM0);
-					StackAvxStore::Emit(generator, source,
+#if defined(__APPLE__)
+					const auto base_index =
+					    XbyakGpr64Index(decoded->operands[0].mem.base);
+					EXIT_IF(base_index < 0);
+					StackAvxStore::Emit(
+					    generator, source, Xbyak::Reg64(base_index),
 					    static_cast<int32_t>(decoded->operands[0].mem.disp.value));
+#else
+					StackAvxStore::Emit(
+					    generator, source,
+					    static_cast<int32_t>(decoded->operands[0].mem.disp.value));
+#endif
 					encoded = true;
 				} else if (replacement != InstructionReplacement::None) {
 					if (uses_trap) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply a narrowly scoped experimental MoltenVK mesh-memory budget rebalance."""
+"""Apply the experimental MoltenVK mesh-memory budget profile for Apple GPUs."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -9,11 +9,36 @@ import sys
 REVISION = "b93bdef3e3a218a2a670c9a25f65682967ebdc85"
 SOURCE = "MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm"
 BLOB = "b6dea714037baea257f7dab2fd3b8edd92fb64e9"
-REPLACEMENTS = (
-    ("\t\t\t\tuint32_t meshShared = (lim.maxComputeSharedMemorySize - sizeof(uint32_t[2]) - meshPrims * sizeof(uint32_t[4])) / 2;", "\t\t\t\t// Keep the upstream staging reservation. Rebalance exactly one dword\n\t\t\t\t// from the output budget to LDS on the 32 KiB threadgroup-memory tier.\n\t\t\t\t// Astro Bot requests a full 12 KiB of LDS. The total budget is unchanged.\n\t\t\t\tconst uint32_t meshStaging = sizeof(uint32_t[2]) + meshPrims * sizeof(uint32_t[4]);\n\t\t\t\tconst uint32_t meshBudget = lim.maxComputeSharedMemorySize > meshStaging\n\t\t\t\t\t? lim.maxComputeSharedMemorySize - meshStaging : 0;\n\t\t\t\tuint32_t meshShared = meshBudget / 2;\n\t\t\t\tuint32_t meshOutput = meshShared;\n\t\t\t\tif (lim.maxComputeSharedMemorySize == 32u * KIBI &&\n\t\t\t\t\tmeshShared == 12u * KIBI - sizeof(uint32_t)) {\n\t\t\t\t\tmeshShared += sizeof(uint32_t);\n\t\t\t\t\tmeshOutput -= sizeof(uint32_t);\n\t\t\t\t}"),
-    ("\t\t\t\tmeshProps->maxMeshSharedMemorySize = meshProps->maxMeshOutputMemorySize = meshShared;", "\t\t\t\tmeshProps->maxMeshSharedMemorySize = meshShared;\n\t\t\t\tmeshProps->maxMeshOutputMemorySize = meshOutput;"),
-    ("\t\t\t\tmeshProps->maxMeshPayloadAndSharedMemorySize = meshProps->maxMeshPayloadAndOutputMemorySize = payload + meshShared;", "\t\t\t\tmeshProps->maxMeshPayloadAndSharedMemorySize = payload + meshShared;\n\t\t\t\tmeshProps->maxMeshPayloadAndOutputMemorySize = payload + meshOutput;"),
+OLD_MESH = "				uint32_t meshShared = (lim.maxComputeSharedMemorySize - sizeof(uint32_t[2]) - meshPrims * sizeof(uint32_t[4])) / 2;"
+NEW_MESH = (
+    "				// Preserve the guest mesh shader's full 16 KiB LDS requirement on 32 KiB Apple GPUs.\n"
+    "				// The remaining 8,184 bytes are available for staged mesh outputs after\n"
+    "				// reserving the two counters and 512 triangle indices.\n"
+    "				const uint32_t meshStaging = sizeof(uint32_t[2]) + meshPrims * sizeof(uint32_t[4]);\n"
+    "				const uint32_t meshBudget = lim.maxComputeSharedMemorySize > meshStaging\n"
+    "					? lim.maxComputeSharedMemorySize - meshStaging : 0;\n"
+    "				uint32_t meshShared = meshBudget / 2;\n"
+    "				uint32_t meshOutput = meshBudget - meshShared;\n"
+    "				if (lim.maxComputeSharedMemorySize == 32u * KIBI &&\n"
+    "					meshBudget >= 16u * KIBI) {\n"
+    "					meshShared = 16u * KIBI;\n"
+    "					meshOutput = meshBudget - meshShared;\n"
+    "				}"
 )
+REPLACEMENTS = (
+    (OLD_MESH, NEW_MESH),
+    (
+        "				meshProps->maxMeshSharedMemorySize = meshProps->maxMeshOutputMemorySize = meshShared;",
+        "				meshProps->maxMeshSharedMemorySize = meshShared;\n"
+        "				meshProps->maxMeshOutputMemorySize = meshOutput;"
+    ),
+    (
+        "				meshProps->maxMeshPayloadAndSharedMemorySize = meshProps->maxMeshPayloadAndOutputMemorySize = payload + meshShared;",
+        "				meshProps->maxMeshPayloadAndSharedMemorySize = payload + meshShared;\n"
+        "				meshProps->maxMeshPayloadAndOutputMemorySize = payload + meshOutput;"
+    ),
+)
+
 
 def patched_source(source: str) -> str:
     for old, new in REPLACEMENTS:
@@ -22,8 +47,10 @@ def patched_source(source: str) -> str:
         source = source.replace(old, new, 1)
     return source
 
+
 def git_blob(data: bytes) -> str:
-    return hashlib.sha1(b"blob " + str(len(data)).encode("ascii") + b"\0" + data).hexdigest()
+    return hashlib.sha1(b"blob " + str(len(data)).encode("ascii") + bytes([0]) + data).hexdigest()
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -41,7 +68,8 @@ def main() -> None:
         sys.exit("Refusing to patch a changed MoltenVK source file")
     result = patched_source(source.decode("utf-8")).encode("utf-8")
     path.write_bytes(result)
-    print("MoltenVK mesh budget: 32768 - 8200 = 24568 bytes; LDS 12288, output 12280.")
+    print("MoltenVK mesh budget: 32768 - 8200 = 24568 bytes; LDS 16384, output 8184.")
+
 
 if __name__ == "__main__":
     main()

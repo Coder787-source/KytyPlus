@@ -35,6 +35,24 @@ uint32_t MeshOutputType(EmitterState& state, IR::StageOutputKind kind) {
 	}
 }
 
+uint32_t MeshOutputInterfaceComponentCount(const EmitterState& state,
+                                           const OutputBinding& output) {
+	if (output.kind != IR::StageOutputKind::Parameter ||
+	    output.index >= state.input_info.vertex->mesh.output_component_count.size()) {
+		return 4u;
+	}
+	const auto components = state.input_info.vertex->mesh.output_component_count[output.index];
+	return components >= 1u && components <= 4u ? components : 4u;
+}
+
+uint32_t MeshOutputInterfaceType(EmitterState& state, const OutputBinding& output) {
+	if (output.kind != IR::StageOutputKind::Parameter) {
+		return MeshOutputType(state, output.kind);
+	}
+	const auto components = MeshOutputInterfaceComponentCount(state, output);
+	return components == 1u ? TypeF32(state) : TypeF32Vector(state, components);
+}
+
 } // namespace
 
 void DefineMeshOutputs(EmitterState& state, uint32_t clip_distance_count,
@@ -42,6 +60,7 @@ void DefineMeshOutputs(EmitterState& state, uint32_t clip_distance_count,
 	const auto& mesh = state.input_info.vertex->mesh;
 	for (auto& output: state.outputs) {
 		const auto type = MeshOutputType(state, output.kind);
+		const auto interface_type = MeshOutputInterfaceType(state, output);
 		const bool clip = output.kind == IR::StageOutputKind::ClipDistance;
 		const bool cull = output.kind == IR::StageOutputKind::CullDistance;
 		auto& variable = clip ? state.clip_distance_variable
@@ -51,7 +70,7 @@ void DefineMeshOutputs(EmitterState& state, uint32_t clip_distance_count,
 			                              ? state.builder.Type(spv::OpTypeArray, type,
 			                                                   ConstantU32(state, clip ? clip_distance_count
 			                                                                           : cull_distance_count))
-			                              : type;
+			                              : interface_type;
 			variable = MeshArray(state, spv::StorageClassOutput, element_type,
 			                     output.kind == IR::StageOutputKind::Layer ? mesh.max_primitives
 			                                                             : mesh.max_vertices);
@@ -159,21 +178,41 @@ void EmitMeshEntryPoint(EmitterState& state) {
 				if (output.kind == IR::StageOutputKind::Layer) {
 					continue;
 				}
-				const auto type  = MeshOutputType(state, output.kind);
-				const auto value =
-				    MeshLoad(state, output.mesh_data_variable, spv::StorageClassPrivate, type,
-				             ConstantU32(state, half));
+				const auto type = MeshOutputType(state, output.kind);
+				const auto interface_type = MeshOutputInterfaceType(state, output);
+				const auto value = MeshLoad(state, output.mesh_data_variable,
+				                             spv::StorageClassPrivate, type,
+				                             ConstantU32(state, half));
+				uint32_t output_value = value;
+				if (output.kind == IR::StageOutputKind::Parameter) {
+					const auto components = MeshOutputInterfaceComponentCount(state, output);
+					if (components == 1u) {
+						output_value = state.builder.AllocateId();
+						state.builder.AddFunction(spv::OpCompositeExtract, TypeF32(state),
+						                          output_value, value, 0u);
+					} else if (components == 2u) {
+						output_value = state.builder.AllocateId();
+						state.builder.AddFunction(spv::OpVectorShuffle, interface_type,
+						                          output_value, value, value, 0u, 1u);
+					} else if (components == 3u) {
+						output_value = state.builder.AllocateId();
+						state.builder.AddFunction(spv::OpVectorShuffle, interface_type,
+						                          output_value, value, value, 0u, 1u, 2u);
+					}
+				}
 				uint32_t pointer;
 				if (output.kind == IR::StageOutputKind::ClipDistance ||
 				    output.kind == IR::StageOutputKind::CullDistance) {
 					pointer = state.builder.AllocateId();
 					state.builder.AddFunction(
-					    spv::OpAccessChain, TypePointer(state, spv::StorageClassOutput, type), pointer,
+					    spv::OpAccessChain,
+					    TypePointer(state, spv::StorageClassOutput, interface_type), pointer,
 					    output.variable_id, index, ConstantU32(state, output.index));
 				} else {
-					pointer = MeshElement(state, output.variable_id, spv::StorageClassOutput, type, index);
+					pointer = MeshElement(state, output.variable_id, spv::StorageClassOutput,
+					                      interface_type, index);
 				}
-				state.builder.AddFunction(spv::OpStore, pointer, value);
+				state.builder.AddFunction(spv::OpStore, pointer, output_value);
 			}
 		});
 		const auto is_primitive = state.builder.AllocateId();

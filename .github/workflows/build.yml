@@ -277,6 +277,15 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Validate MoltenVK packaging and mesh-budget regression
+        shell: bash
+        run: |
+          if LC_ALL=C grep -q $'\r' scripts/bundle_moltenvk_macos.sh; then
+            echo "::error::MoltenVK packaging script must use LF line endings"
+            exit 1
+          fi
+          bash -n scripts/bundle_moltenvk_macos.sh
+          python3 tests/test_moltenvk_mesh_budget.py "$(command -v clang++)"
       - name: Bundle MoltenVK
         shell: bash
         env:

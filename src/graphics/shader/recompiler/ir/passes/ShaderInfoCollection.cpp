@@ -110,10 +110,29 @@ void CollectPixelInputs(const ShaderPixelInputInfo* pixel, ShaderInfo& info,
 			}
 		}
 	}
+#if defined(__APPLE__)
+	// MoltenVK's MSL backend does not support PerVertexKHR. Use flat inputs on Apple.
+	per_vertex.fill(false);
+#endif
 	for (uint32_t input = 0; input < pixel->input_num; input++) {
-		AddInput(info, StageInputKind::Parameter, input, 4, fmt::format("in_param_{}", input),
-		         per_vertex[input]);
+		uint32_t components = 4;
+		if (pixel->mesh_stage) {
+			components = 0;
+			for (uint32_t alias = 0; alias < pixel->input_num; alias++) {
+				const bool same_mode = ShaderPixelParameterIsFlat(*pixel, input) ==
+				                       ShaderPixelParameterIsFlat(*pixel, alias);
+				if (ShaderPixelParameterMappedLocation(*pixel, input) ==
+				        ShaderPixelParameterMappedLocation(*pixel, alias) &&
+				    (pixel->parameter_mode != ShaderPixelParameterMode::Rectangle || same_mode)) {
+					components = std::max(components, static_cast<uint32_t>(used_components[alias]));
+				}
+			}
+			components = std::clamp(components, 1u, 4u);
+		}
+		AddInput(info, StageInputKind::Parameter, input, components,
+		         fmt::format("in_param_{}", input), per_vertex[input]);
 	}
+#if !defined(__APPLE__)
 	for (uint32_t input = 0; input < pixel->input_num; input++) {
 		if (used_components[input] != 0 && per_vertex[input] &&
 		    !ShaderPixelParameterIsFlat(*pixel, input)) {
@@ -124,6 +143,7 @@ void CollectPixelInputs(const ShaderPixelInputInfo* pixel, ShaderInfo& info,
 			break;
 		}
 	}
+#endif
 }
 
 void CollectComputeInputs(const ShaderComputeInputInfo* compute, ShaderInfo& info) {
@@ -162,6 +182,12 @@ void AddBuiltinInput(ShaderInfo& info, StageInputKind kind) {
 			break;
 		case StageInputKind::Layer: AddInput(info, kind, 0, 1, "gl_Layer"); break;
 		case StageInputKind::SampleId: AddInput(info, kind, 0, 1, "gl_SampleID"); break;
+#if defined(__APPLE__)
+		case StageInputKind::BaryCoordSmoothSample:
+		case StageInputKind::BaryCoordSmooth:
+		case StageInputKind::BaryCoordSmoothCentroid:
+		case StageInputKind::BaryCoordNoPerspective: break;
+#else
 		case StageInputKind::BaryCoordSmoothSample:
 			AddInput(info, StageInputKind::SampleId, 0, 1, "gl_SampleID");
 			[[fallthrough]];
@@ -172,6 +198,7 @@ void AddBuiltinInput(ShaderInfo& info, StageInputKind kind) {
 		case StageInputKind::BaryCoordNoPerspective:
 			AddInput(info, kind, 0, 3, "gl_BaryCoordNoPerspKHR");
 			break;
+#endif
 		case StageInputKind::WorkgroupId:
 			AddInput(info, kind, 0, 3, "gl_WorkGroupID");
 			break;

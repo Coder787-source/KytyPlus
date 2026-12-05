@@ -56,5 +56,5 @@ codesign --force --sign - --timestamp=none --preserve-metadata=entitlements,requ
 codesign --verify --strict "$app/Contents/MacOS/kyty_emulator"
 codesign --verify --strict "$frameworks/libMoltenVK.dylib"
 codesign --verify --strict "$install_dir/libMoltenVK-1.4.2.dylib"
-printf '%s\n' 'MoltenVK mesh PR #2842 b93bdef3e3a218a2a670c9a25f65682967ebdc85; M4 Pro tester verified 12288-byte LDS and first real frame. Upstream development driver; 1.4.2 fallback included.' > "$install_dir/MOLTENVK_VERSION.txt"
+printf '%s\n' 'MoltenVK mesh PR #2842 b93bdef3e3a218a2a670c9a25f65682967ebdc85; 32 KiB profile: 16384-byte LDS, 8184-byte output, 8200-byte staging. Experimental; M4 Pro validation pending. Upstream development driver; 1.4.2 fallback included.' > "$install_dir/MOLTENVK_VERSION.txt"
 

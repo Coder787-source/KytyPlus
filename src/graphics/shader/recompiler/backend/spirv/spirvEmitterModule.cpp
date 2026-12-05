@@ -536,11 +536,14 @@ void DefineInputs(EmitterState& state) {
 					if (components > 1u) {
 						type = state.builder.Type(spv::OpTypeVector, type, components);
 					}
-				} else if (input.per_vertex) {
-					type = state.builder.Type(spv::OpTypeArray, TypeF32Vector(state, 4),
-					                          ConstantU32(state, 3));
 				} else {
-					type = TypeF32Vector(state, 4);
+					const auto components = std::clamp(input.component_count, 1u, 4u);
+					const auto parameter_type =
+					    components == 1u ? TypeF32(state) : TypeF32Vector(state, components);
+					type = input.per_vertex
+					           ? state.builder.Type(spv::OpTypeArray, parameter_type,
+					                                ConstantU32(state, 3))
+					           : parameter_type;
 				}
 				break;
 			default: break;
@@ -556,7 +559,11 @@ void DefineInputs(EmitterState& state) {
 			state.builder.AddAnnotation(spv::OpDecorate, input.variable_id, spv::DecorationFlat);
 		}
 		if (input.kind == IR::StageInputKind::Parameter) {
-			const auto flat = PixelParameterIsFlat(state, input.location);
+#if defined(__APPLE__)
+			const bool flat = true;
+#else
+			const bool flat = PixelParameterIsFlat(state, input.location);
+#endif
 			if (input.per_vertex) {
 				state.builder.AddAnnotation(spv::OpDecorate, input.variable_id,
 				                            spv::DecorationPerVertexKHR);

@@ -701,6 +701,7 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 	ShaderParams pixel_params;
 	if (pixel_active) {
 		pixel_params      = PrepareProgram(pixel_regs, sh, target_export_mapping, pixel_info);
+		pixel_info.mesh_stage = mesh_active;
 		pixel_info.object_primitive_id = object_primitive_id;
 		for (uint32_t export_index = 0; export_index < 8u; export_index++) {
 			const auto slot = ShaderPixelExportTarget(pixel_info.target_shader_mask, export_index);
@@ -785,6 +786,23 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 	GraphicsPrograms  result;
 	if (pixel_active) {
 		result.pixel = m_program_cache->Get(pixel_params, pixel_info, push_data_cursor);
+	}
+	if (mesh_active) {
+		auto& output_components = vertex_info[0].mesh.output_component_count;
+		output_components.fill(pixel_active ? 1u : 4u);
+		if (pixel_active && pixel_info.stage.program != nullptr) {
+			for (const auto& input: pixel_info.stage.program->info.inputs) {
+				if (input.kind != ShaderRecompiler::IR::StageInputKind::Parameter) {
+					continue;
+				}
+				const auto location = ShaderPixelParameterMappedLocation(pixel_info, input.location);
+				if (location < output_components.size()) {
+					const auto components =
+					    static_cast<uint8_t>(std::clamp(input.component_count, 1u, 4u));
+					output_components[location] = std::max(output_components[location], components);
+				}
+			}
+		}
 	}
 	for (uint32_t i = 0; i < (tess_active ? 3u : 1u); i++) {
 		result.vertex[i] = m_program_cache->Get(vertex_params[i], vertex_info[i], push_data_cursor);
