@@ -517,16 +517,37 @@ Renderer target: **Vulkan 1.3**.
 
 ## License and credits
 
-KytyPlus (like KytyPS5) is licensed under the
-[GNU General Public License version 2](LICENSE) (`GPL-2.0-only`).
+KytyPlus is licensed under the
+[GNU General Public License version 2](LICENSE) (`GPL-2.0-only`). KytyPlus builds on the
+KytyPS5 codebase and incorporates work from the upstream projects and forks listed below.
 
-### Upstream lineage
+### Upstream projects and integrated forks
 
-- [KytyPS5/KytyPS5](https://github.com/KytyPS5/KytyPS5) — primary upstream this tree is based on
-- [InoriRus/Kyty](https://github.com/InoriRus/Kyty) — original Kyty project (MIT); see
-  [`LICENSES/Kyty-MIT.txt`](LICENSES/Kyty-MIT.txt)
-- [shadps4-emu/shadPS4](https://github.com/shadps4-emu/shadPS4) — reference for memory-model
-  understanding and AVPlayer-related work in the lineage
+- [KytyPS5/KytyPS5](https://github.com/KytyPS5/KytyPS5) — primary upstream and foundation of
+  KytyPlus. Multiple upstream updates have been merged into this repository, including shader,
+  buffer-atomic, filesystem, RenderDoc, and platform-build improvements.
+- [BryanKAdams/BryKytyPS5](https://github.com/BryanKAdams/BryKytyPS5) — fork based on KytyPS5.
+  KytyPlus incorporates its Astro Bot / Astro's Playroom compatibility work, including wave32,
+  shader, mesh-dispatch, SSE4a, DCC fast-clear, texture-streaming, and synchronization fixes.
+  See the [KytyPlus integration commit](https://github.com/Coder787-source/KytyPlus/commit/8a5f041ef1de52c12c939fa483fe43c9813c4f5e).
+- [InoriRus/Kyty](https://github.com/InoriRus/Kyty) — original Kyty project and an upstream
+  ancestor of the emulator; its MIT license is preserved in
+  [`LICENSES/Kyty-MIT.txt`](LICENSES/Kyty-MIT.txt).
+
+### Individual contributions
+
+- [SamuelH98](https://github.com/SamuelH98) — NAPS decoding improvements, merged in
+  [KytyPlus PR #22](https://github.com/Coder787-source/KytyPlus/pull/22).
+
+### Related reference project
+
+- [shadps4-emu/shadPS4](https://github.com/shadps4-emu/shadPS4) — consulted as a reference for
+  memory-model understanding and AVPlayer-related work. It is credited here as a reference
+  project, not as a fork merged into KytyPlus.
+
+Only projects whose code or contributions are incorporated into this repository are described
+as integrated above; projects merely evaluated or used for comparison are not represented as
+merged forks.
 
 Third-party components remain under their own licenses as included in the tree.
 
