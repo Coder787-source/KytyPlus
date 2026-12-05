@@ -536,11 +536,14 @@ void DefineInputs(EmitterState& state) {
 					if (components > 1u) {
 						type = state.builder.Type(spv::OpTypeVector, type, components);
 					}
-				} else if (input.per_vertex) {
-					type = state.builder.Type(spv::OpTypeArray, TypeF32Vector(state, 4),
-					                          ConstantU32(state, 3));
 				} else {
-					type = TypeF32Vector(state, 4);
+					const auto components = std::clamp(input.component_count, 1u, 4u);
+					const auto parameter_type =
+					    components == 1u ? TypeF32(state) : TypeF32Vector(state, components);
+					type = input.per_vertex
+					           ? state.builder.Type(spv::OpTypeArray, parameter_type,
+					                                ConstantU32(state, 3))
+					           : parameter_type;
 				}
 				break;
 			default: break;
