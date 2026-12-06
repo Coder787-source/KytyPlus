@@ -127,7 +127,11 @@ void CollectPixelInputs(const ShaderPixelInputInfo* pixel, ShaderInfo& info,
 					components = std::max(components, static_cast<uint32_t>(used_components[alias]));
 				}
 			}
-			components = std::clamp(components, 1u, 4u);
+			// No fragment instruction reads this mapped export, including its aliases.
+			if (components == 0u) {
+				continue;
+			}
+			components = std::min(components, 4u);
 		}
 		AddInput(info, StageInputKind::Parameter, input, components,
 		         fmt::format("in_param_{}", input), per_vertex[input]);
@@ -444,6 +448,9 @@ void Visit(Program& program, ShaderStageInputInfo input_info, InputUsage& inputs
 				return Fail("interpolation parameter reference is out of range");
 			}
 			const auto input = inst.Arg(0).U32();
+			// Interpolation reads are just as live as direct attribute reads.
+			auto& components = inputs.components[input];
+			components = std::max(components, static_cast<uint8_t>(inst.Arg(1).U32() + 1u));
 			inputs.per_vertex[input] |= inst.Arg(2).U32() < 2u ||
 			                            !ShaderPixelParameterIsFlat(*input_info.pixel, input);
 			break;

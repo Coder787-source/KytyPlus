@@ -20,6 +20,7 @@
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/videoOut.h"
 #include "graphics/presentation/window/windowInternal.h"
+#include "graphics/presentation/window/presentProbeContent.h"
 
 #include <algorithm>
 #include <array>
@@ -1145,23 +1146,6 @@ constexpr uint32_t kPresentCheckLead  = 4;
 constexpr uint64_t kPresentCheckEvery = 1200;
 constexpr uint32_t kPresentCheckMax   = 12;
 
-// Bytes that are not zero, and a hash of the pixels. A frame the guest never wrote reads back as
-// all zero; a frame that was written but dropped by the blit reads back lit at the source and empty
-// at the destination.
-[[nodiscard]] std::pair<uint64_t, uint64_t> ProbeContent(const uint8_t* bytes, uint64_t offset,
-                                                         uint64_t size) {
-	uint64_t lit  = 0;
-	uint64_t hash = 14695981039346656037ull;
-	for (uint64_t index = 0; index < size; ++index) {
-		lit += bytes[offset + index] != 0;
-	}
-	for (uint64_t index = 0; index + 4 <= size; index += 4) {
-		uint32_t pixel = 0;
-		std::memcpy(&pixel, bytes + offset + index, sizeof(pixel));
-		hash = (hash ^ pixel) * 1099511628211ull;
-	}
-	return {lit, hash};
-}
 } // namespace
 
 void Swapchain::ReleaseProbeBuffer() {
@@ -1207,7 +1191,7 @@ void Swapchain::BeginProbeSample(vk::CommandBuffer command, const Presenter::Fra
 	                              ? static_cast<uint64_t>(dst_element) * m_extent.width * m_extent.height
 	                              : 0;
 	const uint64_t dst_offset = Common::AlignUp(src_size, 256ull);
-	if (src_size == 0) {
+	if (src_size < 4 || (dst_size != 0 && dst_size < 4)) {
 		return;
 	}
 	auto& graphics = m_window.graphic_ctx;
@@ -1295,26 +1279,26 @@ void Swapchain::FinishProbeSample(CommandScheduler& scheduler, uint64_t tick) {
 		return;
 	}
 	const auto* bytes = static_cast<const uint8_t*>(m_probe_mapped);
-	const auto  src   = ProbeContent(bytes, 0, m_probe_src_size);
+	const auto  src   = ProbeFrameContent(bytes, m_probe_src_size, vk::blockSize(m_probe_format));
 	const auto  at    = [&](uint64_t offset) {
 		return fmt::format("{:02x}{:02x}{:02x}{:02x}", bytes[offset], bytes[offset + 1],
 		                   bytes[offset + 2], bytes[offset + 3]);
 	};
 	if (m_probe_dst_size == 0) {
-		PRESENT_PROBE_LOG("[present-check] real={} src={}x{} {} lit={}/{} hash={:016x} first={} | "
+		PRESENT_PROBE_LOG("[present-check] real={} src={}x{} {} lit_bytes={}/{} hash={:016x} first={} varying_pixels={}/{} | "
 		                  "dst=unsupported transfer-source usage\n",
 		                  m_probe_real, m_probe_extent.width, m_probe_extent.height,
-		                  vk::to_string(m_probe_format), src.first, m_probe_src_size, src.second,
-		                  at(0));
+		                  vk::to_string(m_probe_format), src.lit_bytes, m_probe_src_size, src.hash,
+		                  at(0), src.varying_pixels, src.pixels);
 		return;
 	}
-	const auto dst = ProbeContent(bytes, m_probe_dst_offset, m_probe_dst_size);
-	PRESENT_PROBE_LOG("[present-check] real={} src={}x{} {} lit={}/{} hash={:016x} first={} | "
-	                  "dst={}x{} {} lit={}/{} hash={:016x} first={}\n",
+	const auto dst = ProbeFrameContent(bytes + m_probe_dst_offset, m_probe_dst_size, vk::blockSize(m_format));
+	PRESENT_PROBE_LOG("[present-check] real={} src={}x{} {} lit_bytes={}/{} hash={:016x} first={} varying_pixels={}/{} | "
+	                  "dst={}x{} {} lit_bytes={}/{} hash={:016x} first={} varying_pixels={}/{}\n",
 	                  m_probe_real, m_probe_extent.width, m_probe_extent.height,
-	                  vk::to_string(m_probe_format), src.first, m_probe_src_size, src.second,
-	                  at(0), m_extent.width, m_extent.height, vk::to_string(m_format), dst.first,
-	                  m_probe_dst_size, dst.second, at(m_probe_dst_offset));
+	                  vk::to_string(m_probe_format), src.lit_bytes, m_probe_src_size, src.hash,
+	                  at(0), src.varying_pixels, src.pixels, m_extent.width, m_extent.height, vk::to_string(m_format), dst.lit_bytes,
+	                  m_probe_dst_size, dst.hash, at(m_probe_dst_offset), dst.varying_pixels, dst.pixels);
 }
 
 Presenter::Presenter(WindowContext& window): Presenter(window, 0) {}

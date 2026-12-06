@@ -49,20 +49,35 @@ inline void Emit(Xbyak::CodeGenerator& code, unsigned source, int32_t displaceme
 	code.lea(rsp, ptr[rsp + SpillSize]);
 }
 
+[[nodiscard]] constexpr bool SupportedIndexScale(int index, unsigned scale) noexcept {
+	return index == -1 ? scale == 0u :
+	       index >= 0 && index < 16 && index != 4 &&
+	       (scale == 1u || scale == 2u || scale == 4u || scale == 8u);
+}
+
 // Rosetta 2 can synchronously fault while translating 256-bit memory stores.
-// On Apple, lower all supported GPR-based stores directly so no stack spill or
-// scratch GPR can collide with the guest's guarded memory access.
-inline void Emit(Xbyak::CodeGenerator& code, unsigned source, const Xbyak::Reg64& base,
+// Preserve the original base/index registers and avoid touching the guest stack.
+inline void Emit(Xbyak::CodeGenerator& code, unsigned source, const Xbyak::RegExp& address,
                  int32_t displacement) {
 	using namespace Xbyak::util;
 	const Xbyak::Xmm xmm(source);
 	const Xbyak::Ymm ymm(source);
-	code.vmovq(qword[base + displacement], xmm);
-	code.vpextrq(qword[base + displacement + 8], xmm, 1);
+	code.vmovq(qword[address + displacement], xmm);
+	code.vpextrq(qword[address + displacement + 8], xmm, 1);
 	code.vperm2f128(ymm, ymm, ymm, 0x01);
-	code.vmovq(qword[base + displacement + 16], xmm);
-	code.vpextrq(qword[base + displacement + 24], xmm, 1);
+	code.vmovq(qword[address + displacement + 16], xmm);
+	code.vpextrq(qword[address + displacement + 24], xmm, 1);
 	code.vperm2f128(ymm, ymm, ymm, 0x01);
+}
+
+inline void Emit(Xbyak::CodeGenerator& code, unsigned source, const Xbyak::Reg64& base,
+                 int32_t displacement) {
+	Emit(code, source, Xbyak::RegExp(base), displacement);
+}
+
+inline void Emit(Xbyak::CodeGenerator& code, unsigned source, const Xbyak::Reg64& base,
+                 const Xbyak::Reg64& index, unsigned scale, int32_t displacement) {
+	Emit(code, source, Xbyak::RegExp(base) + index * scale, displacement);
 }
 
 } // namespace Loader::StackAvxStore

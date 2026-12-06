@@ -42,7 +42,7 @@ uint32_t MeshOutputInterfaceComponentCount(const EmitterState& state,
 		return 4u;
 	}
 	const auto components = state.input_info.vertex->mesh.output_component_count[output.index];
-	return components >= 1u && components <= 4u ? components : 4u;
+	return components <= 4u ? components : 4u;
 }
 
 uint32_t MeshOutputInterfaceType(EmitterState& state, const OutputBinding& output) {
@@ -60,6 +60,14 @@ void DefineMeshOutputs(EmitterState& state, uint32_t clip_distance_count,
 	const auto& mesh = state.input_info.vertex->mesh;
 	for (auto& output: state.outputs) {
 		const auto type = MeshOutputType(state, output.kind);
+		if (output.kind == IR::StageOutputKind::Parameter &&
+		    MeshOutputInterfaceComponentCount(state, output) == 0u) {
+			// Guest exports still target private storage; only the linked interface is dead.
+			output.variable_id = 0;
+			output.mesh_data_variable = MeshArray(state, spv::StorageClassPrivate, type,
+			                                      state.lane_count);
+			continue;
+		}
 		const auto interface_type = MeshOutputInterfaceType(state, output);
 		const bool clip = output.kind == IR::StageOutputKind::ClipDistance;
 		const bool cull = output.kind == IR::StageOutputKind::CullDistance;
@@ -175,7 +183,7 @@ void EmitMeshEntryPoint(EmitterState& state) {
 		state.builder.AddFunction(spv::OpULessThan, TypeBool(state), is_vertex, index, vertices);
 		EmitIfCondition(state, is_vertex, [&] {
 			for (const auto& output: state.outputs) {
-				if (output.kind == IR::StageOutputKind::Layer) {
+				if (output.kind == IR::StageOutputKind::Layer || output.variable_id == 0) {
 					continue;
 				}
 				const auto type = MeshOutputType(state, output.kind);

@@ -809,7 +809,9 @@ bool GenerateProtectedIndirectCall(const DecodedCodeInstruction& decoded,
 		const auto& inst = decoded.instruction;
 #if defined(__APPLE__)
 		const bool supported_store = inst.mnemonic == ZYDIS_MNEMONIC_VMOVUPS ||
-		                              inst.mnemonic == ZYDIS_MNEMONIC_VMOVAPS;
+		                              inst.mnemonic == ZYDIS_MNEMONIC_VMOVAPS ||
+		                             inst.mnemonic == ZYDIS_MNEMONIC_VMOVDQU ||
+		                             inst.mnemonic == ZYDIS_MNEMONIC_VMOVDQA;
 #else
 		const bool supported_store = inst.mnemonic == ZYDIS_MNEMONIC_VMOVUPS;
 #endif
@@ -827,13 +829,17 @@ bool GenerateProtectedIndirectCall(const DecodedCodeInstruction& decoded,
 		}
 #if defined(__APPLE__)
 		const bool supported_base = XbyakGpr64Index(dst.mem.base) >= 0;
+		const auto index = XbyakGpr64Index(dst.mem.index);
+		const bool supported_index = dst.mem.index == ZYDIS_REGISTER_NONE ||
+		    (index >= 0 && StackAvxStore::SupportedIndexScale(index, dst.mem.scale));
 		const bool supported_displacement = StackAvxStore::SupportedDisplacement(dst.mem.disp.value);
 #else
 		const bool supported_base = dst.mem.base == ZYDIS_REGISTER_RSP;
+		const bool supported_index = dst.mem.index == ZYDIS_REGISTER_NONE;
 		const bool supported_displacement =
 		    StackAvxStore::SupportedStackDisplacement(dst.mem.disp.value);
 #endif
-		if (!supported_base || dst.mem.index != ZYDIS_REGISTER_NONE ||
+		if (!supported_base || !supported_index ||
 		    !supported_displacement) {
 			continue;
 		}
@@ -1151,9 +1157,17 @@ void RelocateGuestInstructions(PatchModule* module, const DecodedFunction& funct
 					const auto base_index =
 					    XbyakGpr64Index(decoded->operands[0].mem.base);
 					EXIT_IF(base_index < 0);
-					StackAvxStore::Emit(
-					    generator, source, Xbyak::Reg64(base_index),
-					    static_cast<int32_t>(decoded->operands[0].mem.disp.value));
+					const auto& mem = decoded->operands[0].mem;
+					const auto displacement = static_cast<int32_t>(mem.disp.value);
+					if (mem.index == ZYDIS_REGISTER_NONE) {
+						StackAvxStore::Emit(generator, source, Xbyak::Reg64(base_index),
+						                    displacement);
+					} else {
+						const auto index = XbyakGpr64Index(mem.index);
+						EXIT_IF(index < 0 || !StackAvxStore::SupportedIndexScale(index, mem.scale));
+						StackAvxStore::Emit(generator, source, Xbyak::Reg64(base_index),
+						                    Xbyak::Reg64(index), mem.scale, displacement);
+					}
 #else
 					StackAvxStore::Emit(
 					    generator, source,

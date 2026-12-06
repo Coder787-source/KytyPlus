@@ -100,7 +100,13 @@ struct ShaderMeshInputInfo: ShaderWorkgroupInputInfo {
 	uint32_t max_vertices         = 0;
 	uint32_t max_primitives       = 0;
 	uint32_t provoking_vertex     = 0;
-	std::array<uint8_t, 32> output_component_count = {};
+	// Four components are the conservative default for standalone mesh compilation.
+	// A linked pixel shader can explicitly mark a parameter as unused (zero).
+	std::array<uint8_t, 32> output_component_count = [] {
+		std::array<uint8_t, 32> counts {};
+		counts.fill(4u);
+		return counts;
+	}();
 	bool     fast_launch          = false;
 
 	[[nodiscard]] constexpr uint32_t InputPrimitiveSize() const {

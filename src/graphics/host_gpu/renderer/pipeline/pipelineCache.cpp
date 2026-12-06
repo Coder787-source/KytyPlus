@@ -789,8 +789,9 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 	}
 	if (mesh_active) {
 		auto& output_components = vertex_info[0].mesh.output_component_count;
-		output_components.fill(pixel_active ? 1u : 4u);
-		if (pixel_active && pixel_info.stage.program != nullptr) {
+		const bool linked_pixel = pixel_active && pixel_info.stage.program != nullptr;
+		output_components.fill(linked_pixel ? 0u : 4u);
+		if (linked_pixel) {
 			for (const auto& input: pixel_info.stage.program->info.inputs) {
 				if (input.kind != ShaderRecompiler::IR::StageInputKind::Parameter) {
 					continue;
@@ -798,7 +799,7 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 				const auto location = ShaderPixelParameterMappedLocation(pixel_info, input.location);
 				if (location < output_components.size()) {
 					const auto components =
-					    static_cast<uint8_t>(std::clamp(input.component_count, 1u, 4u));
+					    static_cast<uint8_t>(std::min(input.component_count, 4u));
 					output_components[location] = std::max(output_components[location], components);
 				}
 			}

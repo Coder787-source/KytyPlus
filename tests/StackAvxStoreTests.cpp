@@ -77,7 +77,8 @@ void Run(unsigned reg, int32_t displacement) {
 
 int main() {
     Check(Loader::StackAvxStore::SupportedDisplacement(0x90), "reported displacement");
-    Check(!Loader::StackAvxStore::SupportedDisplacement(-8), "reject negative displacement");
+    Check(Loader::StackAvxStore::SupportedDisplacement(-8), "accept signed direct displacement");
+    Check(!Loader::StackAvxStore::SupportedStackDisplacement(-8), "reject negative stack-spill displacement");
     Check(!Loader::StackAvxStore::SupportedDisplacement(INT32_MAX), "reject overflowing displacement");
     const Xbyak::util::Cpu cpu;
     Check(cpu.has(Xbyak::util::Cpu::tAVX), "AVX required");
