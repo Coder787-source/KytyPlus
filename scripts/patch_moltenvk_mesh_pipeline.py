@@ -64,7 +64,7 @@ static VkPrimitiveTopology mvkMeshOutputTopology(const VkGraphicsPipelineCreateI
 \t\t\t\tconst size_t entryNameBytes = (instructionWordCount - 3) * sizeof(uint32_t);
 \t\t\t\tconst auto* terminator = static_cast<const char*>(std::memchr(entryName, '\\0', entryNameBytes));
 \t\t\t\tif (terminator != nullptr &&
-\t\t\t\t    std::string_view(entryName, static_cast<size_t>(terminator - entryName)) == stage.pName) {
+\t\t\t\t    std::strcmp(entryName, stage.pName) == 0) {
 \t\t\t\t\tentryPoint = code[word + 2];
 \t\t\t\t\tbreak;
 \t\t\t\t}
@@ -134,10 +134,6 @@ REPLACEMENTS = (
         "\t\tpCreateInfo = &meshCreateInfo;\n"
         "\t\tmeshTopology = mvkMeshOutputTopology(pCreateInfo);\n"
         "\t}",
-    ),
-    (
-        "\t// Extract dynamic state first, because it can affect many configurations.\n",
-        "\t// Extract dynamic state first, because it can affect many configurations.\n",
     ),
     (
         "\t// Extract dynamic state first, as it can affect many configurations.\n"
