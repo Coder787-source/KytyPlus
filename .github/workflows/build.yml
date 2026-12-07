@@ -10,9 +10,9 @@ on:
 env:
   KYTY_BUILD_ORIGIN: ${{ github.repository != 'Coder787-source/KytyPlus' && 'Fork' || github.event_name == 'push' && 'Official' || 'Source' }}
   KYTY_BUILD_REPOSITORY: ${{ github.repository }}
-  # Ordinary branch pushes build and upload Actions artifacts only. A pushed vN.M tag
-  # remains an explicit release request and ignores this switch (including v5.9).
-  KYTY_PUBLISH_RELEASE: 'false'
+  # One-shot automatic release from main. Later versions require a new opt-in.
+  # A pushed vN.M tag remains an explicit release request.
+  KYTY_PUBLISH_RELEASE: 'v6.5'
 
 jobs:
   metadata:
@@ -34,9 +34,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          # A pushed version tag names the release exactly. A branch build takes the next number
-          # above the highest vN.M tag, so every push publishes a release that sorts first on the
-          # page instead of under a dated name.
+          # A pushed version tag names the release exactly. A branch build computes the next
+          # version; publish automatically only when it matches the explicit main-branch opt-in.
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
             echo "prefix=KytyPlus-$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
@@ -58,7 +57,11 @@ jobs:
           fi
           echo "tag=v$major.$minor" >> "$GITHUB_OUTPUT"
           echo "prefix=KytyPlus-v$major.$minor" >> "$GITHUB_OUTPUT"
-          echo "publish=$KYTY_PUBLISH_RELEASE" >> "$GITHUB_OUTPUT"
+          publish=false
+          if [[ "$GITHUB_REF" == refs/heads/main && "v$major.$minor" == "$KYTY_PUBLISH_RELEASE" ]]; then
+            publish=true
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
 
   windows:
     name: Build KytyPlus (Windows)
@@ -503,8 +506,14 @@ jobs:
       github.event_name == 'push' &&
       github.repository == 'Coder787-source/KytyPlus' &&
       needs.metadata.outputs.publish_release == 'true' &&
-      needs.windows.result == 'success'
+      needs.metadata.result == 'success' &&
+      needs.windows.result == 'success' &&
+      needs.macos.result == 'success' &&
+      needs.linux.result == 'success'
     needs: [metadata, windows, macos, linux]
+    concurrency:
+      group: kytyplus-release-${{ needs.metadata.outputs.release_tag }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -611,8 +620,13 @@ jobs:
               assets+=("$artifact")
             fi
           done
-          test "${#assets[@]}" -gt 0
+          test "${#assets[@]}" -eq 3
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            release_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)"
+            if [[ "$release_sha" != "$GITHUB_SHA" ]]; then
+              echo "::error::Release $RELEASE_TAG already targets $release_sha; refusing to replace its binaries with a different commit."
+              exit 1
+            fi
             gh release upload "$RELEASE_TAG" "${assets[@]}" \
               --clobber \
               --repo "$GITHUB_REPOSITORY"
