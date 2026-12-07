@@ -560,7 +560,14 @@ void DefineInputs(EmitterState& state) {
 		}
 		if (input.kind == IR::StageInputKind::Parameter) {
 #if defined(__APPLE__)
-			const bool flat = true;
+			// PerVertexKHR is unavailable on Metal. Shared interface locations must
+			// remain interpolated if any guest input using that location is smooth.
+			const auto location = PixelParameterLocation(state, input.location);
+			const bool flat = std::ranges::all_of(state.inputs, [&](const InputBinding& other) {
+				return other.kind != IR::StageInputKind::Parameter ||
+				       PixelParameterLocation(state, other.location) != location ||
+				       PixelParameterIsFlat(state, other.location);
+			});
 #else
 			const bool flat = PixelParameterIsFlat(state, input.location);
 #endif

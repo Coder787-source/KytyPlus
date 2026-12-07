@@ -233,9 +233,11 @@ std::vector<uint32_t> EmitProgram(IR::Program& program, ShaderStageInputInfo inp
 	        ? 2u
 	        : 1u;
 #if defined(__APPLE__)
-	// Fragment and compute functions can use subgroups on Metal; nothing else can. Emitting the
-	// builtin at all fails the pipeline compile, so the wave collapses to the invoking lane.
-	state.scalar_subgroups = program.stage != ShaderType::Pixel && program.stage != ShaderType::Compute;
+	// Metal supports subgroups in fragment, compute and mesh functions. Keep the
+	// scalar fallback for unsupported stages, but preserve mesh lane IDs and ballots.
+	state.scalar_subgroups = program.stage != ShaderType::Pixel &&
+	                         program.stage != ShaderType::Compute &&
+	                         program.stage != ShaderType::Mesh;
 #endif
 	DefineModule(state);
 	ValidateNativeProgram(program, program.stage == ShaderType::Compute &&

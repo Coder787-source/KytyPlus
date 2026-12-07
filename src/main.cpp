@@ -432,9 +432,12 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 		} else if (arg == "--render-scale") {
 			if (!ParseFloat(value, options.config.render_scale)) return false;
 		} else if (arg == "--igpu-optimization") {
-			if (value == "Force") {
-				options.config.force_igpu_mode = true;
+			if (value != "Auto" && value != "Force" && value != "Off") {
+				::printf("invalid iGPU optimization mode: %s\n", value.c_str());
+				return false;
 			}
+			options.config.force_igpu_mode = value == "Force";
+			options.config.disable_igpu_mode = value == "Off";
 		} else if (arg == "--texture-lod-bias") {
 			options.config.texture_lod_bias = Common::ToInt32(value);
 		} else if (arg == "--present-mode") {

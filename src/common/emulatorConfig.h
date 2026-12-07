@@ -151,6 +151,8 @@ struct ConfigOptions {
 	// --- iGPU optimization options ---
 	// Force iGPU optimization mode even if a discrete GPU is detected.
 	bool                   force_igpu_mode             = false;
+	// Explicit Off disables automatic iGPU floors and adaptive LOD.
+	bool                   disable_igpu_mode           = false;
 	// Internal resolution scale for iGPU: reduces render target size to save
 	// fill rate and memory bandwidth. The presenter upscales back to window size.
 	ResolutionScale        resolution_scale            = ResolutionScale::Native;
@@ -293,6 +295,7 @@ bool AsyncPipelineCompilationEnabled();
 
 // --- iGPU optimization accessors ---
 bool             ForceIgpuMode();
+bool             DisableIgpuMode();
 ResolutionScale  GetResolutionScale();
 int32_t          GetTextureLodBias();
 bool             UmaStagingBypass();

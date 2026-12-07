@@ -111,7 +111,8 @@ void CollectPixelInputs(const ShaderPixelInputInfo* pixel, ShaderInfo& info,
 		}
 	}
 #if defined(__APPLE__)
-	// MoltenVK's MSL backend does not support PerVertexKHR. Use flat inputs on Apple.
+	// MoltenVK's MSL backend does not support PerVertexKHR. Use ordinary interpolated
+	// inputs; the emitter selects Flat only when all aliases require it.
 	per_vertex.fill(false);
 #endif
 	for (uint32_t input = 0; input < pixel->input_num; input++) {

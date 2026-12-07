@@ -277,6 +277,10 @@ bool ForceIgpuMode() {
 	return g_config->force_igpu_mode;
 }
 
+bool DisableIgpuMode() {
+	return g_config->disable_igpu_mode;
+}
+
 ResolutionScale GetResolutionScale() {
 	return g_config->resolution_scale;
 }

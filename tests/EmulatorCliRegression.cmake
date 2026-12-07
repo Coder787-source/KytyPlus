@@ -58,3 +58,8 @@ expect_package_path("Off then Fsr1 follows final method"
   --upscaler-method Off --upscaler-method Fsr1)
 expect_package_path("Fsr1 then Off follows final method"
   --upscaler-method Fsr1 --upscaler-method Off)
+
+expect_package_path("iGPU optimization Off" --igpu-optimization Off --present-mode Immediate)
+expect_package_path("iGPU optimization Force" --igpu-optimization Force)
+expect_package_path("iGPU optimization last option wins" --igpu-optimization Force --igpu-optimization Off)
+expect_argument_error("reject unknown iGPU optimization mode" "invalid iGPU optimization mode" --igpu-optimization Invalid)

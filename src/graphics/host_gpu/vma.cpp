@@ -59,12 +59,14 @@ bool GraphicContext::CreateAllocator() {
 	const bool is_integrated =
 	    physical_device_properties.deviceType == vk::PhysicalDeviceType::eIntegratedGpu ||
 	    physical_device_properties.deviceType == vk::PhysicalDeviceType::eVirtualGpu;
-	Config::ApplyIgpuDefaults(is_integrated || Config::ForceIgpuMode());
+	const bool optimize_igpu = !Config::DisableIgpuMode() &&
+	                           (is_integrated || Config::ForceIgpuMode());
+	Config::ApplyIgpuDefaults(optimize_igpu);
 
 	// Initialize the bandwidth-aware adaptive LOD controller. It reads the base bias
 	// (after iGPU defaults were applied above) so it can relax back toward it when the
 	// iGPU has headroom, and ramp up when bandwidth-starved.
-	Config::BandwidthControllerInstance().Initialize(is_integrated || Config::ForceIgpuMode(),
+	Config::BandwidthControllerInstance().Initialize(optimize_igpu,
 	                                                 Config::GetTextureLodBias());
 
 	// UMA detection: scan the memory types for one that is simultaneously device-local,
