@@ -97,13 +97,14 @@ vk::CommandBuffer CommandScheduler::CommandPool::Commit() {
 	const bool reused = m_ticks[*found] != 0;
 	m_ticks[*found] = m_master.CurrentTick();
 	m_hint = (*found + 1) % m_ticks.size();
-	if (integrated && reused) {
-		vk::CommandBufferResetFlags flags = vk::CommandBufferResetFlagBits::eReleaseResources;
+	bool release_resources = integrated && reused;
 #if defined(__APPLE__)
-		// Explicit iGPU Off retains the retired buffer's Metal backing allocation.
-		if (Config::DisableIgpuMode()) flags = {};
+	// The pool permits individual resets and Begin() implicitly resets a retired
+	// buffer. With explicit iGPU Off, skip the redundant driver call entirely.
+	if (Config::DisableIgpuMode()) release_resources = false;
 #endif
-		const auto result = m_buffers[*found].reset(flags);
+	if (release_resources) {
+		const auto result = m_buffers[*found].reset(vk::CommandBufferResetFlagBits::eReleaseResources);
 		EXIT_IF(result != vk::Result::eSuccess);
 	}
 	return m_buffers[*found];

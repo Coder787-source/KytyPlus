@@ -107,6 +107,13 @@ struct ShaderMeshInputInfo: ShaderWorkgroupInputInfo {
 		counts.fill(4u);
 		return counts;
 	}();
+	// An additional linked location receives the same per-vertex export.
+	// 0xff means no duplicate. Keep guest export indices independent of locations.
+	std::array<uint8_t, 32> output_alias_location = [] {
+		std::array<uint8_t, 32> locations {};
+		locations.fill(0xffu);
+		return locations;
+	}();
 	bool     fast_launch          = false;
 
 	[[nodiscard]] constexpr uint32_t InputPrimitiveSize() const {
@@ -209,6 +216,7 @@ struct ShaderPixelInputInfo {
 	bool                                           ps_no_perspective            = false;
 	ShaderPixelParameterMode                       parameter_mode = ShaderPixelParameterMode::FirstVertex;
 	bool                                           mesh_stage = false;
+	bool                                           separate_flat_aliases = false;
 	bool                                           ps_pixel_kill_enable         = false;
 	bool                                           ps_depth_export_enable       = false;
 	bool                                           ps_sample_mask_export_enable = false;

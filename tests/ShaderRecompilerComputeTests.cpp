@@ -1487,8 +1487,17 @@ void CheckPixelParameterAliases() {
               ShaderPixelParameterLocation(pixel, active, 1) == 0u &&
               ShaderPixelParameterLocation(pixel, active, 2) == 1u,
           "flat/smooth aliases must retain the real vertex export location");
-  std::vector<uint32_t> ordinary_key, rectangle_key, provoking_key;
+  std::vector<uint32_t> ordinary_key, rectangle_key, provoking_key, mesh_alias_key;
   BuildStageStaticKey(pixel, ordinary_key);
+  pixel.separate_flat_aliases = true;
+  BuildStageStaticKey(pixel, mesh_alias_key);
+  Require(name, "Metal mixed aliases",
+          ShaderPixelParameterLocation(pixel, active, 0) == 0u &&
+              ShaderPixelParameterLocation(pixel, active, 1) == 2u &&
+              ShaderPixelParameterLocation(pixel, active, 2) == 1u &&
+              mesh_alias_key != ordinary_key,
+          "flat and smooth mesh inputs need distinct collision-free locations and a distinct key");
+  pixel.separate_flat_aliases = false;
   pixel.parameter_mode = ShaderPixelParameterMode::LastVertex;
   BuildStageStaticKey(pixel, provoking_key);
   pixel.parameter_mode = ShaderPixelParameterMode::Rectangle;

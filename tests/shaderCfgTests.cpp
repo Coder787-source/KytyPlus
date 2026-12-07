@@ -6642,6 +6642,29 @@ void TestNewShaderRecompilerVintrpTranslation() {
         "flat VINTRP input did not preserve Location 0");
   CheckSpirvBinaryValidates(flat_result.spirv);
 
+  // Metal mesh linkage needs ordinary fragment inputs at distinct locations,
+  // not PerVertexKHR or a single interpolated value shared by both modes.
+  const uint32_t mixed_mesh_shader[] = {
+      EncodeVintrp(2, 12, 0, 0, 2), // flat attribute at guest export 0
+      EncodeVintrp(1, 13, 1, 0, 4), // smooth alias of guest export 0
+      EncodeExp0(0x00, 0xf), EncodeExp1(12, 13, 12, 13), 0xbf810000u,
+  };
+  ShaderPixelInputInfo mixed_mesh_info{};
+  mixed_mesh_info.input_num = 2;
+  mixed_mesh_info.mesh_stage = true;
+  mixed_mesh_info.separate_flat_aliases = true;
+  mixed_mesh_info.interpolator_settings[0] = 0x400u;
+  mixed_mesh_info.interpolator_settings[1] = 0u;
+  options.input_info.pixel = &mixed_mesh_info;
+  auto mixed_mesh_result = RecompileForTest(mixed_mesh_shader, options);
+  Check(SpirvHasDecorationValueWithDecoration(mixed_mesh_result.spirv, 30u, 0u, 14u) &&
+            SpirvHasDecorationValue(mixed_mesh_result.spirv, 30u, 1u) &&
+            !SpirvHasDecorationValueWithDecoration(mixed_mesh_result.spirv, 30u, 1u, 14u),
+        "mixed mesh alias lost flat or smooth interpolation");
+  Check(!SpirvContainsCapability(mixed_mesh_result.spirv, 5284u),
+        "mixed mesh alias unexpectedly requires fragment barycentrics");
+  CheckSpirvBinaryValidates(mixed_mesh_result.spirv);
+
   ShaderPixelInputInfo no_perspective_ps_info{};
   no_perspective_ps_info.input_num = 1;
   no_perspective_ps_info.ps_no_perspective = true;
@@ -10997,6 +11020,11 @@ void TestMeshExportStorage() {
       {32u, PushData::MeshDrawDwordCount, false}, {64u, PushData::MeshDrawDwordCount, false},
       {32u, PushData::DwordCount, false}, {64u, PushData::DwordCount, false},
   };
+  std::vector<uint32_t> original_key, alias_key;
+  BuildStageStaticKey(input, original_key);
+  mesh.output_alias_location[0] = 7u;
+  BuildStageStaticKey(input, alias_key);
+  Check(original_key != alias_key, "mesh alias location missing from static shader key");
   for (const auto [subgroup_size, push_data_start, split] : cases) {
     mesh.host_subgroup_size = subgroup_size;
     options.back_code = split ? std::span{back} : std::span<const uint32_t>{};
@@ -11027,6 +11055,9 @@ void TestMeshExportStorage() {
                                               "vsharp %uint_0 %uint_4294967295"),
           "mesh draw prefix was lost or spilled shader data wrapped into push constants");
     const auto &binary = result.spirv;
+    Check(SpirvDecorationValueCount(binary, 30u, 0u) == 1 &&
+              SpirvDecorationValueCount(binary, 30u, 7u) == 1,
+          "mesh export and duplicate interpolation alias must both be declared");
     for (const auto builtin : {3u, 4u}) {
       auto expected = builtin == 3u ? std::vector<uint32_t>{0, 3}
                                     : std::vector<uint32_t>{1, 2};

@@ -725,6 +725,11 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 		pixel_info.split_wave64 = pixel_info.wave_size == 64u && m_graphics.subgroup_size == 32u &&
 		                          !m_graphics.CanRequireSubgroupSize(vk::ShaderStageFlagBits::eFragment, 64u);
 		pixel_info.mesh_stage = mesh_active;
+#if defined(__APPLE__)
+		// Metal has no PerVertexKHR fragment inputs. Link mixed interpolation
+		// modes to separate mesh outputs instead of interpolating flat values.
+		pixel_info.separate_flat_aliases = mesh_active;
+#endif
 		pixel_info.object_primitive_id = object_primitive_id;
 		for (uint32_t export_index = 0; export_index < 8u; export_index++) {
 			const auto slot = ShaderPixelExportTarget(pixel_info.target_shader_mask, export_index);
@@ -811,10 +816,20 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 		result.pixel = m_program_cache->Get(pixel_params, pixel_info, push_data_cursor);
 	}
 	if (mesh_active) {
-		auto& output_components = vertex_info[0].mesh.output_component_count;
+		auto& mesh = vertex_info[0].mesh;
+		auto& output_components = mesh.output_component_count;
+		mesh.output_alias_location.fill(0xffu);
 		const bool linked_pixel = pixel_active && pixel_info.stage.program != nullptr;
 		output_components.fill(linked_pixel ? 0u : 4u);
 		if (linked_pixel) {
+			std::array<uint32_t, 32> active_inputs {};
+			uint32_t active_count = 0;
+			for (const auto& input: pixel_info.stage.program->info.inputs) {
+				if (input.kind == ShaderRecompiler::IR::StageInputKind::Parameter) {
+					EXIT_IF(active_count >= active_inputs.size());
+					active_inputs[active_count++] = input.location;
+				}
+			}
 			for (const auto& input: pixel_info.stage.program->info.inputs) {
 				if (input.kind != ShaderRecompiler::IR::StageInputKind::Parameter) {
 					continue;
@@ -824,6 +839,14 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 					const auto components =
 					    static_cast<uint8_t>(std::min(input.component_count, 4u));
 					output_components[location] = std::max(output_components[location], components);
+					if (pixel_info.separate_flat_aliases) {
+						const auto linked = ShaderPixelParameterLocation(
+						    pixel_info, {active_inputs.data(), active_count}, input.location);
+						if (linked != location) {
+							EXIT_IF(linked >= output_components.size());
+							mesh.output_alias_location[location] = static_cast<uint8_t>(linked);
+						}
+					}
 				}
 			}
 		}

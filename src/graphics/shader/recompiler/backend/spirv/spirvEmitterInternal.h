@@ -32,6 +32,7 @@ struct InputBinding : IR::StageInput {
 struct OutputBinding : IR::StageOutput {
 	uint32_t variable_id        = 0;
 	uint32_t mesh_data_variable = 0;
+	uint32_t mesh_alias_variable = 0;
 };
 
 using ImageDimension = Decoder::ImageDimension;

@@ -30,7 +30,8 @@ uint32_t ShaderPixelParameterMappedLocation(const ShaderPixelInputInfo& info, ui
 
 uint32_t ShaderPixelParameterLocation(const ShaderPixelInputInfo& info,
                                       std::span<const uint32_t> active_inputs, uint32_t input) {
-	if (info.parameter_mode != ShaderPixelParameterMode::Rectangle) {
+	if (info.parameter_mode != ShaderPixelParameterMode::Rectangle &&
+	    !info.separate_flat_aliases) {
 		return ShaderPixelParameterMappedLocation(info, input);
 	}
 	std::array<bool, 32> used_locations {};
@@ -45,7 +46,7 @@ uint32_t ShaderPixelParameterLocation(const ShaderPixelInputInfo& info,
 		auto&      location = group_locations[group];
 		if (location == UINT32_MAX) {
 			location = mapped;
-			// Rectangle expansion broadcasts flat aliases through separate outputs.
+			// Rectangle expansion and Metal mesh linkage supply separate flat/smooth outputs.
 			if (group_locations[group ^ 1u] != UINT32_MAX) {
 				location = 0;
 				while (location < used_locations.size() && used_locations[location]) {

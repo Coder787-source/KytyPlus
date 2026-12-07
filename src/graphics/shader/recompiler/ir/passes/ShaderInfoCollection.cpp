@@ -98,14 +98,15 @@ void CollectPixelInputs(const ShaderPixelInputInfo* pixel, ShaderInfo& info,
 		AddInput(info, StageInputKind::FrontFacing, 0, 1, "gl_FrontFacing");
 	}
 	// Mixed interpolation modes share raw vertices at their guest export slot.
-	// Rectangle expansion alone supplies separate flat and smooth outputs.
+	// Rectangle expansion and Metal mesh linkage supply separate flat/smooth outputs.
 	for (uint32_t input = 0; input < pixel->input_num; input++) {
 		for (uint32_t alias = 0; alias < pixel->input_num; alias++) {
 			const bool same_mode = ShaderPixelParameterIsFlat(*pixel, input) ==
 			                       ShaderPixelParameterIsFlat(*pixel, alias);
 			if (ShaderPixelParameterMappedLocation(*pixel, input) ==
 			        ShaderPixelParameterMappedLocation(*pixel, alias) &&
-			    (pixel->parameter_mode != ShaderPixelParameterMode::Rectangle || same_mode)) {
+			    ((pixel->parameter_mode != ShaderPixelParameterMode::Rectangle &&
+			      !pixel->separate_flat_aliases) || same_mode)) {
 				per_vertex[input] = per_vertex[input] || per_vertex[alias] || !same_mode;
 			}
 		}

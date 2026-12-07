@@ -99,6 +99,18 @@ void DefineMeshOutputs(EmitterState& state, uint32_t clip_distance_count,
 			}
 		}
 		output.variable_id = variable;
+		if (output.kind == IR::StageOutputKind::Parameter &&
+		    output.index < mesh.output_alias_location.size()) {
+			const auto alias = mesh.output_alias_location[output.index];
+			if (alias != 0xffu) {
+				EXIT_IF(alias >= mesh.output_alias_location.size() || alias == output.location);
+				output.mesh_alias_variable = MeshArray(state, spv::StorageClassOutput,
+				                                       interface_type, mesh.max_vertices);
+				state.interface_variables.push_back(output.mesh_alias_variable);
+				state.builder.AddAnnotation(spv::OpDecorate, output.mesh_alias_variable,
+				                            spv::DecorationLocation, alias);
+			}
+		}
 		// Only Layer is read by another invocation, through the primitive's provoking vertex.
 		const bool shared = output.kind == IR::StageOutputKind::Layer;
 		output.mesh_data_variable =
@@ -221,6 +233,11 @@ void EmitMeshEntryPoint(EmitterState& state) {
 					                      interface_type, index);
 				}
 				state.builder.AddFunction(spv::OpStore, pointer, output_value);
+				if (output.mesh_alias_variable != 0) {
+					const auto alias_pointer = MeshElement(state, output.mesh_alias_variable,
+					    spv::StorageClassOutput, interface_type, index);
+					state.builder.AddFunction(spv::OpStore, alias_pointer, output_value);
+				}
 			}
 		});
 		const auto is_primitive = state.builder.AllocateId();
