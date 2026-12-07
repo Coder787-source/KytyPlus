@@ -479,14 +479,23 @@ uint32_t UnpackImageGather(ValueEmitContext& ctx, const IR::MemoryInfo& mem, uin
 	const auto vector_type   = ImageVectorType(ctx.state, numeric_class, 4);
 	if (selector < 4u) {
 		uint32_t value;
-		switch (info.type) {
-			case Format::ComponentType::Uscaled:
-				value = ConstantF32Value(ctx.state, selector == 1u ? 1.0f : 0.0f);
-				break;
-			default: value = ConstantU32(ctx.state, selector == 1u ? 1u : 0u); break;
+		if (info.packed_bitfield) {
+			value = ConstantU32(ctx.state, Format::FormattedConstantBits(
+			    info, selector == 1u ? Format::FormattedSourceKind::One
+			                         : Format::FormattedSourceKind::Zero));
+		} else {
+			switch (info.type) {
+				case Format::ComponentType::Uscaled:
+					value = ConstantF32Value(ctx.state, selector == 1u ? 1.0f : 0.0f);
+					break;
+				default: value = ConstantU32(ctx.state, selector == 1u ? 1u : 0u); break;
+			}
 		}
-		return ctx.state.builder.Constant(spv::OpConstantComposite, vector_type, value, value,
-		                                  value, value);
+		const auto result = ctx.state.builder.Constant(
+		    spv::OpConstantComposite, vector_type, value, value, value, value);
+		return info.packed_bitfield && info.type == Format::ComponentType::Unorm
+		           ? Unary(ctx.state, spv::OpBitcast, TypeF32Vector(ctx.state, 4), result)
+		           : result;
 	}
 	if (!info.packed_bitfield) {
 		const auto scale  = ConstantF32Value(ctx.state, 255.0f);
@@ -495,8 +504,24 @@ uint32_t UnpackImageGather(ValueEmitContext& ctx, const IR::MemoryInfo& mem, uin
 		return Binary(ctx.state, spv::OpFMul, vector_type, gathered, scales);
 	}
 
-	return ExtractPackedImageComponent(ctx.state, info, gathered, TypeU32Vector(ctx.state, 4),
-	                                   (selector - 4u) % info.component_count);
+	// Packed gathers return one raw word per texel. Convert each selected component
+	// to the guest format's numeric representation before ResultVector bitcasts it.
+	const auto source_component = (selector - 4u) % info.component_count;
+	const auto extracted = ExtractPackedImageComponent(
+	    ctx.state, info, gathered, TypeU32Vector(ctx.state, 4), source_component);
+	uint32_t normalized[4] {};
+	for (uint32_t index = 0; index < 4u; index++) {
+		const auto raw = ctx.state.builder.AllocateId();
+		ctx.state.builder.AddFunction(spv::OpCompositeExtract, TypeU32(ctx.state), raw,
+		                              extracted, index);
+		normalized[index] = NormalizeFormatComponent(ctx.state, info, source_component, raw);
+	}
+	const auto result = ctx.state.builder.AllocateId();
+	ctx.state.builder.AddFunction(spv::OpCompositeConstruct, TypeU32Vector(ctx.state, 4), result,
+	                              normalized[0], normalized[1], normalized[2], normalized[3]);
+	return info.type == Format::ComponentType::Unorm
+	           ? Unary(ctx.state, spv::OpBitcast, TypeF32Vector(ctx.state, 4), result)
+	           : result;
 }
 
 uint32_t SamplePackedUnormLz(ValueEmitContext& ctx, const IR::MemoryInfo& mem, uint32_t coord) {

@@ -6,6 +6,12 @@ cd "$(git rev-parse --show-toplevel)"
 : "${MOLTENVK_VERSION:?MOLTENVK_VERSION must be set}"
 : "${MOLTENVK_SHA256:?MOLTENVK_SHA256 must be set}"
 
+# Validate all pinned source transformations and the 32 KiB mesh-memory arithmetic
+# before downloading dependencies or starting the expensive MoltenVK build.
+python3 tests/test_moltenvk_mesh_pipeline.py
+python3 tests/test_spirv_cross_mesh_position.py
+python3 tests/test_moltenvk_mesh_budget.py "${CXX:-clang++}"
+
 archive="$RUNNER_TEMP/MoltenVK-macos.tar"
 package="$RUNNER_TEMP/MoltenVK"
 curl --fail --location --retry 3 \

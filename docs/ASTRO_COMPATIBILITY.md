@@ -46,11 +46,13 @@ The older Bry macOS source is retained in history but is not separately built.
 
 Issue #27: the M4 Pro tester verified the upstream SSE4a recovery, regular
 descriptor sets, the MoltenVK mesh-shader development revision
-`b93bdef3e3a218a2a670c9a25f65682967ebdc85` and the 12,288-byte LDS budget
-correction. The driver reserves 8,200 bytes for staging and partitions the
-remaining 24,568 bytes into 12,288 bytes LDS and 12,280 bytes output; total
-threadgroup memory remains 32 KiB. The tester verified mesh pipeline creation
-and, with memory-fault patching enabled, the first real 3840x2160 guest frame.
+`b93bdef3e3a218a2a670c9a25f65682967ebdc85`, mesh pipeline creation and, with
+memory-fault patching enabled, the first real 3840x2160 guest frame. The current
+32 KiB budget profile reserves 8,200 bytes for staging and partitions the
+remaining 24,568 bytes into 16,384 bytes LDS and 8,184 bytes mesh output. This
+supersedes the earlier 12,288/12,280 split; the revised allocation still needs
+fresh Apple Silicon runtime confirmation. The dark, blocky hull shading artifacts
+and remaining CPU/driver overhead reported in issue #27 are not yet verified fixed.
 
 The regular loader enables the entire guest-instruction trampoline lifecycle
 on macOS with memory-fault protection on. On Darwin x86_64, decoded
