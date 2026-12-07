@@ -36881,15 +36881,18 @@ TestCase ImageGatherPacked111110UNorm() {
   test.name = "ImageGatherPacked111110UNorm";
   AppendVMovLiteral(&test.code, 20, std::bit_cast<u32>(0.5f));
   AppendVMovLiteral(&test.code, 21, std::bit_cast<u32>(0.5f));
-  test.code.push_back(EncodeMimg0(0x47, 0x1));
-  test.code.push_back(EncodeMimg1(0, 20));
-  for (u32 component = 0; component < 4; ++component) {
-    AppendStoreVgpr(&test.code, component, component);
+  for (u32 channel = 0; channel < 4; ++channel) {
+    test.code.push_back(EncodeMimg0(0x47, 1u << channel));
+    test.code.push_back(EncodeMimg1(0, 20, 0, 2));
+    for (u32 component = 0; component < 4; ++component) {
+      AppendStoreVgpr(&test.code, component, channel * 4 + component);
+    }
   }
   AppendEnd(&test.code);
 
   test.image_width = test.image_height = 2;
-  test.sampled_image_rgba = {0x00000400u, 0x00000400u, 0x00000400u, 0x00000400u};
+  constexpr u32 packed = 1024u | (257u << 22u);
+  test.sampled_image_rgba = {packed, packed, packed, packed};
   test.sampled_image_format = vk::Format::eR32Uint;
   test.sampled_image_dwords_per_pixel = 1;
   test.user_data = MakeSampledTextureData(Prospero::BufferFormat::k11_11_10UNorm);
@@ -36898,13 +36901,14 @@ TestCase ImageGatherPacked111110UNorm() {
   test.user_data[8] = 0x92u;
   test.user_data[9] = 0x00fff000u;
   test.user_data[10] = 0x0a500000u;
-  test.user_data[50] = 4u * sizeof(u32);
+  test.user_data[50] = 16u * sizeof(u32);
   test.user_data[51] = 3u << 28u;
   test.has_user_data = true;
-  test.image_descriptor_swizzle = DstSel(4, 5, 6, 7);
+  test.image_descriptor_swizzle = DstSel(4, 6, 1, 0);
   test.expected_force_point_sampler = true;
-  const u32 expected = std::bit_cast<u32>(1024.0f / 2047.0f);
-  test.expected = {expected, expected, expected, expected};
+  for (const float value : {1024.0f / 2047.0f, 257.0f / 1023.0f, 1.0f, 0.0f}) {
+    for (u32 i = 0; i < 4; ++i) test.expected.push_back(std::bit_cast<u32>(value));
+  }
   test.expected_float_tolerance = 0.000005f;
   test.opcodes = {O::V_MOV_B32, O::IMAGE_GATHER4_LZ, O::BUFFER_STORE_DWORD,
                   O::S_ENDPGM};

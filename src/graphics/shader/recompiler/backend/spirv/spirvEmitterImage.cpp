@@ -882,19 +882,23 @@ void EmitImage(ValueEmitContext& ctx, const IR::Inst& inst) {
 	}
 	if (image_info.needs_sampler &&
 	    image.conversion_format == Prospero::BufferFormat::k11_11_10UNorm) {
-		if (op != IR::ValueOpcode::ImageSampleRaw ||
+		if ((op != IR::ValueOpcode::ImageSampleRaw && op != IR::ValueOpcode::ImageGatherRaw) ||
 		    image.dimension != ImageDimension::Dim2D ||
 		    mem.image_dimension != ImageDimension::Dim2D || mem.data_bits != 32u ||
 		    mem.image_sample_flags != Decoder::ImageSampleFlagLevelZero ||
 		    image.indirect_root != IR::ImageResource::NoIndirectImage ||
 		    !state.program.info.samplers.at(mem.sampler).indirect_resources.empty()) {
-			ctx.Fail(inst, "packed UNorm sampling requires a direct 2D sample_lz");
+			ctx.Fail(inst, "packed UNorm sampling requires a direct 2D sample_lz or gather4_lz");
 			return;
 		}
-		const auto coord = CoordF32(ctx, mem, *address, Layout(mem).coord, 2u);
-		ctx.Define(inst, ResultVector(ctx, SamplePackedUnormLz(ctx, mem, coord),
-		                              Prospero::TextureNumericClass::Float, false, mem));
-		return;
+		if (op == IR::ValueOpcode::ImageSampleRaw) {
+			const auto coord = CoordF32(ctx, mem, *address, Layout(mem).coord, 2u);
+			ctx.Define(inst, ResultVector(ctx, SamplePackedUnormLz(ctx, mem, coord),
+			                              Prospero::TextureNumericClass::Float, false, mem));
+			return;
+		}
+		// A gather returns four independent texels, not a bilinear interpolation.
+		// Use the ordinary gather path and decode its packed result below.
 	}
 	if (op == IR::ValueOpcode::ImageQueryLod) {
 		state.builder.RequireCapability(spv::CapabilityImageQuery);

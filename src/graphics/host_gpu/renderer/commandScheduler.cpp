@@ -61,50 +61,46 @@ size_t CommandScheduler::CommandPool::Grow() {
 }
 
 vk::CommandBuffer CommandScheduler::CommandPool::Commit() {
-	auto       gpu_tick = m_master.KnownGpuTick();
-	const auto search   = [this, &gpu_tick](size_t begin, size_t end) -> std::optional<size_t> {
-		for (size_t index = begin; index < end; ++index) {
-			if (gpu_tick >= m_ticks[index]) {
-				m_ticks[index] = m_master.CurrentTick();
-				return index;
-			}
+	auto gpu_tick = m_master.KnownGpuTick();
+	const auto search = [this, &gpu_tick]() -> std::optional<size_t> {
+		for (size_t index = m_hint; index < m_ticks.size(); ++index) {
+			if (gpu_tick >= m_ticks[index]) return index;
+		}
+		for (size_t index = 0; index < m_hint; ++index) {
+			if (gpu_tick >= m_ticks[index]) return index;
 		}
 		return std::nullopt;
 	};
 
-	auto found = search(m_hint, m_ticks.size());
-	if (!found) {
+	auto found = search();
+	if (!found && !m_ticks.empty()) {
 		m_master.Refresh();
 		gpu_tick = m_master.KnownGpuTick();
-		found    = search(m_hint, m_ticks.size());
+		found = search();
 	}
-	if (!found) {
-		found = search(0, m_hint);
+	const bool integrated = m_graphics.physical_device_properties.deviceType ==
+	                        vk::PhysicalDeviceType::eIntegratedGpu;
+	if (!found && integrated && m_buffers.size() >= 16) {
+		// Preserve the existing UMA outstanding-command-storage bound.
+		const auto oldest = *std::min_element(m_ticks.begin(), m_ticks.end());
+		if (oldest < m_master.CurrentTick()) {
+			m_master.Wait(oldest);
+			gpu_tick = m_master.KnownGpuTick();
+			found = search();
+		}
 	}
-	if (!found && m_graphics.physical_device_properties.deviceType ==
-                      vk::PhysicalDeviceType::eIntegratedGpu && m_buffers.size() >= 16) {
-        // Bound outstanding driver command storage on shared-memory GPUs. All ticks
-        // already assigned to the pool precede this recording's current tick.
-        const auto oldest = *std::min_element(m_ticks.begin(), m_ticks.end());
-        if (oldest < m_master.CurrentTick()) {
-            m_master.Wait(oldest);
-            gpu_tick = m_master.KnownGpuTick();
-            found = search(0, m_ticks.size());
-        }
-    }
-    if (!found) {
-		found           = Grow();
-		m_ticks[*found] = m_master.CurrentTick();
-	}
+	if (!found) found = Grow();
 
-    m_hint = (*found + 1) % m_ticks.size();
-    // Retired command buffers may retain driver-side backing allocations. Release
-    // these on UMA instead of keeping the peak transient command storage resident.
-    if (m_graphics.physical_device_properties.deviceType == vk::PhysicalDeviceType::eIntegratedGpu) {
-        const auto result = m_buffers[*found].reset(vk::CommandBufferResetFlagBits::eReleaseResources);
-        EXIT_IF(result != vk::Result::eSuccess);
-    }
-    return m_buffers[*found];
+	// A zero tick marks an allocated but never-recorded buffer. It has no retired
+	// driver resources to release, so avoid an unnecessary driver reset.
+	const bool reused = m_ticks[*found] != 0;
+	m_ticks[*found] = m_master.CurrentTick();
+	m_hint = (*found + 1) % m_ticks.size();
+	if (integrated && reused) {
+		const auto result = m_buffers[*found].reset(vk::CommandBufferResetFlagBits::eReleaseResources);
+		EXIT_IF(result != vk::Result::eSuccess);
+	}
+	return m_buffers[*found];
 }
 
 bool CommandScheduler::InDeferredOperation() noexcept {

@@ -53,6 +53,12 @@ remaining 24,568 bytes into 16,384 bytes LDS and 8,184 bytes mesh output. This
 supersedes the earlier 12,288/12,280 split; the revised allocation still needs
 fresh Apple Silicon runtime confirmation. The dark, blocky hull shading artifacts
 and remaining CPU/driver overhead reported in issue #27 are not yet verified fixed.
+The packed 11:11:10 UNorm gather path now decodes each returned texel and
+its descriptor constants as floating-point values. The regression case covers
+11-bit and 10-bit channels plus constant one and zero. Command-buffer acquisition
+searches all reusable slots before querying the driver and avoids resetting
+never-recorded buffers, while retaining the existing UMA memory bound.
+Neither change has been measured or validated on Apple Silicon yet.
 
 The regular loader enables the entire guest-instruction trampoline lifecycle
 on macOS with memory-fault protection on. On Darwin x86_64, decoded
