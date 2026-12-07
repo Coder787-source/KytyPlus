@@ -58,7 +58,12 @@ its descriptor constants as floating-point values. The regression case covers
 11-bit and 10-bit channels plus constant one and zero. Command-buffer acquisition
 searches all reusable slots before querying the driver and avoids resetting
 never-recorded buffers, while retaining the existing UMA memory bound.
-Neither change has been measured or validated on Apple Silicon yet.
+Draw/dispatch completion polling now queries the timeline only for a submitted,
+unretired callback; descriptor-pool exhaustion explicitly refreshes the timeline
+before allocating another pool. The changes preserve command submission order,
+completion ticks and existing GPU waits. They reduce avoidable driver calls,
+but do not coalesce guest command lists or establish an FPS improvement.
+These changes have not been measured or validated on Apple Silicon yet.
 
 The regular loader enables the entire guest-instruction trampoline lifecycle
 on macOS with memory-fault protection on. On Darwin x86_64, decoded

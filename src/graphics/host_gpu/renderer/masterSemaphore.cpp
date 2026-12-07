@@ -24,6 +24,11 @@ MasterSemaphore::~MasterSemaphore() {
 }
 
 void MasterSemaphore::Refresh() {
+	// The timeline cannot advance past the last allocated submission tick.
+	// When it is already caught up, polling the driver cannot discover new work.
+	if (KnownGpuTick() >= CurrentTick() - 1u) {
+		return;
+	}
 	uint64_t   counter = 0;
 	const auto result  = m_graphics.device.getSemaphoreCounterValue(m_semaphore, &counter);
 	EXIT_NOT_IMPLEMENTED(result != vk::Result::eSuccess);
