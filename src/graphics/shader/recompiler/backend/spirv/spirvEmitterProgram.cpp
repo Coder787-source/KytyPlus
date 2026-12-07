@@ -244,7 +244,36 @@ void Invoke(Return (*emit)(Context&, Args...), ValueEmitContext& ctx, const IR::
 	}(std::index_sequence_for<Args...> {});
 }
 
+// An uncovered register lane can take part in guest ALU, scratch and wave operations.
+// Its writes cannot export or kill the physical fragment, or update external storage.
+bool WritesFragmentOutput(const IR::Inst& inst, ValueEmitContext& ctx) {
+	const auto op = inst.GetOpcode();
+	if (op == IR::ValueOpcode::SetAttribute) return true;
+	const auto image = IR::ImageOpcodeInfoOf(op).access;
+	if (image == IR::ImageAccess::Write || image == IR::ImageAccess::Atomic) return true;
+	const auto buffer = IR::BufferAccessOf(op);
+	if (buffer == IR::BufferAccess::Write || buffer == IR::BufferAccess::Atomic) return true;
+	if (IR::AddressOpcodeInfoOf(op).access == IR::AddressAccess::Write) {
+		const auto kind = ctx.Memory(inst).kind;
+		return kind != IR::ResourceKind::Scratch && kind != IR::ResourceKind::FlatLocal;
+	}
+	const auto shared = IR::SharedAccessOf(op);
+	return (shared == IR::SharedAccess::Write || shared == IR::SharedAccess::Atomic) &&
+	       ctx.Memory(inst).kind == IR::ResourceKind::Gds;
+}
+
 void EmitDirectInstruction(ValueEmitContext& ctx, const IR::Inst& inst) {
+	if (ctx.half != 0 && ctx.state.program.stage == ShaderType::Pixel) {
+		const auto op = inst.GetOpcode();
+		if (WritesFragmentOutput(inst, ctx) || op == IR::ValueOpcode::GetAttribute ||
+		    op == IR::ValueOpcode::GetInterpolationParameter || op == IR::ValueOpcode::GetBuiltin) {
+			if (inst.GetType() != IR::Type::Void) {
+				ctx.Define(inst, ctx.state.builder.Constant(spv::OpConstantNull,
+				                                            TypeId(ctx.state, inst.GetType())));
+			}
+			return;
+		}
+	}
 	if (ctx.half != 0 && (inst.GetOpcode() == IR::ValueOpcode::Ballot ||
 	                     inst.GetOpcode() == IR::ValueOpcode::ReadFirstLane ||
 	                     inst.GetOpcode() == IR::ValueOpcode::SubgroupUMinU32)) {
@@ -535,7 +564,7 @@ uint32_t ValueEmitContext::HalfArg(const IR::Inst& inst, size_t index, uint32_t 
 	return lane_half == half ? Arg(inst, index) : other_half->Arg(inst, index);
 }
 
-uint32_t ValueEmitContext::Ballot(IR::Value predicate) {
+uint32_t ValueEmitContext::Ballot(IR::Value predicate, bool rasterized_only) {
 	const auto ballot_type = TypeU32Vector(state, 4);
 	if (state.scalar_subgroups) {
 		const auto zero = ConstantU32(state, 0);
@@ -555,7 +584,7 @@ uint32_t ValueEmitContext::Ballot(IR::Value predicate) {
 	                          EmitLiveInvocationPredicate(
 	                              state, other_half == nullptr || half == 0 ? Def(predicate)
 	                                                                       : other_half->Def(predicate)));
-	if (other_half == nullptr) {
+	if (other_half == nullptr || (rasterized_only && state.program.stage == ShaderType::Pixel)) {
 		return low;
 	}
 	const auto high      = state.builder.AllocateId();

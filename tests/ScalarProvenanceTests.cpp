@@ -619,6 +619,41 @@ void TestReadLaneElimination() {
         "dynamic-lane read was rewritten unsafely");
 }
 
+void TestWave64FragmentUniformLaneReads() {
+  Fixture fixture;
+  fixture.program.stage = ShaderType::Pixel;
+  fixture.program.wave_size = 64;
+  fixture.program.user_data_count = 1;
+  const auto user = fixture.Emit(ValueOpcode::GetUserData,
+                                 {Value(static_cast<ScalarReg>(2))});
+  const auto uniform = fixture.Emit(ValueOpcode::IAdd32, {user, Value(4u)});
+  const auto lane = fixture.Emit(ValueOpcode::LaneId);
+  const auto read_hi = fixture.Emit(ValueOpcode::ReadLane, {uniform, Value(63u)});
+  const auto read_dynamic = fixture.Emit(ValueOpcode::ReadLane, {uniform, lane});
+  const auto first = fixture.Emit(ValueOpcode::ReadFirstLane, {uniform, Value(true)});
+  const auto varying = fixture.Emit(ValueOpcode::IAdd32, {uniform, lane});
+  const auto read_varying = fixture.Emit(ValueOpcode::ReadLane, {varying, Value(63u)});
+  const auto undef = fixture.Emit(ValueOpcode::UndefU32);
+  const auto read_undef = fixture.Emit(ValueOpcode::ReadLane, {undef, Value(63u)});
+  const auto hi_use = fixture.Emit(ValueOpcode::ReferenceU32, {read_hi});
+  const auto dynamic_use = fixture.Emit(ValueOpcode::ReferenceU32, {read_dynamic});
+  const auto first_use = fixture.Emit(ValueOpcode::ReferenceU32, {first});
+  const auto varying_use = fixture.Emit(ValueOpcode::ReferenceU32, {read_varying});
+  const auto undef_use = fixture.Emit(ValueOpcode::ReferenceU32, {read_undef});
+  const auto stats = EliminateReadLane(fixture.program, 64);
+  Check(stats.rewritten_reads == 3, "incorrect uniform Wave64 fragment rewrite count");
+  for (const auto use : {hi_use, dynamic_use, first_use}) {
+    Check(use.Instruction()->Arg(0).Resolve() == uniform.Resolve(),
+          "draw-uniform lane read still depends on physical SIMD width");
+  }
+  Check(varying_use.Instruction()->Arg(0).Resolve() == read_varying.Resolve() &&
+            read_varying.ResolveInstruction()->GetOpcode() == ValueOpcode::ReadLane,
+        "cross-lane varying read was incorrectly treated as draw-uniform");
+  Check(undef_use.Instruction()->Arg(0).Resolve() == read_undef.Resolve() &&
+            read_undef.ResolveInstruction()->GetOpcode() == ValueOpcode::ReadLane,
+        "undefined source was incorrectly treated as draw-uniform");
+}
+
 void TestCompleteUMinReduction() {
   enum class Case {
     Masked, Subset, Literal, LiteralMasked, LiteralMove, Wave32,
@@ -873,6 +908,7 @@ int main() {
     TestSharedIntegerRuntimeDependencies();
     TestConstantBufferBounds();
     TestReadLaneElimination();
+    TestWave64FragmentUniformLaneReads();
     TestCompleteUMinReduction();
     TestOptimizationPipeline();
     TestControlFlowValueSurvivesReadLaneFolding();

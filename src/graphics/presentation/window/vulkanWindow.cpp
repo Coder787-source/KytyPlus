@@ -594,16 +594,12 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 	graphics.min_subgroup_size             = subgroup_size_control.minSubgroupSize;
 	graphics.max_subgroup_size             = subgroup_size_control.maxSubgroupSize;
 	graphics.required_subgroup_size_stages = subgroup_size_control.requiredSubgroupSizeStages;
-	graphics.compute_subgroup_size_control_enabled =
-	    supported_features13.subgroupSizeControl == VK_TRUE &&
-	    (graphics.required_subgroup_size_stages & vk::ShaderStageFlagBits::eCompute) &&
-	    subgroup_size_control.minSubgroupSize <= 64 &&
-	    subgroup_size_control.maxSubgroupSize >= 64;
+	graphics.subgroup_size_control_enabled = supported_features13.subgroupSizeControl == VK_TRUE;
 
 	LOGF("Vulkan subgroup: default=%u min=%u max=%u stages=0x%08x size_control=%s wave64=%s\n",
 	     graphics.subgroup_size, graphics.min_subgroup_size, graphics.max_subgroup_size,
 	     static_cast<vk::ShaderStageFlags::MaskType>(graphics.required_subgroup_size_stages),
-	     graphics.compute_subgroup_size_control_enabled ? "true" : "false",
+	     graphics.subgroup_size_control_enabled ? "true" : "false",
 	     graphics.SupportsComputeWave64() ? "true" : "false");
 	graphics.provoking_vertex_last_enabled = provoking_extension && provoking_vertex.provokingVertexLast;
 	graphics.attachment_feedback_loop_enabled =
@@ -652,6 +648,16 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 	device_features.shaderFloat64 =
 	    supported_features2.features.shaderFloat64 &&
 	    float_controls.shaderSignedZeroInfNanPreserveFloat64;
+#if defined(__APPLE__)
+	// Record the actual device contract for deferred-lighting investigations.
+	// Do not remove the shader's IEEE preservation execution mode to silence a driver.
+	LOGF("[macos-float-controls] fp32 signed_zero_inf_nan=%u denorm_preserve=%u "
+	     "denorm_flush_to_zero=%u rounding_rte=%u\n",
+	     static_cast<unsigned>(float_controls.shaderSignedZeroInfNanPreserveFloat32),
+	     static_cast<unsigned>(float_controls.shaderDenormPreserveFloat32),
+	     static_cast<unsigned>(float_controls.shaderDenormFlushToZeroFloat32),
+	     static_cast<unsigned>(float_controls.shaderRoundingModeRTEFloat32));
+#endif
 	// if (device_features.shaderFloat64 && !float_controls.shaderDenormPreserveFloat64) {
 	// 	Log::WriteToConsoleAndLog(
 	// 	    "WARNING: Vulkan device does not guarantee FP64 denormal preservation; "
@@ -676,7 +682,7 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 	features13.pNext = &robustness2;
 	features13.robustImageAccess   = supported_features13.robustImageAccess;
 	features13.subgroupSizeControl =
-	    graphics.compute_subgroup_size_control_enabled ? VK_TRUE : VK_FALSE;
+	    graphics.subgroup_size_control_enabled ? VK_TRUE : VK_FALSE;
 
 	LOGF("Vulkan robustness: robustImageAccess=%s robustImageAccess2=%s\n",
 	     features13.robustImageAccess == VK_TRUE ? "true" : "false",

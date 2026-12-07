@@ -228,10 +228,12 @@ std::vector<uint32_t> EmitProgram(IR::Program& program, ShaderStageInputInfo inp
 		state.debug_source = state.builder.AddString(name);
 	}
 	const auto* workgroup = ShaderWorkgroupInput(program.stage, input_info);
-	state.lane_count =
-	    workgroup != nullptr && program.wave_size == 64u && workgroup->host_subgroup_size == 32u
-	        ? 2u
-	        : 1u;
+	const bool split_workgroup = workgroup != nullptr && workgroup->host_subgroup_size == 32u;
+	const auto& info = program.info;
+	const bool split_fragment = program.stage == ShaderType::Pixel && input_info.pixel->split_wave64 &&
+	                            (info.subgroup_ballot || info.subgroup_vote || info.subgroup_shuffle ||
+	                             info.subgroup_arithmetic || info.subgroup_local_invocation_id);
+	state.lane_count = program.wave_size == 64u && (split_workgroup || split_fragment) ? 2u : 1u;
 #if defined(__APPLE__)
 	// Metal supports subgroups in fragment, compute and mesh functions. Keep the
 	// scalar fallback for unsupported stages, but preserve mesh lane IDs and ballots.

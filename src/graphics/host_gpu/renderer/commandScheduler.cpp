@@ -1,6 +1,7 @@
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 
 #include "common/assert.h"
+#include "common/emulatorConfig.h"
 #include "common/logging/log.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
@@ -97,7 +98,12 @@ vk::CommandBuffer CommandScheduler::CommandPool::Commit() {
 	m_ticks[*found] = m_master.CurrentTick();
 	m_hint = (*found + 1) % m_ticks.size();
 	if (integrated && reused) {
-		const auto result = m_buffers[*found].reset(vk::CommandBufferResetFlagBits::eReleaseResources);
+		vk::CommandBufferResetFlags flags = vk::CommandBufferResetFlagBits::eReleaseResources;
+#if defined(__APPLE__)
+		// Explicit iGPU Off retains the retired buffer's Metal backing allocation.
+		if (Config::DisableIgpuMode()) flags = {};
+#endif
+		const auto result = m_buffers[*found].reset(flags);
 		EXIT_IF(result != vk::Result::eSuccess);
 	}
 	return m_buffers[*found];

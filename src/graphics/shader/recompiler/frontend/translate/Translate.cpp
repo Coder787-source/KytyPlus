@@ -1192,6 +1192,10 @@ IR::Program TranslateProgram(const Decoder::Program& decoded, const CFG::Graph& 
 				    entry_ir.ULessThan(builtin(IR::StageInputKind::GlobalInvocationId, axis), extent));
 			}
 		}
+		if (options.stage == ShaderType::Pixel && options.wave_size == 64u &&
+		    options.input_info.pixel->split_wave64) {
+			initial_exec = IR::U1(entry_ir.Emit(IR::ValueOpcode::HasRasterizedFragment));
+		}
 		entry_ir.SetExec(initial_exec);
 		const auto initial_mask = entry_ir.Emit(IR::ValueOpcode::Ballot, {initial_exec});
 		entry_ir.SetExecLo(options.wave_size == 64u

@@ -310,6 +310,27 @@ struct PipelineCache::ProgramCache {
 		}
 		DumpShaderSpirv(stage_name, options.shader_hash, result.spirv);
 
+#if defined(__APPLE__)
+		// Identify subgroup-sensitive fragment programs in frame captures. On Wave32
+		// the second register lane has no independently rasterized fragment input.
+		const auto& info = result.program.info;
+		if (result.program.stage == ShaderType::Pixel &&
+		    options.wave_size > graphics.subgroup_size &&
+		    graphics.subgroup_size != 0 &&
+		    !graphics.CanRequireSubgroupSize(vk::ShaderStageFlagBits::eFragment, options.wave_size) &&
+		    (info.subgroup_ballot || info.subgroup_vote || info.subgroup_shuffle ||
+		     info.subgroup_arithmetic || info.subgroup_local_invocation_id)) {
+			LOGF("[macos-wave] fragment hash=0x%016" PRIx64
+			     " guest=%u host=%u ballot=%u vote=%u shuffle=%u arithmetic=%u lane=%u\n",
+			     options.shader_hash, options.wave_size, graphics.subgroup_size,
+			     static_cast<unsigned>(info.subgroup_ballot),
+			     static_cast<unsigned>(info.subgroup_vote),
+			     static_cast<unsigned>(info.subgroup_shuffle),
+			     static_cast<unsigned>(info.subgroup_arithmetic),
+			     static_cast<unsigned>(info.subgroup_local_invocation_id));
+		}
+#endif
+
 		const auto module = CompileSPV(result.spirv, graphics.device);
 		EXIT_IF(module == nullptr);
 		if (options.dump_ir) {
@@ -701,6 +722,8 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 	ShaderParams pixel_params;
 	if (pixel_active) {
 		pixel_params      = PrepareProgram(pixel_regs, sh, target_export_mapping, pixel_info);
+		pixel_info.split_wave64 = pixel_info.wave_size == 64u && m_graphics.subgroup_size == 32u &&
+		                          !m_graphics.CanRequireSubgroupSize(vk::ShaderStageFlagBits::eFragment, 64u);
 		pixel_info.mesh_stage = mesh_active;
 		pixel_info.object_primitive_id = object_primitive_id;
 		for (uint32_t export_index = 0; export_index < 8u; export_index++) {

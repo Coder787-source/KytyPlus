@@ -28,7 +28,7 @@ struct GraphicContext {
 	// VK_EXT_device_fault, enabled when the driver offers it. The recorded fault is the only view
 	// of what the GPU was executing when it hung, and a device loss cannot be reproduced on demand.
 	bool                               device_fault_ext_enabled              = false;
-	bool                               compute_subgroup_size_control_enabled = false;
+	bool                               subgroup_size_control_enabled         = false;
 	bool                               sample_rate_shading_enabled           = false;
 	bool                               shader_image_int64_atomics_enabled    = false;
 	// bool fp64_denorm_preserve = false; // Temporarily disabled.
@@ -86,8 +86,15 @@ struct GraphicContext {
 		return it->second.first;
 	}
 
+	[[nodiscard]] bool CanRequireSubgroupSize(vk::ShaderStageFlagBits stage,
+	                                          uint32_t size) const noexcept {
+		return subgroup_size_control_enabled && (required_subgroup_size_stages & stage) &&
+		       (size == 32u || size == 64u) &&
+		       size >= min_subgroup_size && size <= max_subgroup_size;
+	}
+
 	[[nodiscard]] bool SupportsComputeWave64() const noexcept {
-		return subgroup_size == 64u || compute_subgroup_size_control_enabled;
+		return subgroup_size == 64u || CanRequireSubgroupSize(vk::ShaderStageFlagBits::eCompute, 64u);
 	}
 
 	[[nodiscard]] vk::DeviceSize StorageMinAlignment() const {

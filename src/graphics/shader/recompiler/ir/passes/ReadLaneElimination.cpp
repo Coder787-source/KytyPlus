@@ -11,6 +11,68 @@
 namespace Libs::Graphics::ShaderRecompiler::IR {
 namespace {
 
+// A value built exclusively from draw constants is identical in every real
+// fragment lane, irrespective of the host's subgroup partition. Do not use the
+// scalar-provenance validator here: it also accepts masked reads and memory,
+// which need not have the same value in two independently executing SIMD groups.
+class DrawUniformProof {
+public:
+	bool Prove(Value value, uint32_t depth = 0) {
+		value = value.Resolve();
+		if (value.IsImmediate()) {
+			return value.GetType() == Type::U32 || value.GetType() == Type::U1 ||
+			       value.GetType() == Type::U64;
+		}
+		const auto* inst = value.TryInstruction();
+		if (inst == nullptr || depth >= 128u) return false;
+		if (const auto found = proven.find(inst); found != proven.end()) return found->second;
+		bool result = false;
+		switch (inst->GetOpcode()) {
+			case ValueOpcode::GetUserData:
+			case ValueOpcode::GetShaderBase:
+				// Push constants and the shader base are invariant for a draw.
+				result = true;
+				break;
+			case ValueOpcode::IAdd32:
+			case ValueOpcode::ISub32:
+			case ValueOpcode::IMul32:
+			case ValueOpcode::IAdd64:
+			case ValueOpcode::ISub64:
+			case ValueOpcode::IMul64:
+			case ValueOpcode::BitwiseAnd32:
+			case ValueOpcode::BitwiseOr32:
+			case ValueOpcode::BitwiseXor32:
+			case ValueOpcode::BitwiseNot32:
+			case ValueOpcode::ShiftLeftLogical32:
+			case ValueOpcode::ShiftRightLogical32:
+			case ValueOpcode::ShiftRightArithmetic32:
+			case ValueOpcode::CompositeConstructU64:
+			case ValueOpcode::CompositeExtractU64:
+			case ValueOpcode::IEqual32:
+			case ValueOpcode::ULessThan32:
+			case ValueOpcode::SelectU32:
+			case ValueOpcode::SelectU1:
+				result = true;
+				for (size_t index = 0; index < inst->NumArgs(); ++index) {
+					if (!Prove(inst->Arg(index), depth + 1u)) {
+						result = false;
+						break;
+					}
+				}
+				break;
+			default:
+				// In particular, reject PHI, lane ID, ballots, subgroup results,
+				// interpolants, memory loads, undefined values and register reads.
+				break;
+		}
+		proven.emplace(inst, result);
+		return result;
+	}
+
+private:
+	std::unordered_map<const Inst*, bool> proven;
+};
+
 struct ChainResult {
 	Value value;
 	Inst* write = nullptr;
@@ -215,8 +277,19 @@ ReadLaneStats EliminateReadLane(Program& program, uint32_t wave_size) {
 		return stats;
 	}
 
+	DrawUniformProof draw_uniform;
 	for (auto* block: program.blocks) {
 		for (auto& inst: *block) {
+			// Exact even on Wave32-only hosts: no physical read is necessary when
+			// every possible source lane holds the same draw-invariant value.
+			if (program.stage == ShaderType::Pixel && wave_size == 64u &&
+			    (inst.GetOpcode() == ValueOpcode::ReadLane ||
+			     inst.GetOpcode() == ValueOpcode::ReadFirstLane) &&
+			    draw_uniform.Prove(inst.Arg(0))) {
+				inst.ReplaceUsesWith(inst.Arg(0).Resolve());
+				stats.rewritten_reads++;
+				continue;
+			}
 			if (wave_size == 64u && inst.GetOpcode() == ValueOpcode::UMin32) {
 				const auto seed = UMinReductionMatcher(block).Match(inst);
 				if (!seed.IsEmpty()) {

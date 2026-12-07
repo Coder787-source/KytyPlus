@@ -309,9 +309,7 @@ void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& p
 		// The guest EXEC, VCC and ballots cover one wave. AMD can default fragment shaders to
 		// wave64 even when the guest shader uses wave32; request the guest size when supported.
 		const auto wave_size = ps_input_info->wave_size;
-		if (graphics.compute_subgroup_size_control_enabled &&
-		    (graphics.required_subgroup_size_stages & vk::ShaderStageFlagBits::eFragment) &&
-		    wave_size >= graphics.min_subgroup_size && wave_size <= graphics.max_subgroup_size) {
+		if (graphics.CanRequireSubgroupSize(vk::ShaderStageFlagBits::eFragment, wave_size)) {
 			fragment_subgroup_size.requiredSubgroupSize = wave_size;
 			fragment_stage.pNext = &fragment_subgroup_size;
 		}
@@ -612,8 +610,7 @@ void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& p
 	comp_shader_stage_info.pName  = "main";
 	EXIT_IF(!input_info.stage);
 	const auto wave_size = input_info.stage.program->wave_size;
-	if (graphics.compute_subgroup_size_control_enabled &&
-	    wave_size >= graphics.min_subgroup_size && wave_size <= graphics.max_subgroup_size) {
+	if (graphics.CanRequireSubgroupSize(vk::ShaderStageFlagBits::eCompute, wave_size)) {
 		comp_subgroup_size.requiredSubgroupSize = wave_size;
 		comp_shader_stage_info.pNext            = &comp_subgroup_size;
 	}

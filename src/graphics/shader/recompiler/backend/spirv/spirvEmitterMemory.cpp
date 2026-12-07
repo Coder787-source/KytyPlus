@@ -1493,7 +1493,7 @@ uint32_t EmitAppendConsume(ValueEmitContext& ctx, const IR::Inst& inst) {
 	    Binary(state, spv::OpShiftRightLogical, TypeU32(state), address, ConstantU32(state, 2));
 	const auto access = PrepareMemoryResourceAccess(state, mem);
 	const auto exec   = ctx.Arg(inst, 1);
-	const auto ballot = ctx.Ballot(inst.Arg(1));
+	const auto ballot = ctx.Ballot(inst.Arg(1), mem.kind == IR::ResourceKind::Gds);
 	const auto low    = state.builder.AllocateId();
 	const auto high   = state.builder.AllocateId();
 	state.builder.AddFunction(spv::OpCompositeExtract, TypeU32(state), low, ballot, 0);
@@ -1682,8 +1682,11 @@ uint32_t EmitPermuteU32(ValueEmitContext& ctx, const IR::Inst& inst) {
 		}
 		const auto ballot = state.builder.AllocateId();
 		const auto result = state.builder.AllocateId();
+		// Helper fragments must not become DS_PERMUTE writers. Use the same live
+		// invocation mask as the guest EXEC/VCC ballots and masked lane reads.
 		state.builder.AddFunction(spv::OpGroupNonUniformBallot, TypeU32Vector(state, 4), ballot,
-		                          ConstantU32(state, spv::ScopeSubgroup), predicate);
+		                          ConstantU32(state, spv::ScopeSubgroup),
+		                          EmitLiveInvocationPredicate(state, predicate));
 		state.builder.AddFunction(spv::OpVectorExtractDynamic, TypeU32(state), result, ballot, word);
 		return result;
 	};

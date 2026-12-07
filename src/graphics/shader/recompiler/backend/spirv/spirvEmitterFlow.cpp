@@ -700,6 +700,12 @@ void EmitBarrier(EmitterState& state) {
 	                          ConstantU32(state, memory_scope), ConstantU32(state, semantics));
 }
 
+// Rasterization supplies one fragment per physical invocation. The second register
+// lane can be addressed by guest instructions, but has no initial coverage.
+uint32_t EmitHasRasterizedFragment(EmitterState& state) {
+	return ConstantBool(state, state.lane_half == 0);
+}
+
 uint32_t EmitLaneId(EmitterState& state) {
 	return state.program.stage == ShaderType::TessellationControl
 	           ? EmitBuiltinU32(state, IR::StageInputKind::InvocationId, 0)
