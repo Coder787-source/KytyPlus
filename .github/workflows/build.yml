@@ -280,12 +280,93 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Determine MoltenVK cache eligibility and toolchain
+        id: moltenvk_toolchain
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.metadata.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          enabled=false
+          if [[ "$RELEASE_TAG" =~ ^v([0-9]+)\.([0-9]+)$ ]]; then
+            if (( 10#${BASH_REMATCH[1]} > 6 || (10#${BASH_REMATCH[1]} == 6 && 10#${BASH_REMATCH[2]} >= 7) )); then
+              enabled=true
+            fi
+          fi
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
+          fingerprint="$(
+            {
+              xcodebuild -version
+              xcode-select -p
+              xcrun --sdk macosx --show-sdk-version
+              xcrun --sdk macosx --show-sdk-build-version
+              xcrun clang++ --version
+              sw_vers
+              uname -m
+              printf '%s\n' x86_64 "${ImageOS:-}" "${ImageVersion:-}"
+            } | shasum -a 256 | cut -d ' ' -f 1
+          )"
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+
+      - name: Restore compiled MoltenVK drivers
+        if: steps.moltenvk_toolchain.outputs.enabled == 'true'
+        id: moltenvk_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            _Build/macos/install/libMoltenVK.dylib
+            _Build/macos/install/libMoltenVK-1.4.2.dylib
+            _Build/macos/install/LICENSE.MoltenVK
+            _Build/macos/install/LICENSE.MoltenVK-mesh
+            _Build/macos/install/MOLTENVK_VERSION.txt
+          key: moltenvk-bin-v1-${{ runner.os }}-${{ runner.arch }}-x86_64-${{ steps.moltenvk_toolchain.outputs.fingerprint }}-${{ hashFiles('scripts/bundle_moltenvk_macos.sh', 'scripts/patch_moltenvk*.py', 'scripts/patch_spirv_cross*.py', 'tests/test_moltenvk*.py', 'tests/test_spirv_cross*.py', '.github/workflows/build.yml') }}
+
       - name: Bundle MoltenVK
+        if: steps.moltenvk_cache.outputs.cache-hit != 'true'
         shell: bash
         env:
           MOLTENVK_VERSION: v1.4.2
           MOLTENVK_SHA256: f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e
         run: bash scripts/bundle_moltenvk_macos.sh
+
+      - name: Validate and package cached MoltenVK drivers
+        if: steps.moltenvk_cache.outputs.cache-hit == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/test_moltenvk_mesh_pipeline.py
+          python3 tests/test_spirv_cross_mesh_position.py
+          python3 tests/test_moltenvk_mesh_budget.py "${CXX:-clang++}"
+          install_dir="_Build/macos/install"
+          app="$install_dir/KytyPlus.app"
+          frameworks="$app/Contents/Frameworks"
+          mkdir -p "$frameworks"
+          for driver in libMoltenVK.dylib libMoltenVK-1.4.2.dylib; do
+            test -s "$install_dir/$driver"
+            lipo "$install_dir/$driver" -verify_arch x86_64
+            codesign --force --sign - --timestamp=none "$install_dir/$driver"
+            install -m 755 "$install_dir/$driver" "$frameworks/$driver"
+            codesign --verify --strict "$install_dir/$driver"
+            codesign --verify --strict "$frameworks/$driver"
+          done
+          for metadata in LICENSE.MoltenVK LICENSE.MoltenVK-mesh MOLTENVK_VERSION.txt; do
+            test -s "$install_dir/$metadata"
+          done
+          codesign --force --sign - --options runtime --entitlements src/macos_jit.entitlements "$app/Contents/MacOS/kyty_emulator"
+          codesign --force --sign - --timestamp=none --preserve-metadata=entitlements,requirements,flags "$app"
+          codesign --verify --strict "$app/Contents/MacOS/kyty_emulator"
+
+      - name: Save compiled MoltenVK drivers
+        if: steps.moltenvk_toolchain.outputs.enabled == 'true' && steps.moltenvk_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            _Build/macos/install/libMoltenVK.dylib
+            _Build/macos/install/libMoltenVK-1.4.2.dylib
+            _Build/macos/install/LICENSE.MoltenVK
+            _Build/macos/install/LICENSE.MoltenVK-mesh
+            _Build/macos/install/MOLTENVK_VERSION.txt
+          key: ${{ steps.moltenvk_cache.outputs.cache-primary-key }}
 
       - name: Bundle latest shadPS4 (macOS, prebuilt)
         # shadPS4 sets CMAKE_OSX_DEPLOYMENT_TARGET 26.0, so it cannot be
