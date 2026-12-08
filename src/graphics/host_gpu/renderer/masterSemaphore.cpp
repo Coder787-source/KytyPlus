@@ -56,7 +56,13 @@ void MasterSemaphore::Wait(uint64_t tick) {
 
 	const auto result = m_graphics.device.waitSemaphores(&wait_info, UINT64_MAX);
 	EXIT_NOT_IMPLEMENTED(result != vk::Result::eSuccess);
-	Refresh();
+	// A successful timeline wait proves that at least this value has completed.
+	// Publish that lower bound without another Vulkan/Metal driver round trip.
+	auto known = m_gpu_tick.load(std::memory_order_acquire);
+	while (known < tick &&
+	       !m_gpu_tick.compare_exchange_weak(known, tick, std::memory_order_release,
+	                                         std::memory_order_relaxed)) {
+	}
 }
 
 } // namespace Libs::Graphics
