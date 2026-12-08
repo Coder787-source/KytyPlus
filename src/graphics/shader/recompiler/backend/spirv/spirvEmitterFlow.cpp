@@ -123,10 +123,7 @@ uint32_t EmitBuiltinU32(EmitterState& state, IR::StageInputKind kind, uint32_t c
 uint32_t EmitDppWriteCondition(ValueEmitContext& ctx, const IR::DppMoveFlags& flags,
                                uint32_t exec) {
 	auto&      state      = ctx.state;
-	const auto physical_lane = EmitSubgroupLocalInvocationId(state);
-	const auto lane = ctx.other_half != nullptr && ctx.half != 0
-	                      ? EmitBinaryU32(state, spv::OpBitwiseOr, physical_lane, ConstantU32(state, 32))
-	                      : physical_lane;
+	const auto lane       = EmitSubgroupLocalInvocationId(state);
 	const auto bank_shift = state.builder.AllocateId();
 	const auto row_shift  = state.builder.AllocateId();
 	const auto bank       = state.builder.AllocateId();
@@ -758,13 +755,25 @@ uint32_t EmitUndefU1(EmitterState& state, const IR::Inst& inst) {
 uint32_t EmitDppMoveU32(ValueEmitContext& ctx, const IR::Inst& inst) {
 	auto&      state    = ctx.state;
 	const auto flags    = inst.Flags<IR::DppMoveFlags>();
-	auto target = EmitDppTargetLane(state, flags);
-	// DPP permutations are row/quad-local. A split Wave64 upper lane must
-	// fetch from its own logical half, not from the corresponding lower lane.
-	if (ctx.other_half != nullptr && ctx.half != 0) {
-		target.lane = EmitBinaryU32(state, spv::OpBitwiseOr, target.lane, ConstantU32(state, 32));
+	const auto target = EmitDppTargetLane(state, flags);
+	// The lane helper already supplies logical upper-half indices. Clamp invalid
+	// row shifts before executing a subgroup shuffle: the later select cannot
+	// make an out-of-range subgroup operation defined.
+	const auto safe_lane = EmitNative<spv::OpSelect, IR::Type::U32>(
+	    state, target.valid, target.lane, EmitSubgroupLocalInvocationId(state));
+	uint32_t shuffled;
+	if (ctx.other_half != nullptr && !state.scalar_subgroups) {
+		// Every supported DPP permutation is local to a row/quad/octet.
+		// Only the caller's register half is needed, avoiding the second shuffle
+		// and dynamic half-selection on Wave32 hosts.
+		shuffled = state.builder.AllocateId();
+		state.builder.AddFunction(
+		    spv::OpGroupNonUniformShuffle, TypeU32(state), shuffled,
+		    ConstantU32(state, spv::ScopeSubgroup), ctx.Arg(inst, 0),
+		    EmitBinaryU32(state, spv::OpBitwiseAnd, safe_lane, ConstantU32(state, 31)));
+	} else {
+		shuffled = ctx.Shuffle(inst, 0, safe_lane);
 	}
-	const auto shuffled = ctx.Shuffle(inst, 0, target.lane);
 	if (flags.fetch_inactive) {
 		// FI permits fetching a lane disabled by EXEC; it does not make an
 		// out-of-bounds DPP target valid. With BOUND_CTRL set, such a target
@@ -873,7 +882,9 @@ uint32_t EmitReadLane(ValueEmitContext& ctx, const IR::Inst& inst) {
 		                   EmitAddU32(state, EmitLaunchedLaneAtOrBelow(state, lane),
 		                              EmitOwnWaveHalfBase(state)));
 	}
-	const auto shuffled = ctx.Shuffle(inst, 0, EmitLaunchedLaneAtOrBelow(state, ctx.Arg(inst, 1)));
+	const auto lane = EmitBinaryU32(state, spv::OpBitwiseAnd, ctx.Arg(inst, 1),
+	                                ConstantU32(state, state.program.wave_size - 1u));
+	const auto shuffled = ctx.Shuffle(inst, 0, EmitLaunchedLaneAtOrBelow(state, lane));
 	const auto result   = state.builder.AllocateId();
 	state.builder.AddFunction(spv::OpGroupNonUniformBroadcastFirst,
 	                          TypeId(state, inst.Arg(0).GetType()), result,
