@@ -123,7 +123,10 @@ uint32_t EmitBuiltinU32(EmitterState& state, IR::StageInputKind kind, uint32_t c
 uint32_t EmitDppWriteCondition(ValueEmitContext& ctx, const IR::DppMoveFlags& flags,
                                uint32_t exec) {
 	auto&      state      = ctx.state;
-	const auto lane       = EmitSubgroupLocalInvocationId(state);
+	const auto physical_lane = EmitSubgroupLocalInvocationId(state);
+	const auto lane = ctx.other_half != nullptr && ctx.half != 0
+	                      ? EmitBinaryU32(state, spv::OpBitwiseOr, physical_lane, ConstantU32(state, 32))
+	                      : physical_lane;
 	const auto bank_shift = state.builder.AllocateId();
 	const auto row_shift  = state.builder.AllocateId();
 	const auto bank       = state.builder.AllocateId();
@@ -755,7 +758,12 @@ uint32_t EmitUndefU1(EmitterState& state, const IR::Inst& inst) {
 uint32_t EmitDppMoveU32(ValueEmitContext& ctx, const IR::Inst& inst) {
 	auto&      state    = ctx.state;
 	const auto flags    = inst.Flags<IR::DppMoveFlags>();
-	const auto target   = EmitDppTargetLane(state, flags);
+	auto target = EmitDppTargetLane(state, flags);
+	// DPP permutations are row/quad-local. A split Wave64 upper lane must
+	// fetch from its own logical half, not from the corresponding lower lane.
+	if (ctx.other_half != nullptr && ctx.half != 0) {
+		target.lane = EmitBinaryU32(state, spv::OpBitwiseOr, target.lane, ConstantU32(state, 32));
+	}
 	const auto shuffled = ctx.Shuffle(inst, 0, target.lane);
 	if (flags.fetch_inactive) {
 		// FI permits fetching a lane disabled by EXEC; it does not make an
