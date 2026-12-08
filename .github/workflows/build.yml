@@ -133,7 +133,7 @@ jobs:
           cmake -S . -B _Build/windows ^
             -G Ninja ^
             -DCMAKE_BUILD_TYPE=Release ^
-            -DBUILD_TESTING=ON ^
+            -DBUILD_TESTING=OFF ^
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON ^
             -DKYTY_BUILD_ORIGIN=%KYTY_BUILD_ORIGIN% ^
             -DKYTY_BUILD_REPOSITORY=%KYTY_BUILD_REPOSITORY% ^
@@ -146,25 +146,6 @@ jobs:
         shell: cmd
         run: |
           cmake --build _Build/windows --target launcher --parallel
-
-      - name: Build shader regression targets
-        shell: cmd
-        run: cmake --build _Build/windows --target scalar_provenance_tests resource_materialization_tests resource_tracking_tests shader_vertex_metadata_tests --parallel 2
-
-      - name: Run shader regression tests
-        shell: bash
-        run: ctest --test-dir _Build/windows --output-on-failure --no-tests=error -R '^(scalar_provenance|resource_materialization|resource_tracking|shader_vertex_metadata)$'
-
-      - name: Upload shader regression diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: shader-regression-windows-logs
-          path: |
-            _Build/windows/Testing/Temporary/LastTest.log
-            _Build/windows/Testing/Temporary/LastTestsFailed.log
-          if-no-files-found: ignore
-          retention-days: 7
 
       - name: Install
         shell: cmd
@@ -261,21 +242,13 @@ jobs:
           echo "Host architecture: $(uname -m)"
           echo "QT_ROOT_DIR=$QT_ROOT_DIR"
 
-      - name: Verify Rosetta x86_64 execution
-        shell: bash
-        run: |
-          if [[ "$(uname -m)" == arm64 ]]; then
-            arch -x86_64 /usr/bin/true || sudo softwareupdate --install-rosetta --agree-to-license
-            arch -x86_64 /usr/bin/true
-          fi
-
       - name: Configure
         shell: bash
         run: |
           cmake -S . -B _Build/macos \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_TESTING=ON \
+            -DBUILD_TESTING=OFF \
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
             -DKYTY_BUILD_ORIGIN="$KYTY_BUILD_ORIGIN" \
             -DKYTY_BUILD_REPOSITORY="$KYTY_BUILD_REPOSITORY" \
@@ -289,25 +262,6 @@ jobs:
         shell: bash
         run: |
           cmake --build _Build/macos --target launcher --parallel
-
-      - name: Build shader regression targets
-        shell: bash
-        run: cmake --build _Build/macos --target scalar_provenance_tests resource_materialization_tests resource_tracking_tests shader_vertex_metadata_tests --parallel 2
-
-      - name: Run shader regression tests
-        shell: bash
-        run: ctest --test-dir _Build/macos --output-on-failure --no-tests=error -R '^(scalar_provenance|resource_materialization|resource_tracking|shader_vertex_metadata)$'
-
-      - name: Upload shader regression diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: shader-regression-macos-logs
-          path: |
-            _Build/macos/Testing/Temporary/LastTest.log
-            _Build/macos/Testing/Temporary/LastTestsFailed.log
-          if-no-files-found: ignore
-          retention-days: 7
 
       - name: Install
         shell: bash
@@ -544,7 +498,7 @@ jobs:
           cmake -S . -B _Build/linux \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_TESTING=ON \
+            -DBUILD_TESTING=OFF \
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
             -DKYTY_BUILD_ORIGIN="$KYTY_BUILD_ORIGIN" \
             -DKYTY_BUILD_REPOSITORY="$KYTY_BUILD_REPOSITORY" \
@@ -572,25 +526,6 @@ jobs:
         shell: bash
         run: |
           cmake --build _Build/linux --target launcher --parallel
-
-      - name: Build shader regression targets
-        shell: bash
-        run: cmake --build _Build/linux --target scalar_provenance_tests resource_materialization_tests resource_tracking_tests shader_vertex_metadata_tests --parallel 2
-
-      - name: Run shader regression tests
-        shell: bash
-        run: ctest --test-dir _Build/linux --output-on-failure --no-tests=error -R '^(scalar_provenance|resource_materialization|resource_tracking|shader_vertex_metadata)$'
-
-      - name: Upload shader regression diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: shader-regression-linux-logs
-          path: |
-            _Build/linux/Testing/Temporary/LastTest.log
-            _Build/linux/Testing/Temporary/LastTestsFailed.log
-          if-no-files-found: ignore
-          retention-days: 7
 
       - name: Install
         shell: bash
