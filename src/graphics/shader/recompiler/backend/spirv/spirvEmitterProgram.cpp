@@ -610,34 +610,42 @@ uint32_t ValueEmitContext::FirstLane(uint32_t ballot) {
 	if (state.scalar_subgroups) {
 		return ConstantU32(state, 0);
 	}
-	if (other_half == nullptr && WaveHalvesInHostSubgroup(state)) {
+	// RDNA2 V_READFIRSTLANE selects lane zero when EXEC is zero.
+	// Never pass an empty ballot to BallotFindLSB (undefined), or use
+	// FindILsb(0) = -1 as a shuffle index.
+	const auto zero = ConstantU32(state, 0);
+	const auto one = ConstantU32(state, 1);
+	const auto find_word = [&](uint32_t word) {
+		const auto nonempty = state.builder.AllocateId();
+		const auto safe_word = state.builder.AllocateId();
 		const auto first = state.builder.AllocateId();
+		state.builder.AddFunction(spv::OpINotEqual, TypeBool(state), nonempty, word, zero);
+		state.builder.AddFunction(spv::OpSelect, TypeU32(state), safe_word, nonempty, word, one);
 		state.builder.AddFunction(spv::OpExtInst, TypeU32(state), first, GlslStd450(state),
-		                          GLSLstd450FindILsb, EmitOwnWaveHalfWord(state, ballot));
-		return EmitAddU32(state, first, EmitOwnWaveHalfBase(state));
+		                          GLSLstd450FindILsb, safe_word);
+		return first;
+	};
+	if (other_half == nullptr && WaveHalvesInHostSubgroup(state)) {
+		return EmitAddU32(state, find_word(EmitOwnWaveHalfWord(state, ballot)),
+		                  EmitOwnWaveHalfBase(state));
 	}
-	if (other_half == nullptr) {
-		const auto result = state.builder.AllocateId();
-		state.builder.AddFunction(spv::OpGroupNonUniformBallotFindLSB, TypeU32(state), result,
-		                          ConstantU32(state, spv::ScopeSubgroup), ballot);
-		return result;
-	}
-	const auto low        = state.builder.AllocateId();
-	const auto high       = state.builder.AllocateId();
-	const auto low_first  = state.builder.AllocateId();
-	const auto high_first = state.builder.AllocateId();
-	const auto low_active = state.builder.AllocateId();
-	const auto result     = state.builder.AllocateId();
+	const auto low = state.builder.AllocateId();
 	state.builder.AddFunction(spv::OpCompositeExtract, TypeU32(state), low, ballot, 0);
+	if (state.program.wave_size == 32u) {
+		return find_word(low);
+	}
+	const auto high = state.builder.AllocateId();
+	const auto low_active = state.builder.AllocateId();
+	const auto high_active = state.builder.AllocateId();
+	const auto high_or_zero = state.builder.AllocateId();
+	const auto result = state.builder.AllocateId();
 	state.builder.AddFunction(spv::OpCompositeExtract, TypeU32(state), high, ballot, 1);
-	state.builder.AddFunction(spv::OpExtInst, TypeU32(state), low_first, GlslStd450(state),
-	                          GLSLstd450FindILsb, low);
-	state.builder.AddFunction(spv::OpExtInst, TypeU32(state), high_first, GlslStd450(state),
-	                          GLSLstd450FindILsb, high);
-	state.builder.AddFunction(spv::OpINotEqual, TypeBool(state), low_active, low,
-	                          ConstantU32(state, 0));
-	state.builder.AddFunction(spv::OpSelect, TypeU32(state), result, low_active, low_first,
-	                          EmitAddU32(state, high_first, ConstantU32(state, 32)));
+	state.builder.AddFunction(spv::OpINotEqual, TypeBool(state), low_active, low, zero);
+	state.builder.AddFunction(spv::OpINotEqual, TypeBool(state), high_active, high, zero);
+	state.builder.AddFunction(spv::OpSelect, TypeU32(state), high_or_zero, high_active,
+	                          EmitAddU32(state, find_word(high), ConstantU32(state, 32)), zero);
+	state.builder.AddFunction(spv::OpSelect, TypeU32(state), result, low_active,
+	                          find_word(low), high_or_zero);
 	return result;
 }
 

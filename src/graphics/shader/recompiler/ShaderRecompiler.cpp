@@ -875,6 +875,59 @@ CompileResult CompileProgram(TranslateResult translated, const CompileOptions& o
 	IR::EliminateDeadCode(ir.blocks);
 
 	IR::CollectShaderInfo(ir, options.input_info);
+	// This audit describes *surviving* IR after specialization and DCE, not
+	// every wave instruction in the guest binary. It is emitted only when a
+	// shader permutation is compiled, never per draw or per fragment.
+	if (ir.stage == ShaderType::Pixel && ir.wave_size == 64u &&
+	    options.input_info.pixel != nullptr && options.input_info.pixel->split_wave64) {
+		uint32_t read_low = 0, read_high = 0, read_dynamic = 0;
+		uint32_t first = 0, writes = 0, dpp = 0, permutes = 0;
+		uint32_t ballots = 0, reductions = 0, lane_ids = 0;
+		for (const auto* block: ir.blocks) {
+			for (const auto& inst: *block) {
+				using Op = IR::ValueOpcode;
+				switch (inst.GetOpcode()) {
+					case Op::ReadLane: {
+						const auto selector = inst.Arg(1).Resolve();
+						if (!selector.IsImmediate() || selector.GetType() != IR::Type::U32) {
+							++read_dynamic;
+						} else if ((selector.U32() & 63u) >= 32u) {
+							++read_high;
+						} else {
+							++read_low;
+						}
+						break;
+					}
+					case Op::ReadFirstLane: ++first; break;
+					case Op::WriteLane: ++writes; break;
+					case Op::DppMoveU32: ++dpp; break;
+					case Op::Permlane16U32:
+					case Op::PermuteU32:
+					case Op::BpermuteU32:
+					case Op::SwizzleU32: ++permutes; break;
+					case Op::Ballot: ++ballots; break;
+					case Op::LaneId: ++lane_ids; break;
+					case Op::SubgroupUMinU32:
+					case Op::SubgroupUMaxU32:
+					case Op::SubgroupIAddU32:
+					case Op::SubgroupOrU32:
+					case Op::SubgroupAndU32:
+					case Op::SubgroupXorU32: ++reductions; break;
+					default: break;
+				}
+			}
+		}
+		if (read_low || read_high || read_dynamic || first || writes || dpp ||
+		    permutes || ballots || reductions || lane_ids) {
+			LOGF("%s Wave64 fragment audit: hash=0x%016" PRIx64
+			     " read_low=%" PRIu32 " read_high=%" PRIu32 " read_dynamic=%" PRIu32
+			     " read_first=%" PRIu32 " write_lane=%" PRIu32 " dpp=%" PRIu32
+			     " permute=%" PRIu32 " ballots=%" PRIu32 " reductions=%" PRIu32
+			     " lane_id=%" PRIu32 "\n",
+			     GetDumpLabel(options), ir.shader_hash, read_low, read_high, read_dynamic,
+			     first, writes, dpp, permutes, ballots, reductions, lane_ids);
+		}
+	}
 	std::string ir_dump;
 	if (options.dump_ir) {
 		ir_dump = MakeIrDump(translated.cfg_dump, ir);
