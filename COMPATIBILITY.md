@@ -63,6 +63,7 @@ headline compatibility number for the project.
 | GRAN TURISMO 7 PPSA01317 |  | Other | 0.3.0 | [#20](https://github.com/Coder787-source/KytyPlus/issues/20) |
 | Klonoa Phantasy Reverie Series | PPSA04795 | Playable | v3.9 | [#WBa1htjsqc8](https://www.youtube.com/watch?v=WBa1htjsqc8&t=2s) |
 | Minecraft | PPSA17221 | Playable | v4.0 | maintainer |
+| PPSA23732 |  | Does not boot | 4.6 | [#18](https://github.com/Coder787-source/KytyPlus/issues/18) |
 | Silent Hill 2 Remake | PPSA08709 | Other (interactive content-warning screen; stable 4-min run, single-digit FPS, first iGPU result; could boot further but untested, upstream baseline: crash at boot/splash #210, #77) | v3.5 | maintainer (Radeon 840M) |
 | Smurfs Kart | PPSA14050 | Reaches menu (in-menu display works; black screen when race starts) | v3.9 | [#HI2zP3J08RQ](https://www.youtube.com/watch?v=HI2zP3J08RQ) |
 | Sonic Superstars | PPSA06888 | Playable | Source build (game 01.001.008; see notes) | [#12](https://github.com/Coder787-source/KytyPlus/issues/12), [test notes](https://github.com/Coder787-source/KytyPlus/issues/12) |
