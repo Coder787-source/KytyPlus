@@ -206,11 +206,18 @@ Image::Barriers Image::GetBarriers(vk::ImageLayout                      destinat
 					barrier.subresourceRange.layerCount     = 1;
 					barriers.push_back(barrier);
 					subresource_state = {destination_stage, destination_access, destination_layout};
+				} else {
+					// A later write must wait for every stage that read this subresource,
+					// not only the first stage that established its layout.
+					subresource_state.pl_stage |= destination_stage;
 				}
 			}
 		}
 
 		if (!partial) {
+			for (const auto& subresource_state: subresource_states) {
+				destination_stage |= subresource_state.pl_stage;
+			}
 			subresource_states.clear();
 		}
 	} else {
@@ -220,6 +227,7 @@ Image::Barriers Image::GetBarriers(vk::ImageLayout                      destinat
 		const bool     repeated_write = static_cast<bool>(state.access_mask & write_access);
 		if (state.layout == destination_layout && state.access_mask == destination_access &&
 		    !repeated_write) {
+			state.pl_stage |= destination_stage;
 			return {};
 		}
 
@@ -288,7 +296,9 @@ void Image::Upload(std::span<const vk::BufferImageCopy> copies, vk::Buffer buffe
 	    GetBarriers(vk::ImageLayout::eTransferDstOptimal, vk::AccessFlagBits2::eTransferWrite,
 	                vk::PipelineStageFlagBits2::eCopy, {});
 	vk::DependencyInfo dependency {};
-	dependency.dependencyFlags          = vk::DependencyFlagBits::eByRegion;
+	// Guest texture uploads/downloads synchronize arbitrary buffer ranges, not
+	// framebuffer regions. Keep the dependency global across Metal encoders.
+	dependency.dependencyFlags          = {};
 	dependency.bufferMemoryBarrierCount = 1;
 	dependency.pBufferMemoryBarriers    = &buffer_barrier;
 	dependency.imageMemoryBarrierCount  = static_cast<uint32_t>(image_barriers.size());
@@ -328,7 +338,9 @@ void Image::Download(std::span<const vk::BufferImageCopy> copies, vk::Buffer buf
 	    GetBarriers(vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead,
 	                vk::PipelineStageFlagBits2::eCopy, {});
 	vk::DependencyInfo dependency {};
-	dependency.dependencyFlags          = vk::DependencyFlagBits::eByRegion;
+	// Guest texture uploads/downloads synchronize arbitrary buffer ranges, not
+	// framebuffer regions. Keep the dependency global across Metal encoders.
+	dependency.dependencyFlags          = {};
 	dependency.bufferMemoryBarrierCount = 1;
 	dependency.pBufferMemoryBarriers    = &buffer_barrier;
 	dependency.imageMemoryBarrierCount  = static_cast<uint32_t>(image_barriers.size());
