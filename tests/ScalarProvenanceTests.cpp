@@ -661,7 +661,7 @@ void TestCompleteUMinReduction() {
     Shift, FetchInactive, BoundControl, Dpp8, MoveExec, UpdateExec,
     Previous, DppSource, CrossExec, CrossRow, CrossSelectorLow,
     CrossSelectorHigh, CrossFetch, CrossBound, CrossSource, FinalExec,
-    Endpoint, EndpointSource, DifferentWitness, CrossBlock, WrongOperation
+    Endpoint, EndpointSource, DifferentWitness, CrossBlock, WrongOperation, Add, Max, Or, And, Xor
   };
   for (const auto test : {Case::Masked, Case::Subset, Case::Literal,
        Case::LiteralMasked, Case::LiteralMove, Case::Wave32, Case::UnrelatedSeed,
@@ -671,7 +671,8 @@ void TestCompleteUMinReduction() {
        Case::CrossExec, Case::CrossRow, Case::CrossSelectorLow,
        Case::CrossSelectorHigh, Case::CrossFetch, Case::CrossBound,
        Case::CrossSource, Case::FinalExec, Case::Endpoint, Case::EndpointSource,
-       Case::DifferentWitness, Case::CrossBlock, Case::WrongOperation}) {
+       Case::DifferentWitness, Case::CrossBlock, Case::WrongOperation,
+       Case::Add, Case::Max, Case::Or, Case::And, Case::Xor}) {
     Fixture fixture(test == Case::CrossBlock ? 2 : 1);
     const auto source = fixture.Emit(ValueOpcode::LaneId);
     const auto mask = fixture.Emit(ValueOpcode::ULessThan32, {source, Value(19u)});
@@ -683,13 +684,24 @@ void TestCompleteUMinReduction() {
     auto seed_mask = test == Case::UnrelatedSeed ? other_mask : mask;
     if (test == Case::Subset)
       seed_mask = fixture.Emit(ValueOpcode::LogicalAnd, {other_mask, mask});
+    const bool zero_neutral = test == Case::Add || test == Case::Max || test == Case::Or || test == Case::Xor;
+    const uint32_t neutral = zero_neutral ? 0u : UINT32_MAX;
     const auto seed = test == Case::Literal || test == Case::UnmaskedSymbolic ? source :
         fixture.Emit(ValueOpcode::SelectU32,
-            {seed_mask, source, Value(test == Case::WrongNeutral ? 0u : UINT32_MAX)});
+            {seed_mask, source, Value(test == Case::WrongNeutral ? 0u : neutral)});
     auto prefix = fixture.Emit(ValueOpcode::SelectU32, {enabled, seed, source});
     Value preserved;
-    const auto operation = test == Case::WrongOperation ? ValueOpcode::BitwiseOr32 :
-                                                        ValueOpcode::UMin32;
+    auto operation = ValueOpcode::UMin32;
+    auto reduction_opcode = ValueOpcode::SubgroupUMinU32;
+    switch (test) {
+      case Case::Add: operation = ValueOpcode::IAdd32; reduction_opcode = ValueOpcode::SubgroupIAddU32; break;
+      case Case::Max: operation = ValueOpcode::UMax32; reduction_opcode = ValueOpcode::SubgroupUMaxU32; break;
+      case Case::Or: operation = ValueOpcode::BitwiseOr32; reduction_opcode = ValueOpcode::SubgroupOrU32; break;
+      case Case::And: operation = ValueOpcode::BitwiseAnd32; reduction_opcode = ValueOpcode::SubgroupAndU32; break;
+      case Case::Xor: operation = ValueOpcode::BitwiseXor32; reduction_opcode = ValueOpcode::SubgroupXorU32; break;
+      case Case::WrongOperation: operation = ValueOpcode::ISub32; break;
+      default: break;
+    }
     for (const uint32_t shift : {1u, 2u, 4u, 8u}) {
       DppMoveFlags flags{.control = 0x110u + shift};
       if (shift == 2) {
@@ -745,12 +757,13 @@ void TestCompleteUMinReduction() {
     ValidateProgram(fixture.program, true);
     const auto stats = EliminateReadLane(fixture.program, test == Case::Wave32 ? 32u : 64u);
     const bool matches = test == Case::Masked || test == Case::Subset ||
-        test == Case::Literal || test == Case::LiteralMasked || test == Case::LiteralMove;
+        test == Case::Literal || test == Case::LiteralMasked || test == Case::LiteralMove ||
+        test == Case::Add || test == Case::Max || test == Case::Or || test == Case::And || test == Case::Xor;
     Check(stats.rewritten_reductions == (matches ? 1u : 0u) && stats.rewritten_reads == 0,
           ("UMin reduction proof failed case " + std::to_string(static_cast<unsigned>(test))).c_str());
     if (matches) {
       const auto *reduction = use.Instruction()->Arg(0).ResolveInstruction();
-      Check(reduction->GetOpcode() == ValueOpcode::SubgroupUMinU32 &&
+      Check(reduction->GetOpcode() == reduction_opcode &&
                 reduction->Arg(0).Resolve() == seed.Resolve(),
             "UMin reduction changed the neutral-masked input");
       RemoveIdentities(fixture.program);

@@ -1,6 +1,7 @@
 #include "graphics/shader/recompiler/ir/passes/ReadLaneElimination.h"
 
 #include <algorithm>
+#include <optional>
 
 #include <queue>
 
@@ -163,9 +164,10 @@ Value GetRealValue(PhiMap& phi_map, Value source, uint32_t lane, uint32_t wave_s
 
 // A full-EXEC prefix scan with both half-wave endpoint reads is a reduction.
 // Fragment subgroups may have no physical invocation at either endpoint.
-class UMinReductionMatcher {
+class WaveReductionMatcher {
 public:
-	explicit UMinReductionMatcher(Block* block): block(block) {}
+	explicit WaveReductionMatcher(Block* block, ValueOpcode operation, uint32_t neutral)
+	    : block(block), operation(operation), neutral(neutral) {}
 
 	Value Match(const Inst& minimum) {
 		const auto* low  = Get(minimum.Arg(0), ValueOpcode::ReadLane);
@@ -182,7 +184,7 @@ public:
 		      (lane(low->Arg(1), 63) && lane(high->Arg(1), 31)))) {
 			return {};
 		}
-		const auto* joined = Get(Unwrap(low->Arg(0)), ValueOpcode::UMin32);
+		const auto* joined = Get(Unwrap(low->Arg(0)), operation);
 		if (joined == nullptr) return {};
 		for (size_t index = 0; index < 2; index++) {
 			auto attempt = *this;
@@ -202,7 +204,7 @@ public:
 			prefix = attempt.Unwrap(prefix);
 			if (prefix.IsEmpty() || attempt.saved_exec.IsEmpty()) return prefix;
 			const auto* seed = attempt.Get(prefix, ValueOpcode::SelectU32);
-			if (seed != nullptr && seed->Arg(2).Resolve() == Value(UINT32_MAX)) {
+			if (seed != nullptr && seed->Arg(2).Resolve() == Value(neutral)) {
 				const auto predicate = seed->Arg(0).Resolve();
 				const auto* subset = attempt.Get(predicate, ValueOpcode::LogicalAnd);
 				if (predicate == attempt.saved_exec ||
@@ -254,7 +256,7 @@ private:
 	Value MatchRow(Value value, uint32_t shift) {
 		const auto* update = Get(Unwrap(value), ValueOpcode::DppUpdateU32);
 		if (update == nullptr || !IsRowShift(*update, shift) || !FullExec(update->Arg(2))) return {};
-		const auto* minimum = Get(update->Arg(0), ValueOpcode::UMin32);
+		const auto* minimum = Get(update->Arg(0), operation);
 		if (minimum == nullptr) return {};
 		for (size_t index = 0; index < 2; index++) {
 			const auto* move = Get(minimum->Arg(index), ValueOpcode::DppMoveU32);
@@ -266,8 +268,23 @@ private:
 	}
 
 	Block* block;
-	Value  saved_exec;
+	ValueOpcode operation;
+	uint32_t neutral;
+	Value saved_exec;
 };
+
+struct ReductionInfo { ValueOpcode opcode; uint32_t neutral; };
+std::optional<ReductionInfo> WaveReduction(ValueOpcode opcode) {
+	switch (opcode) {
+		case ValueOpcode::UMin32: return ReductionInfo{ValueOpcode::SubgroupUMinU32, UINT32_MAX};
+		case ValueOpcode::IAdd32: return ReductionInfo{ValueOpcode::SubgroupIAddU32, 0u};
+		case ValueOpcode::UMax32: return ReductionInfo{ValueOpcode::SubgroupUMaxU32, 0u};
+		case ValueOpcode::BitwiseOr32: return ReductionInfo{ValueOpcode::SubgroupOrU32, 0u};
+		case ValueOpcode::BitwiseAnd32: return ReductionInfo{ValueOpcode::SubgroupAndU32, UINT32_MAX};
+		case ValueOpcode::BitwiseXor32: return ReductionInfo{ValueOpcode::SubgroupXorU32, 0u};
+		default: return std::nullopt;
+	}
+}
 
 } // namespace
 
@@ -290,12 +307,12 @@ ReadLaneStats EliminateReadLane(Program& program, uint32_t wave_size) {
 				stats.rewritten_reads++;
 				continue;
 			}
-			if (wave_size == 64u && inst.GetOpcode() == ValueOpcode::UMin32) {
-				const auto seed = UMinReductionMatcher(block).Match(inst);
+			if (const auto reduction_info = WaveReduction(inst.GetOpcode()); wave_size == 64u && reduction_info) {
+				const auto seed = WaveReductionMatcher(block, inst.GetOpcode(), reduction_info->neutral).Match(inst);
 				if (!seed.IsEmpty()) {
 					const auto position = std::find_if(block->begin(), block->end(),
 					                                  [&](const Inst& candidate) { return &candidate == &inst; });
-					auto& reduction = *block->PrependNewInst(position, ValueOpcode::SubgroupUMinU32, {seed});
+					auto& reduction = *block->PrependNewInst(position, reduction_info->opcode, {seed});
 					inst.ReplaceUsesWith(Value(&reduction));
 					stats.rewritten_reductions++;
 				}

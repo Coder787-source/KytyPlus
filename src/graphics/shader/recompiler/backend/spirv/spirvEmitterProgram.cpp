@@ -276,6 +276,11 @@ void EmitDirectInstruction(ValueEmitContext& ctx, const IR::Inst& inst) {
 	}
 	if (ctx.half != 0 && (inst.GetOpcode() == IR::ValueOpcode::Ballot ||
 	                     inst.GetOpcode() == IR::ValueOpcode::ReadFirstLane ||
+	                     inst.GetOpcode() == IR::ValueOpcode::SubgroupIAddU32 ||
+	                     inst.GetOpcode() == IR::ValueOpcode::SubgroupUMaxU32 ||
+	                     inst.GetOpcode() == IR::ValueOpcode::SubgroupOrU32 ||
+	                     inst.GetOpcode() == IR::ValueOpcode::SubgroupAndU32 ||
+	                     inst.GetOpcode() == IR::ValueOpcode::SubgroupXorU32 ||
 	                     inst.GetOpcode() == IR::ValueOpcode::SubgroupUMinU32)) {
 		// These operations combine both emulated halves into one whole-wave result.
 		ctx.Define(inst, ctx.other_half->Result(inst));

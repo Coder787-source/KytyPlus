@@ -896,13 +896,118 @@ uint32_t EmitSubgroupUMinU32(ValueEmitContext& ctx, const IR::Inst& inst) {
 	auto& state = ctx.state;
 	auto value = ctx.Arg(inst, 0);
 	if (ctx.other_half != nullptr) {
-		value = EmitUMin32(state, ctx.HalfArg(inst, 0, 0), ctx.HalfArg(inst, 0, 1));
+		// The upper register half of a fragment has no rasterized input.
+		// Do not count synthetic values in a reduction of real fragments.
+		if (state.program.stage != ShaderType::Pixel) {
+			value = EmitUMin32(state, ctx.HalfArg(inst, 0, 0), ctx.HalfArg(inst, 0, 1));
+		}
 	}
-	if (state.scalar_subgroups) {
-		return value;
-	}
+	if (state.scalar_subgroups) return value;
+	value = EmitNative<spv::OpSelect, IR::Type::U32>(
+	    state, EmitLiveInvocationPredicate(state, ConstantBool(state, true)), value,
+	    ConstantU32(state, UINT32_MAX));
 	const auto result = state.builder.AllocateId();
 	state.builder.AddFunction(spv::OpGroupNonUniformUMin, TypeU32(state), result,
+	                          ConstantU32(state, spv::ScopeSubgroup), spv::GroupOperationReduce, value);
+	return result;
+}
+
+uint32_t EmitSubgroupIAddU32(ValueEmitContext& ctx, const IR::Inst& inst) {
+	auto& state = ctx.state;
+	auto value = ctx.Arg(inst, 0);
+	if (ctx.other_half != nullptr) {
+		// The upper register half of a fragment has no rasterized input.
+		// Do not count synthetic values in a reduction of real fragments.
+		if (state.program.stage != ShaderType::Pixel) {
+			value = EmitBinaryU32(state, spv::OpIAdd, ctx.HalfArg(inst, 0, 0), ctx.HalfArg(inst, 0, 1));
+		}
+	}
+	if (state.scalar_subgroups) return value;
+	value = EmitNative<spv::OpSelect, IR::Type::U32>(
+	    state, EmitLiveInvocationPredicate(state, ConstantBool(state, true)), value,
+	    ConstantU32(state, 0u));
+	const auto result = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpGroupNonUniformIAdd, TypeU32(state), result,
+	                          ConstantU32(state, spv::ScopeSubgroup), spv::GroupOperationReduce, value);
+	return result;
+}
+
+uint32_t EmitSubgroupUMaxU32(ValueEmitContext& ctx, const IR::Inst& inst) {
+	auto& state = ctx.state;
+	auto value = ctx.Arg(inst, 0);
+	if (ctx.other_half != nullptr) {
+		// The upper register half of a fragment has no rasterized input.
+		// Do not count synthetic values in a reduction of real fragments.
+		if (state.program.stage != ShaderType::Pixel) {
+			value = EmitUMax32(state, ctx.HalfArg(inst, 0, 0), ctx.HalfArg(inst, 0, 1));
+		}
+	}
+	if (state.scalar_subgroups) return value;
+	value = EmitNative<spv::OpSelect, IR::Type::U32>(
+	    state, EmitLiveInvocationPredicate(state, ConstantBool(state, true)), value,
+	    ConstantU32(state, 0u));
+	const auto result = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpGroupNonUniformUMax, TypeU32(state), result,
+	                          ConstantU32(state, spv::ScopeSubgroup), spv::GroupOperationReduce, value);
+	return result;
+}
+
+uint32_t EmitSubgroupOrU32(ValueEmitContext& ctx, const IR::Inst& inst) {
+	auto& state = ctx.state;
+	auto value = ctx.Arg(inst, 0);
+	if (ctx.other_half != nullptr) {
+		// The upper register half of a fragment has no rasterized input.
+		// Do not count synthetic values in a reduction of real fragments.
+		if (state.program.stage != ShaderType::Pixel) {
+			value = EmitBinaryU32(state, spv::OpBitwiseOr, ctx.HalfArg(inst, 0, 0), ctx.HalfArg(inst, 0, 1));
+		}
+	}
+	if (state.scalar_subgroups) return value;
+	value = EmitNative<spv::OpSelect, IR::Type::U32>(
+	    state, EmitLiveInvocationPredicate(state, ConstantBool(state, true)), value,
+	    ConstantU32(state, 0u));
+	const auto result = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpGroupNonUniformBitwiseOr, TypeU32(state), result,
+	                          ConstantU32(state, spv::ScopeSubgroup), spv::GroupOperationReduce, value);
+	return result;
+}
+
+uint32_t EmitSubgroupAndU32(ValueEmitContext& ctx, const IR::Inst& inst) {
+	auto& state = ctx.state;
+	auto value = ctx.Arg(inst, 0);
+	if (ctx.other_half != nullptr) {
+		// The upper register half of a fragment has no rasterized input.
+		// Do not count synthetic values in a reduction of real fragments.
+		if (state.program.stage != ShaderType::Pixel) {
+			value = EmitBinaryU32(state, spv::OpBitwiseAnd, ctx.HalfArg(inst, 0, 0), ctx.HalfArg(inst, 0, 1));
+		}
+	}
+	if (state.scalar_subgroups) return value;
+	value = EmitNative<spv::OpSelect, IR::Type::U32>(
+	    state, EmitLiveInvocationPredicate(state, ConstantBool(state, true)), value,
+	    ConstantU32(state, UINT32_MAX));
+	const auto result = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpGroupNonUniformBitwiseAnd, TypeU32(state), result,
+	                          ConstantU32(state, spv::ScopeSubgroup), spv::GroupOperationReduce, value);
+	return result;
+}
+
+uint32_t EmitSubgroupXorU32(ValueEmitContext& ctx, const IR::Inst& inst) {
+	auto& state = ctx.state;
+	auto value = ctx.Arg(inst, 0);
+	if (ctx.other_half != nullptr) {
+		// The upper register half of a fragment has no rasterized input.
+		// Do not count synthetic values in a reduction of real fragments.
+		if (state.program.stage != ShaderType::Pixel) {
+			value = EmitBinaryU32(state, spv::OpBitwiseXor, ctx.HalfArg(inst, 0, 0), ctx.HalfArg(inst, 0, 1));
+		}
+	}
+	if (state.scalar_subgroups) return value;
+	value = EmitNative<spv::OpSelect, IR::Type::U32>(
+	    state, EmitLiveInvocationPredicate(state, ConstantBool(state, true)), value,
+	    ConstantU32(state, 0u));
+	const auto result = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpGroupNonUniformBitwiseXor, TypeU32(state), result,
 	                          ConstantU32(state, spv::ScopeSubgroup), spv::GroupOperationReduce, value);
 	return result;
 }

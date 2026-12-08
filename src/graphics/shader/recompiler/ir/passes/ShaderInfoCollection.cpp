@@ -557,6 +557,11 @@ void Visit(Program& program, ShaderStageInputInfo input_info, InputUsage& inputs
 			}
 			break;
 		case ValueOpcode::Ballot: info.subgroup_ballot = true; break;
+			case ValueOpcode::SubgroupIAddU32:
+		case ValueOpcode::SubgroupUMaxU32:
+		case ValueOpcode::SubgroupOrU32:
+		case ValueOpcode::SubgroupAndU32:
+		case ValueOpcode::SubgroupXorU32:
 		case ValueOpcode::SubgroupUMinU32: info.subgroup_arithmetic = true; break;
 		case ValueOpcode::DppMoveU32:
 		case ValueOpcode::ReadFirstLane:
