@@ -1,0 +1,126 @@
+name: Shader Regression Tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'src/graphics/**'
+      - 'tests/**'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - '.github/workflows/shader-regression.yml'
+  pull_request:
+    paths:
+      - 'src/graphics/**'
+      - 'tests/**'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - '.github/workflows/shader-regression.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  shader-regression:
+    name: Shader regression tests
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --yes \
+            clang \
+            glslang-tools \
+            libasound2-dev \
+            libdbus-1-dev \
+            libgl1-mesa-dev \
+            libpulse-dev \
+            libudev-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcursor-dev \
+            libxext-dev \
+            libxfixes-dev \
+            libxi-dev \
+            libxkbcommon-dev \
+            libxrandr-dev \
+            libxss-dev \
+            libxtst-dev \
+            lld \
+            ninja-build \
+            wayland-protocols \
+            libedit-dev \
+            libevdev-dev \
+            libjack-dev \
+            libopenal-dev \
+            libpng-dev \
+            libsdl2-dev \
+            libsndio-dev \
+            libssl-dev \
+            libvulkan-dev \
+            vulkan-validationlayers \
+            zlib1g-dev
+
+      - name: Install Qt 6.10.3
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.10.3"
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          cache: true
+
+      - name: Verify toolchain
+        shell: bash
+        run: |
+          git --version
+          cmake --version
+          ninja --version
+          clang++ --version
+          ld.lld --version
+          glslangValidator --version
+          echo "Qt6_DIR=$Qt6_DIR"
+
+      - name: Configure
+        shell: bash
+        run: |
+          mkdir -p _Build
+          cmake -S . -B _Build/shader-regression \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=ON \
+            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_PREFIX_PATH="$Qt6_DIR" 2>&1 | tee _Build/configure.log
+          exit "${PIPESTATUS[0]}"
+
+      - name: Build shader regression targets
+        shell: bash
+        run: |
+          cmake --build _Build/shader-regression --target scalar_provenance_tests resource_materialization_tests resource_tracking_tests shader_vertex_metadata_tests --parallel 2
+
+      - name: Run CPU shader regression tests
+        shell: bash
+        run: |
+          ctest --test-dir _Build/shader-regression --output-on-failure --no-tests=error -R '^(scalar_provenance|resource_materialization|resource_tracking|shader_vertex_metadata)$'
+
+      - name: Upload test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shader-regression-logs
+          path: |
+            _Build/configure.log
+            _Build/shader-regression/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+          retention-days: 7
