@@ -166,8 +166,8 @@ Value GetRealValue(PhiMap& phi_map, Value source, uint32_t lane, uint32_t wave_s
 // Fragment subgroups may have no physical invocation at either endpoint.
 class WaveReductionMatcher {
 public:
-	explicit WaveReductionMatcher(Block* block, ValueOpcode operation, uint32_t neutral)
-	    : block(block), operation(operation), neutral(neutral) {}
+	explicit WaveReductionMatcher(Block* block, ValueOpcode operation, uint32_t neutral, uint32_t wave_size)
+	    : block(block), operation(operation), neutral(neutral), wave_size(wave_size) {}
 
 	Value Match(const Inst& minimum) {
 		const auto* low  = Get(minimum.Arg(0), ValueOpcode::ReadLane);
@@ -175,16 +175,34 @@ public:
 		if (low == nullptr || high == nullptr || low->Arg(0).Resolve() != high->Arg(0).Resolve()) {
 			return {};
 		}
-		const auto lane = [](Value value, uint32_t expected) {
+		const auto lane = [&](Value value) {
 			value = value.Resolve();
-			return value.IsImmediate() && value.GetType() == Type::U32 &&
-			       value.U32() % 64u == expected;
+			return value.IsImmediate() && value.GetType() == Type::U32
+			           ? value.U32() % wave_size : wave_size;
 		};
-		if (!((lane(low->Arg(1), 31) && lane(high->Arg(1), 63)) ||
-		      (lane(low->Arg(1), 63) && lane(high->Arg(1), 31)))) {
+		const auto first = lane(low->Arg(1));
+		const auto second = lane(high->Arg(1));
+		const auto half = wave_size / 2u;
+		if (first == wave_size || second == wave_size || (first < half) == (second < half))
 			return {};
+		const bool endpoints = std::min(first, second) == half - 1u &&
+		                       std::max(first, second) == wave_size - 1u;
+		for (const uint32_t row_control: {0x110u, 0x160u}) {
+			if (row_control == 0x110u && !endpoints) continue;
+			auto attempt = *this;
+			if (auto seed = attempt.MatchHalves(low->Arg(0), row_control); !seed.IsEmpty())
+				return seed;
 		}
-		const auto* joined = Get(Unwrap(low->Arg(0)), operation);
+		return {};
+	}
+
+private:
+	Value MatchHalves(Value source, uint32_t row_control) {
+		// Wave32 consists of two rows; Wave64 must first join the two rows
+		// of each half. XOR butterflies yield a full row result in every lane.
+		if (wave_size == 32u) return MatchScan(source, row_control);
+
+		const auto* joined = Get(Unwrap(source), operation);
 		if (joined == nullptr) return {};
 		for (size_t index = 0; index < 2; index++) {
 			auto attempt = *this;
@@ -198,26 +216,29 @@ public:
 			    !attempt.FullExec(cross->Arg(3)) || attempt.Unwrap(cross->Arg(0)) != prefix) {
 				continue;
 			}
-			for (const uint32_t shift: {8u, 4u, 2u, 1u}) {
-				prefix = attempt.MatchRow(prefix, shift);
-			}
-			prefix = attempt.Unwrap(prefix);
-			if (prefix.IsEmpty() || attempt.saved_exec.IsEmpty()) return prefix;
-			const auto* seed = attempt.Get(prefix, ValueOpcode::SelectU32);
-			if (seed != nullptr && seed->Arg(2).Resolve() == Value(neutral)) {
-				const auto predicate = seed->Arg(0).Resolve();
-				const auto* subset = attempt.Get(predicate, ValueOpcode::LogicalAnd);
-				if (predicate == attempt.saved_exec ||
-				    (subset != nullptr && (subset->Arg(0).Resolve() == attempt.saved_exec ||
-				                           subset->Arg(1).Resolve() == attempt.saved_exec))) {
-					return prefix;
-				}
-			}
+			if (const auto seed = attempt.MatchScan(prefix, row_control); !seed.IsEmpty()) return seed;
 		}
 		return {};
 	}
 
-private:
+	Value MatchScan(Value prefix, uint32_t row_control) {
+		for (const uint32_t shift: {8u, 4u, 2u, 1u}) {
+			prefix = MatchRow(prefix, row_control + shift);
+			if (prefix.IsEmpty()) return {};
+		}
+		prefix = Unwrap(prefix);
+		if (prefix.IsEmpty() || saved_exec.IsEmpty()) return prefix;
+		const auto* seed = Get(prefix, ValueOpcode::SelectU32);
+		if (seed != nullptr && seed->Arg(2).Resolve() == Value(neutral)) {
+			const auto predicate = seed->Arg(0).Resolve();
+			const auto* subset = Get(predicate, ValueOpcode::LogicalAnd);
+			if (predicate == saved_exec ||
+			    (subset != nullptr && (subset->Arg(0).Resolve() == saved_exec ||
+			                           subset->Arg(1).Resolve() == saved_exec))) return prefix;
+		}
+		return {};
+	}
+
 	Inst* Get(Value value, ValueOpcode opcode) const {
 		auto* inst = value.Resolve().TryInstruction();
 		return inst != nullptr && inst->Parent() == block && inst->GetOpcode() == opcode
@@ -247,20 +268,20 @@ private:
 		return value.Resolve();
 	}
 
-	static bool IsRowShift(const Inst& inst, uint32_t shift) {
+	static bool IsRowStep(const Inst& inst, uint32_t control) {
 		const auto flags = inst.Flags<DppMoveFlags>();
-		return flags.control == 0x110u + shift && flags.row_mask == 0xf &&
+		return flags.control == control && flags.row_mask == 0xf &&
 		       flags.bank_mask == 0xf && !flags.fetch_inactive && !flags.bound_control && !flags.dpp8;
 	}
 
 	Value MatchRow(Value value, uint32_t shift) {
 		const auto* update = Get(Unwrap(value), ValueOpcode::DppUpdateU32);
-		if (update == nullptr || !IsRowShift(*update, shift) || !FullExec(update->Arg(2))) return {};
+		if (update == nullptr || !IsRowStep(*update, shift) || !FullExec(update->Arg(2))) return {};
 		const auto* minimum = Get(update->Arg(0), operation);
 		if (minimum == nullptr) return {};
 		for (size_t index = 0; index < 2; index++) {
 			const auto* move = Get(minimum->Arg(index), ValueOpcode::DppMoveU32);
-			if (move == nullptr || !IsRowShift(*move, shift) || !FullExec(move->Arg(1))) continue;
+			if (move == nullptr || !IsRowStep(*move, shift) || !FullExec(move->Arg(1))) continue;
 			const auto previous = Unwrap(minimum->Arg(1 - index));
 			if (Unwrap(move->Arg(0)) == previous && Unwrap(update->Arg(1)) == previous) return previous;
 		}
@@ -270,6 +291,7 @@ private:
 	Block* block;
 	ValueOpcode operation;
 	uint32_t neutral;
+	uint32_t wave_size;
 	Value saved_exec;
 };
 
@@ -307,8 +329,8 @@ ReadLaneStats EliminateReadLane(Program& program, uint32_t wave_size) {
 				stats.rewritten_reads++;
 				continue;
 			}
-			if (const auto reduction_info = WaveReduction(inst.GetOpcode()); wave_size == 64u && reduction_info) {
-				const auto seed = WaveReductionMatcher(block, inst.GetOpcode(), reduction_info->neutral).Match(inst);
+			if (const auto reduction_info = WaveReduction(inst.GetOpcode()); reduction_info) {
+				const auto seed = WaveReductionMatcher(block, inst.GetOpcode(), reduction_info->neutral, wave_size).Match(inst);
 				if (!seed.IsEmpty()) {
 					const auto position = std::find_if(block->begin(), block->end(),
 					                                  [&](const Inst& candidate) { return &candidate == &inst; });

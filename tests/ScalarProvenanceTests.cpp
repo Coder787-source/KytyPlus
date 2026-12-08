@@ -661,7 +661,8 @@ void TestCompleteUMinReduction() {
     Shift, FetchInactive, BoundControl, Dpp8, MoveExec, UpdateExec,
     Previous, DppSource, CrossExec, CrossRow, CrossSelectorLow,
     CrossSelectorHigh, CrossFetch, CrossBound, CrossSource, FinalExec,
-    Endpoint, EndpointSource, DifferentWitness, CrossBlock, WrongOperation, Add, Max, Or, And, Xor
+    Endpoint, EndpointSource, DifferentWitness, CrossBlock, WrongOperation, Add, Max, Or, And, Xor,
+    Butterfly, ButterflyAdd, ButterflyMixed, Wave32Rows, Wave32Butterfly
   };
   for (const auto test : {Case::Masked, Case::Subset, Case::Literal,
        Case::LiteralMasked, Case::LiteralMove, Case::Wave32, Case::UnrelatedSeed,
@@ -672,7 +673,8 @@ void TestCompleteUMinReduction() {
        Case::CrossSelectorHigh, Case::CrossFetch, Case::CrossBound,
        Case::CrossSource, Case::FinalExec, Case::Endpoint, Case::EndpointSource,
        Case::DifferentWitness, Case::CrossBlock, Case::WrongOperation,
-       Case::Add, Case::Max, Case::Or, Case::And, Case::Xor}) {
+       Case::Add, Case::Max, Case::Or, Case::And, Case::Xor,
+       Case::Butterfly, Case::ButterflyAdd, Case::ButterflyMixed, Case::Wave32Rows, Case::Wave32Butterfly}) {
     Fixture fixture(test == Case::CrossBlock ? 2 : 1);
     const auto source = fixture.Emit(ValueOpcode::LaneId);
     const auto mask = fixture.Emit(ValueOpcode::ULessThan32, {source, Value(19u)});
@@ -684,7 +686,10 @@ void TestCompleteUMinReduction() {
     auto seed_mask = test == Case::UnrelatedSeed ? other_mask : mask;
     if (test == Case::Subset)
       seed_mask = fixture.Emit(ValueOpcode::LogicalAnd, {other_mask, mask});
-    const bool zero_neutral = test == Case::Add || test == Case::Max || test == Case::Or || test == Case::Xor;
+    const bool butterfly = test == Case::Butterfly || test == Case::ButterflyAdd ||
+        test == Case::ButterflyMixed || test == Case::Wave32Butterfly;
+    const bool wave32_rows = test == Case::Wave32Rows || test == Case::Wave32Butterfly;
+    const bool zero_neutral = test == Case::ButterflyAdd || test == Case::Add || test == Case::Max || test == Case::Or || test == Case::Xor;
     const uint32_t neutral = zero_neutral ? 0u : UINT32_MAX;
     const auto seed = test == Case::Literal || test == Case::UnmaskedSymbolic ? source :
         fixture.Emit(ValueOpcode::SelectU32,
@@ -694,6 +699,7 @@ void TestCompleteUMinReduction() {
     auto operation = ValueOpcode::UMin32;
     auto reduction_opcode = ValueOpcode::SubgroupUMinU32;
     switch (test) {
+      case Case::ButterflyAdd:
       case Case::Add: operation = ValueOpcode::IAdd32; reduction_opcode = ValueOpcode::SubgroupIAddU32; break;
       case Case::Max: operation = ValueOpcode::UMax32; reduction_opcode = ValueOpcode::SubgroupUMaxU32; break;
       case Case::Or: operation = ValueOpcode::BitwiseOr32; reduction_opcode = ValueOpcode::SubgroupOrU32; break;
@@ -703,11 +709,12 @@ void TestCompleteUMinReduction() {
       default: break;
     }
     for (const uint32_t shift : {1u, 2u, 4u, 8u}) {
-      DppMoveFlags flags{.control = 0x110u + shift};
+      DppMoveFlags flags{.control = (butterfly ? 0x160u : 0x110u) + shift};
       if (shift == 2) {
         if (test == Case::RowMask) flags.row_mask = 7;
         if (test == Case::BankMask) flags.bank_mask = 7;
         if (test == Case::Shift) flags.control = 0x113;
+        if (test == Case::ButterflyMixed) flags.control = 0x112;
         if (test == Case::FetchInactive) flags.fetch_inactive = true;
         if (test == Case::BoundControl) flags.bound_control = true;
         if (test == Case::Dpp8) flags.dpp8 = true;
@@ -742,9 +749,9 @@ void TestCompleteUMinReduction() {
         {test == Case::FinalExec ? mask : enabled, combined, prefix});
     const uint32_t result_block = test == Case::CrossBlock ? 1u : 0u;
     const auto low = fixture.Emit(ValueOpcode::ReadLane,
-        {final, Value(test == Case::Endpoint ? 30u : 31u)}, 0, result_block);
+        {wave32_rows ? prefix : final, Value(butterfly ? 3u : wave32_rows ? 15u : test == Case::Endpoint ? 30u : 31u)}, 0, result_block);
     const auto high = fixture.Emit(ValueOpcode::ReadLane,
-        {test == Case::EndpointSource ? prefix : final, Value(63u)}, 0, result_block);
+        {test == Case::EndpointSource || wave32_rows ? prefix : final, Value(butterfly ? (wave32_rows ? 19u : 35u) : wave32_rows ? 31u : 63u)}, 0, result_block);
     const auto result = fixture.Emit(operation, {high, low}, 0, result_block);
     const auto use = fixture.Emit(ValueOpcode::ReferenceU32, {result}, 0, result_block);
     using Terminator = Libs::Graphics::ShaderRecompiler::CFG::TerminatorKind;
@@ -755,10 +762,11 @@ void TestCompleteUMinReduction() {
       fixture.BlockAt().terminator.true_block = &fixture.BlockAt(1);
     }
     ValidateProgram(fixture.program, true);
-    const auto stats = EliminateReadLane(fixture.program, test == Case::Wave32 ? 32u : 64u);
+    const auto stats = EliminateReadLane(fixture.program, test == Case::Wave32 || wave32_rows ? 32u : 64u);
     const bool matches = test == Case::Masked || test == Case::Subset ||
         test == Case::Literal || test == Case::LiteralMasked || test == Case::LiteralMove ||
-        test == Case::Add || test == Case::Max || test == Case::Or || test == Case::And || test == Case::Xor;
+        test == Case::Add || test == Case::Max || test == Case::Or || test == Case::And || test == Case::Xor ||
+        test == Case::Butterfly || test == Case::ButterflyAdd || wave32_rows;
     Check(stats.rewritten_reductions == (matches ? 1u : 0u) && stats.rewritten_reads == 0,
           ("UMin reduction proof failed case " + std::to_string(static_cast<unsigned>(test))).c_str());
     if (matches) {
