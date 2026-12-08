@@ -662,7 +662,8 @@ void TestCompleteUMinReduction() {
     Previous, DppSource, CrossExec, CrossRow, CrossSelectorLow,
     CrossSelectorHigh, CrossFetch, CrossBound, CrossSource, FinalExec,
     Endpoint, EndpointSource, DifferentWitness, CrossBlock, WrongOperation, Add, Max, Or, And, Xor,
-    Butterfly, ButterflyAdd, ButterflyMixed, Wave32Rows, Wave32Butterfly
+    Butterfly, ButterflyAdd, ButterflyMixed, Wave32Rows, Wave32Butterfly,
+    SignedMin, SignedMax
   };
   for (const auto test : {Case::Masked, Case::Subset, Case::Literal,
        Case::LiteralMasked, Case::LiteralMove, Case::Wave32, Case::UnrelatedSeed,
@@ -674,7 +675,8 @@ void TestCompleteUMinReduction() {
        Case::CrossSource, Case::FinalExec, Case::Endpoint, Case::EndpointSource,
        Case::DifferentWitness, Case::CrossBlock, Case::WrongOperation,
        Case::Add, Case::Max, Case::Or, Case::And, Case::Xor,
-       Case::Butterfly, Case::ButterflyAdd, Case::ButterflyMixed, Case::Wave32Rows, Case::Wave32Butterfly}) {
+       Case::Butterfly, Case::ButterflyAdd, Case::ButterflyMixed, Case::Wave32Rows, Case::Wave32Butterfly,
+       Case::SignedMin, Case::SignedMax}) {
     Fixture fixture(test == Case::CrossBlock ? 2 : 1);
     const auto source = fixture.Emit(ValueOpcode::LaneId);
     const auto mask = fixture.Emit(ValueOpcode::ULessThan32, {source, Value(19u)});
@@ -690,7 +692,8 @@ void TestCompleteUMinReduction() {
         test == Case::ButterflyMixed || test == Case::Wave32Butterfly;
     const bool wave32_rows = test == Case::Wave32Rows || test == Case::Wave32Butterfly;
     const bool zero_neutral = test == Case::ButterflyAdd || test == Case::Add || test == Case::Max || test == Case::Or || test == Case::Xor;
-    const uint32_t neutral = zero_neutral ? 0u : UINT32_MAX;
+    const uint32_t neutral = test == Case::SignedMin ? 0x7fffffffu :
+        test == Case::SignedMax ? 0x80000000u : zero_neutral ? 0u : UINT32_MAX;
     const auto seed = test == Case::Literal || test == Case::UnmaskedSymbolic ? source :
         fixture.Emit(ValueOpcode::SelectU32,
             {seed_mask, source, Value(test == Case::WrongNeutral ? 0u : neutral)});
@@ -705,6 +708,8 @@ void TestCompleteUMinReduction() {
       case Case::Or: operation = ValueOpcode::BitwiseOr32; reduction_opcode = ValueOpcode::SubgroupOrU32; break;
       case Case::And: operation = ValueOpcode::BitwiseAnd32; reduction_opcode = ValueOpcode::SubgroupAndU32; break;
       case Case::Xor: operation = ValueOpcode::BitwiseXor32; reduction_opcode = ValueOpcode::SubgroupXorU32; break;
+      case Case::SignedMin: operation = ValueOpcode::SMin32; reduction_opcode = ValueOpcode::SubgroupSMinU32; break;
+      case Case::SignedMax: operation = ValueOpcode::SMax32; reduction_opcode = ValueOpcode::SubgroupSMaxU32; break;
       case Case::WrongOperation: operation = ValueOpcode::ISub32; break;
       default: break;
     }
@@ -766,7 +771,8 @@ void TestCompleteUMinReduction() {
     const bool matches = test == Case::Masked || test == Case::Subset ||
         test == Case::Literal || test == Case::LiteralMasked || test == Case::LiteralMove ||
         test == Case::Add || test == Case::Max || test == Case::Or || test == Case::And || test == Case::Xor ||
-        test == Case::Butterfly || test == Case::ButterflyAdd || wave32_rows;
+        test == Case::Butterfly || test == Case::ButterflyAdd || wave32_rows ||
+        test == Case::SignedMin || test == Case::SignedMax;
     Check(stats.rewritten_reductions == (matches ? 1u : 0u) && stats.rewritten_reads == 0,
           ("UMin reduction proof failed case " + std::to_string(static_cast<unsigned>(test))).c_str());
     if (matches) {
@@ -789,6 +795,48 @@ void TestCompleteUMinReduction() {
     } else {
       Check(use.Instruction()->Arg(0).Resolve() == result,
             "rejected UMin proof changed its original result");
+    }
+  }
+}
+
+
+void TestIndependentFragmentRowReduction() {
+  for (const bool butterfly : {false, true}) {
+    for (const uint32_t lane : {15u, 31u, 3u, 19u}) {
+      Fixture fixture;
+      fixture.program.stage = ShaderType::Pixel;
+      fixture.program.wave_size = 32;
+      const auto source = fixture.Emit(ValueOpcode::LaneId);
+      const auto mask = fixture.Emit(ValueOpcode::ULessThan32, {source, Value(19u)});
+      const auto not_mask = fixture.Emit(ValueOpcode::LogicalNot, {mask});
+      const auto full = fixture.Emit(ValueOpcode::LogicalOr, {mask, not_mask});
+      const auto seed = fixture.Emit(ValueOpcode::SelectU32, {mask, source, Value(0x7fffffffu)});
+      auto prefix = seed;
+      for (const uint32_t shift : {1u, 2u, 4u, 8u}) {
+        const DppMoveFlags flags{.control = (butterfly ? 0x160u : 0x110u) + shift};
+        const auto move = fixture.Emit(ValueOpcode::DppMoveU32, {prefix, full});
+        move.Instruction()->SetFlags(flags);
+        const auto combined = fixture.Emit(ValueOpcode::SMin32, {move, prefix});
+        const auto update = fixture.Emit(ValueOpcode::DppUpdateU32, {combined, prefix, full});
+        update.Instruction()->SetFlags(flags);
+        prefix = update;
+      }
+      const auto read = fixture.Emit(ValueOpcode::ReadLane, {prefix, Value(lane)});
+      const auto use = fixture.Emit(ValueOpcode::ReferenceU32, {read});
+      fixture.BlockAt().terminator.kind = Libs::Graphics::ShaderRecompiler::CFG::TerminatorKind::Return;
+      ValidateProgram(fixture.program, true);
+      const auto stats = EliminateReadLane(fixture.program, 32u);
+      const bool matches = butterfly || (lane & 15u) == 15u;
+      Check(stats.rewritten_reductions == (matches ? 1u : 0u), "independent fragment row proof");
+      if (matches) {
+        const auto* reduction = use.Instruction()->Arg(0).ResolveInstruction();
+        Check(reduction->GetOpcode() == ValueOpcode::SubgroupRowReduceU32 &&
+              reduction->Arg(0).Resolve() == seed.Resolve() &&
+              reduction->Arg(1).Resolve() == Value(lane >> 4u) &&
+              reduction->Arg(2).Resolve() == Value(static_cast<uint32_t>(ValueOpcode::SubgroupSMinU32)),
+              "independent fragment row changed seed, row or operation");
+      }
+      ValidateProgram(fixture.program, true);
     }
   }
 }
@@ -931,6 +979,7 @@ int main() {
     TestReadLaneElimination();
     TestWave64FragmentUniformLaneReads();
     TestCompleteUMinReduction();
+  TestIndependentFragmentRowReduction();
     TestOptimizationPipeline();
     TestControlFlowValueSurvivesReadLaneFolding();
     TestDeadPhiCyclesAndPlanningRoots();
