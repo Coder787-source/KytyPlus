@@ -196,6 +196,24 @@ public:
 		return {};
 	}
 
+	// A single row endpoint is sufficient if the entire row scan is proven.
+	// Keep this separate from whole-wave matching so a pair of reads is
+	// reduced together first. The caller limits this to pixel Wave32.
+	Value MatchRowRead(const Inst& read) {
+		const auto selector = read.Arg(1).Resolve();
+		if (!selector.IsImmediate() || selector.GetType() != Type::U32) return {};
+		const uint32_t lane = selector.U32() & 31u;
+		for (const uint32_t control: {0x110u, 0x160u}) {
+			if (control == 0x110u && (lane & 15u) != 15u) continue;
+			auto attempt = *this;
+			const auto seed = attempt.MatchScan(read.Arg(0), control);
+			// In a sparse fragment subgroup, absent lanes must have been
+			// initialized to the identity by an EXEC-derived predicate.
+			if (!seed.IsEmpty() && !attempt.saved_exec.IsEmpty()) return seed;
+		}
+		return {};
+	}
+
 private:
 	Value MatchHalves(Value source, uint32_t row_control) {
 		// Wave32 consists of two rows; Wave64 must first join the two rows
@@ -299,6 +317,8 @@ struct ReductionInfo { ValueOpcode opcode; uint32_t neutral; };
 std::optional<ReductionInfo> WaveReduction(ValueOpcode opcode) {
 	switch (opcode) {
 		case ValueOpcode::UMin32: return ReductionInfo{ValueOpcode::SubgroupUMinU32, UINT32_MAX};
+		case ValueOpcode::SMin32: return ReductionInfo{ValueOpcode::SubgroupSMinU32, 0x7fffffffu};
+		case ValueOpcode::SMax32: return ReductionInfo{ValueOpcode::SubgroupSMaxU32, 0x80000000u};
 		case ValueOpcode::IAdd32: return ReductionInfo{ValueOpcode::SubgroupIAddU32, 0u};
 		case ValueOpcode::UMax32: return ReductionInfo{ValueOpcode::SubgroupUMaxU32, 0u};
 		case ValueOpcode::BitwiseOr32: return ReductionInfo{ValueOpcode::SubgroupOrU32, 0u};
@@ -364,6 +384,32 @@ ReadLaneStats EliminateReadLane(Program& program, uint32_t wave_size) {
 			PhiMap phi_map;
 			inst.ReplaceUsesWith(GetRealValue(phi_map, chain.value, lane, wave_size));
 			stats.rewritten_reads++;
+		}
+	}
+	// Whole-wave replacements above must win over the individual row reads.
+	// Unused reads are ignored; the subsequent DCE removes their scans.
+	if (program.stage == ShaderType::Pixel && wave_size == 32u) {
+		for (auto* block: program.blocks) {
+			for (auto& inst: *block) {
+				if (inst.GetOpcode() != ValueOpcode::ReadLane || !inst.HasUses()) continue;
+				const auto selector = inst.Arg(1).Resolve();
+				if (!selector.IsImmediate() || selector.GetType() != Type::U32) continue;
+				for (const auto operation: {ValueOpcode::UMin32, ValueOpcode::UMax32,
+				                            ValueOpcode::SMin32, ValueOpcode::SMax32,
+				                            ValueOpcode::IAdd32, ValueOpcode::BitwiseOr32,
+				                            ValueOpcode::BitwiseAnd32, ValueOpcode::BitwiseXor32}) {
+					const auto info = WaveReduction(operation);
+					const auto seed = WaveReductionMatcher(block, operation, info->neutral, wave_size).MatchRowRead(inst);
+					if (seed.IsEmpty()) continue;
+					const auto position = std::find_if(block->begin(), block->end(),
+					                                  [&](const Inst& candidate) { return &candidate == &inst; });
+					auto& reduction = *block->PrependNewInst(position, ValueOpcode::SubgroupRowReduceU32,
+					    {seed, Value((selector.U32() & 31u) >> 4u), Value(static_cast<uint32_t>(info->opcode))});
+					inst.ReplaceUsesWith(Value(&reduction));
+					stats.rewritten_reductions++;
+					break;
+				}
+			}
 		}
 	}
 	return stats;

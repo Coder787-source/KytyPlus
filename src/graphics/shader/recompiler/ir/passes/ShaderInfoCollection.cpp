@@ -562,7 +562,13 @@ void Visit(Program& program, ShaderStageInputInfo input_info, InputUsage& inputs
 		case ValueOpcode::SubgroupOrU32:
 		case ValueOpcode::SubgroupAndU32:
 		case ValueOpcode::SubgroupXorU32:
+		case ValueOpcode::SubgroupSMinU32:
+		case ValueOpcode::SubgroupSMaxU32:
 		case ValueOpcode::SubgroupUMinU32: info.subgroup_arithmetic = true; break;
+		case ValueOpcode::SubgroupRowReduceU32:
+			info.subgroup_arithmetic = true;
+			info.subgroup_local_invocation_id = true;
+			break;
 		case ValueOpcode::DppMoveU32:
 		case ValueOpcode::ReadFirstLane:
 		case ValueOpcode::ReadLane: {

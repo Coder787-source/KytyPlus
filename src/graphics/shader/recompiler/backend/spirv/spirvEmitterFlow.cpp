@@ -1033,6 +1033,82 @@ uint32_t EmitSubgroupXorU32(ValueEmitContext& ctx, const IR::Inst& inst) {
 	return result;
 }
 
+// A signed reduction operates on signed SPIR-V integers, but the guest
+// register representation is still raw U32. Bitcast in both directions.
+static uint32_t EmitIntegerReduction(EmitterState& state, spv::Op op,
+                                     uint32_t value, bool signed_value) {
+	const auto scope = ConstantU32(state, spv::ScopeSubgroup);
+	const auto type = signed_value ? TypeI32(state) : TypeU32(state);
+	if (signed_value) {
+		const auto converted = state.builder.AllocateId();
+		state.builder.AddFunction(spv::OpBitcast, type, converted, value);
+		value = converted;
+	}
+	const auto reduced = state.builder.AllocateId();
+	state.builder.AddFunction(op, type, reduced, scope, spv::GroupOperationReduce, value);
+	if (!signed_value) return reduced;
+	const auto result = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpBitcast, TypeU32(state), result, reduced);
+	return result;
+}
+
+static uint32_t EmitSignedWaveReduction(ValueEmitContext& ctx, const IR::Inst& inst,
+                                        bool minimum) {
+	auto& state = ctx.state;
+	auto value = ctx.Arg(inst, 0);
+	if (ctx.other_half != nullptr && state.program.stage != ShaderType::Pixel) {
+		const auto low = ctx.HalfArg(inst, 0, 0);
+		const auto high = ctx.HalfArg(inst, 0, 1);
+		value = minimum ? EmitSMin32(state, low, high) : EmitSMax32(state, low, high);
+	}
+	if (state.scalar_subgroups) return value;
+	value = EmitNative<spv::OpSelect, IR::Type::U32>(
+	    state, EmitLiveInvocationPredicate(state, ConstantBool(state, true)), value,
+	    ConstantU32(state, minimum ? 0x7fffffffu : 0x80000000u));
+	return EmitIntegerReduction(state, minimum ? spv::OpGroupNonUniformSMin
+	                                           : spv::OpGroupNonUniformSMax, value, true);
+}
+
+uint32_t EmitSubgroupSMinU32(ValueEmitContext& ctx, const IR::Inst& inst) {
+	return EmitSignedWaveReduction(ctx, inst, true);
+}
+uint32_t EmitSubgroupSMaxU32(ValueEmitContext& ctx, const IR::Inst& inst) {
+	return EmitSignedWaveReduction(ctx, inst, false);
+}
+
+uint32_t EmitSubgroupRowReduceU32(ValueEmitContext& ctx, const IR::Inst& inst) {
+	auto& state = ctx.state;
+	const auto row = inst.Arg(1).Resolve();
+	const auto operation = inst.Arg(2).Resolve();
+	if (state.program.stage != ShaderType::Pixel || state.program.wave_size != 32u ||
+	    !row.IsImmediate() || row.U32() > 1u || !operation.IsImmediate()) {
+		ctx.Fail(inst, "invalid independent row reduction");
+	}
+	spv::Op opcode;
+	uint32_t identity;
+	bool signed_value = false;
+	switch (static_cast<IR::ValueOpcode>(operation.U32())) {
+		case IR::ValueOpcode::SubgroupUMinU32: opcode = spv::OpGroupNonUniformUMin; identity = UINT32_MAX; break;
+		case IR::ValueOpcode::SubgroupUMaxU32: opcode = spv::OpGroupNonUniformUMax; identity = 0; break;
+		case IR::ValueOpcode::SubgroupSMinU32: opcode = spv::OpGroupNonUniformSMin; identity = 0x7fffffffu; signed_value = true; break;
+		case IR::ValueOpcode::SubgroupSMaxU32: opcode = spv::OpGroupNonUniformSMax; identity = 0x80000000u; signed_value = true; break;
+		case IR::ValueOpcode::SubgroupIAddU32: opcode = spv::OpGroupNonUniformIAdd; identity = 0; break;
+		case IR::ValueOpcode::SubgroupOrU32: opcode = spv::OpGroupNonUniformBitwiseOr; identity = 0; break;
+		case IR::ValueOpcode::SubgroupAndU32: opcode = spv::OpGroupNonUniformBitwiseAnd; identity = UINT32_MAX; break;
+		case IR::ValueOpcode::SubgroupXorU32: opcode = spv::OpGroupNonUniformBitwiseXor; identity = 0; break;
+		default: ctx.Fail(inst, "unsupported independent row reduction");
+	}
+	const auto lane = EmitSubgroupLocalInvocationId(state);
+	const auto row_id = EmitBinaryU32(state, spv::OpShiftRightLogical, lane, ConstantU32(state, 4));
+	const auto selected = Binary(state, spv::OpIEqual, TypeBool(state), row_id,
+	                             ConstantU32(state, row.U32()));
+	const auto value = EmitNative<spv::OpSelect, IR::Type::U32>(
+	    state, EmitLiveInvocationPredicate(state, selected), ctx.Arg(inst, 0),
+	    ConstantU32(state, identity));
+	if (state.scalar_subgroups) return value;
+	return EmitIntegerReduction(state, opcode, value, signed_value);
+}
+
 uint32_t EmitWriteLane(ValueEmitContext& ctx, const IR::Inst& inst) {
 	auto&      state = ctx.state;
 	const auto hit   = state.builder.AllocateId();

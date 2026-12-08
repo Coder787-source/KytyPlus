@@ -245,6 +245,9 @@ uint32_t              EmitSubgroupUMaxU32(ValueEmitContext& ctx, const IR::Inst&
 uint32_t              EmitSubgroupOrU32(ValueEmitContext& ctx, const IR::Inst& inst);
 uint32_t              EmitSubgroupAndU32(ValueEmitContext& ctx, const IR::Inst& inst);
 uint32_t              EmitSubgroupXorU32(ValueEmitContext& ctx, const IR::Inst& inst);
+uint32_t              EmitSubgroupSMinU32(ValueEmitContext& ctx, const IR::Inst& inst);
+uint32_t              EmitSubgroupSMaxU32(ValueEmitContext& ctx, const IR::Inst& inst);
+uint32_t              EmitSubgroupRowReduceU32(ValueEmitContext& ctx, const IR::Inst& inst);
 uint32_t              EmitWriteLane(ValueEmitContext& ctx, const IR::Inst& inst);
 uint32_t              EmitPermlane16U32(ValueEmitContext& ctx, const IR::Inst& inst);
 uint32_t              EmitGetAttribute(ValueEmitContext& ctx, const IR::Inst& inst);

@@ -912,6 +912,8 @@ CompileResult CompileProgram(TranslateResult translated, const CompileOptions& o
 					case Op::SubgroupIAddU32:
 					case Op::SubgroupOrU32:
 					case Op::SubgroupAndU32:
+					case Op::SubgroupSMinU32:
+					case Op::SubgroupSMaxU32:
 					case Op::SubgroupXorU32: ++reductions; break;
 					default: break;
 				}
