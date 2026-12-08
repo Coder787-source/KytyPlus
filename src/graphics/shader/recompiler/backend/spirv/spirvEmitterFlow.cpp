@@ -752,6 +752,11 @@ uint32_t EmitUndefU1(EmitterState& state, const IR::Inst& inst) {
 	return result;
 }
 
+// Physical fragment subgroups may omit invocations even inside a 32-lane half.
+static uint32_t FragmentDppSourcePresent(ValueEmitContext& ctx, uint32_t lane) {
+	return EmitBallotLaneActiveBool(ctx.state, ctx.Ballot(IR::Value(true)), lane);
+}
+
 uint32_t EmitDppMoveU32(ValueEmitContext& ctx, const IR::Inst& inst) {
 	auto&      state    = ctx.state;
 	const auto flags    = inst.Flags<IR::DppMoveFlags>();
@@ -759,8 +764,13 @@ uint32_t EmitDppMoveU32(ValueEmitContext& ctx, const IR::Inst& inst) {
 	// The lane helper already supplies logical upper-half indices. Clamp invalid
 	// row shifts before executing a subgroup shuffle: the later select cannot
 	// make an out-of-range subgroup operation defined.
+	uint32_t fetchable = target.valid;
+	if (state.program.stage == ShaderType::Pixel) {
+		fetchable = Binary(state, spv::OpLogicalAnd, TypeBool(state), target.valid,
+		                   FragmentDppSourcePresent(ctx, target.lane));
+	}
 	const auto safe_lane = EmitNative<spv::OpSelect, IR::Type::U32>(
-	    state, target.valid, target.lane, EmitSubgroupLocalInvocationId(state));
+	    state, fetchable, target.lane, EmitSubgroupLocalInvocationId(state));
 	uint32_t shuffled;
 	if (ctx.other_half != nullptr && !state.scalar_subgroups) {
 		// Every supported DPP permutation is local to a row/quad/octet.
@@ -779,21 +789,32 @@ uint32_t EmitDppMoveU32(ValueEmitContext& ctx, const IR::Inst& inst) {
 		// out-of-bounds DPP target valid. With BOUND_CTRL set, such a target
 		// supplies zero rather than the shuffled value of an unrelated lane.
 		return EmitNative<spv::OpSelect, IR::Type::U32>(
-		    state, target.valid, shuffled, ConstantU32(state, 0));
+		    state, fetchable, shuffled, ConstantU32(state, 0));
 	}
 	const auto ballot        = ctx.Ballot(inst.Arg(1));
 	const auto source_active = EmitBallotLaneActiveBool(state, ballot, target.lane);
 	const auto can_fetch     = state.builder.AllocateId();
-	state.builder.AddFunction(spv::OpLogicalAnd, TypeBool(state), can_fetch, target.valid,
+	state.builder.AddFunction(spv::OpLogicalAnd, TypeBool(state), can_fetch, fetchable,
 	                          source_active);
 	return EmitNative<spv::OpSelect, IR::Type::U32>(ctx.state, can_fetch, shuffled,
 	                                                ConstantU32(state, 0));
 }
 
 uint32_t EmitDppUpdateU32(ValueEmitContext& ctx, const IR::Inst& inst) {
+	auto& state = ctx.state;
 	const auto flags = inst.Flags<IR::DppMoveFlags>();
-	const auto write = EmitDppWriteCondition(ctx, flags, ctx.Arg(inst, 2));
-	return EmitNative<spv::OpSelect, IR::Type::U32>(ctx.state, write, ctx.Arg(inst, 0),
+	auto write = EmitDppWriteCondition(ctx, flags, ctx.Arg(inst, 2));
+	if (state.program.stage == ShaderType::Pixel) {
+		// Preserve the old destination when a valid logical source has no
+		// corresponding host invocation. BOUND_CTRL still handles genuinely
+		// out-of-range DPP controls independently of missing fragment lanes.
+		const auto target = EmitDppTargetLane(state, flags);
+		const auto present = FragmentDppSourcePresent(ctx, target.lane);
+		const auto allowed = Binary(state, spv::OpLogicalOr, TypeBool(state),
+		                            EmitLogicalNotBool(state, target.valid), present);
+		write = Binary(state, spv::OpLogicalAnd, TypeBool(state), write, allowed);
+	}
+	return EmitNative<spv::OpSelect, IR::Type::U32>(state, write, ctx.Arg(inst, 0),
 	                                                ctx.Arg(inst, 1));
 }
 
