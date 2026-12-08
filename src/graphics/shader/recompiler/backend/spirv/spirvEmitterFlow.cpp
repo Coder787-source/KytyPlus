@@ -758,7 +758,11 @@ uint32_t EmitDppMoveU32(ValueEmitContext& ctx, const IR::Inst& inst) {
 	const auto target   = EmitDppTargetLane(state, flags);
 	const auto shuffled = ctx.Shuffle(inst, 0, target.lane);
 	if (flags.fetch_inactive) {
-		return shuffled;
+		// FI permits fetching a lane disabled by EXEC; it does not make an
+		// out-of-bounds DPP target valid. With BOUND_CTRL set, such a target
+		// supplies zero rather than the shuffled value of an unrelated lane.
+		return EmitNative<spv::OpSelect, IR::Type::U32>(
+		    state, target.valid, shuffled, ConstantU32(state, 0));
 	}
 	const auto ballot        = ctx.Ballot(inst.Arg(1));
 	const auto source_active = EmitBallotLaneActiveBool(state, ballot, target.lane);
