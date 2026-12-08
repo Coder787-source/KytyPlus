@@ -16,6 +16,8 @@ standalone project derived from [KytyPS5](https://github.com/KytyPS5/KytyPS5) (i
 > **Early-development software.** Many games still crash, hang, black-screen, or render incorrectly.
 > “Boots further” is not the same as “playable.” Do not expect AAA titles to run well.
 
+For installation, game setup, and troubleshooting, see the [KytyPlus Wiki](https://github.com/Coder787-source/KytyPlus/wiki).
+
 ## 🚨 WE NEED GAME TESTERS 🚨
 
 KytyPlus has a validated PKG/PFS parser, a strict ELF loader, and working SDL controller mapping. The infrastructure works. **The only thing missing is game results.**
