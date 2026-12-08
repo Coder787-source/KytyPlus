@@ -601,7 +601,8 @@ void DefineInputs(EmitterState& state) {
 		}
 	}
 	if (state.program.stage == ShaderType::Pixel &&
-	    (state.program.info.subgroup_ballot || state.program.info.subgroup_vote)) {
+	    (state.program.info.subgroup_ballot || state.program.info.subgroup_vote ||
+	     state.program.info.subgroup_arithmetic || state.program.info.subgroup_shuffle)) {
 		const auto variable = DefineInterfaceVariable(
 		    state, TypeBool(state), spv::StorageClassInput, "gl_HelperInvocation");
 		state.helper_invocation_variable = variable;

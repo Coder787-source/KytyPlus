@@ -1020,7 +1020,9 @@ uint32_t EmitWriteLane(ValueEmitContext& ctx, const IR::Inst& inst) {
 	                                       EmitSubgroupLocalInvocationId(state),
 	                                       ConstantU32(state, 31))
 	                       : EmitSubgroupLocalInvocationId(state);
-	state.builder.AddFunction(spv::OpIEqual, TypeBool(state), hit, lane, ctx.Arg(inst, 2));
+	state.builder.AddFunction(spv::OpIEqual, TypeBool(state), hit, lane,
+	                          EmitBinaryU32(state, spv::OpBitwiseAnd, ctx.Arg(inst, 2),
+	                                        ConstantU32(state, state.program.wave_size - 1u)));
 	return EmitNative<spv::OpSelect, IR::Type::U32>(ctx.state, hit, ctx.Arg(inst, 1),
 	                                                ctx.Arg(inst, 0));
 }
