@@ -80,23 +80,18 @@ void WarnMissingFormatFeature(vk::Format format, const char* access) {
 	auto usage = vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
 	if (info.IsBlock()) {
 		usage |= vk::ImageUsageFlagBits::eSampled;
-		const bool view_supports_storage = !Prospero::IsBc5Format(info.guest_format) ||
+		// BC5 raw-block writes are the only compressed storage path implemented
+		// by the shader backend. BC6H/BC7 and other sampled formats must not
+		// request speculative storage access (unsupported by Metal).
+		if (Prospero::IsBc5Format(info.guest_format) &&
+		    (flags & vk::ImageCreateFlagBits::eBlockTexelViewCompatible) &&
 		    HasFormatFeature(graphics.GetFormatProperties(vk::Format::eR32G32B32A32Uint),
-		                     vk::FormatFeatureFlagBits::eStorageImage);
-		if ((flags & vk::ImageCreateFlagBits::eBlockTexelViewCompatible) && view_supports_storage) {
+		                     vk::FormatFeatureFlagBits::eStorageImage)) {
 			const auto storage = usage | vk::ImageUsageFlagBits::eStorage;
 			if (graphics.GetImageFormatProperties(info.pixel_format, HostImageType(info.type),
 			                                      vk::ImageTiling::eOptimal, storage, flags,
 			                                      nullptr) == vk::Result::eSuccess) {
 				usage = storage;
-			} else {
-				static std::atomic_flag warned = ATOMIC_FLAG_INIT;
-				if (!warned.test_and_set(std::memory_order_relaxed)) {
-					Log::WriteToConsoleAndLog(fmt::format(
-					    "note: this device cannot create block-compressed images with storage "
-					    "access; {} images are created sampled-only\n",
-					    vk::to_string(info.pixel_format)));
-				}
 			}
 		}
 		return usage;
