@@ -602,5 +602,6 @@ with binaries.
 
 - **PS5 Pro mode:** experimental console-mode reporting and AGC compatibility; not native PSSR or a guarantee of Pro-enhanced rendering.
 - **FSR 3.1.3:** Windows x64 builds bundle AMD's official signed Vulkan provider. Genuine temporal upscaling requires verified scene inputs; the spatial fallback is used otherwise. See [FSR 3.1 integration and title-profile discovery](docs/FSR31.md).
+- **Optional NVIDIA DLSS for PS5 Pro PSSR:** Uses the upstream KytyPS5-derived NGX backend on supported RTX systems. Obtain the NVIDIA model separately under NVIDIA's terms; KytyPlus does not download or bundle proprietary DLSS binaries. FSR remains the default presentation upscaler. See [manual DLSS setup and attribution](docs/DLSS.md).
 - **Community testing:** report your OS, CPU/GPU, RAM, driver, title ID/version, exact build, settings, FPS, furthest point reached, and emulator logs. Please use legally obtained dumps. In particular, Silent Hill 2's memory-pressure crash and Demon's Souls' low frame rate need verification on additional hardware.
 

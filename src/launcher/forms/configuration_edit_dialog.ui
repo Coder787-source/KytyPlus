@@ -692,7 +692,7 @@
               <item row="11" column="0" colspan="2">
                 <widget class="QCheckBox" name="checkBox_dlss">
                   <property name="text"><string>DLSS for PSSR (NVIDIA RTX, experimental)</string></property>
-                  <property name="toolTip"><string>Requires PS5 Pro mode, a PSSR-compatible title and a compatible NVIDIA NGX runtime. Model folder is optional. FSR presentation settings remain separate.</string></property>
+                  <property name="toolTip"><string>Requires PS5 Pro mode, a PSSR-compatible title and a compatible NVIDIA NGX runtime. Obtain the model separately from NVIDIA; KytyPlus does not download it. Leave the folder empty for local discovery or browse to your model folder. FSR presentation settings remain separate.</string></property>
                 </widget>
               </item>
               <item row="12" column="0"><widget class="QLabel" name="label_dlss_folder"><property name="text"><string>DLSS model folder (optional)</string></property></widget></item>

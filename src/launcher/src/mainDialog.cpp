@@ -1,5 +1,4 @@
 #include "mainDialog.h"
-#include "dlssInstaller.h"
 #include "responsiveDialog.h"
 
 #include <functional>
@@ -539,13 +538,7 @@ void MainDialog::RunInterpreter(QProcess* process, const Configuration& info) {
 	QFileInfo f(interpreter);
 	auto      dir = f.absoluteDir();
 
-	Configuration launch_info;
-	launch_info.CopyFrom(info);
-	const auto model = DlssInstaller::Prepare(info, interpreter, this);
-	if (!model.isEmpty()) {
-		launch_info.dlss_folder = model;
-	}
-	auto args = CreateEmulatorArgs(launch_info);
+	auto args = CreateEmulatorArgs(info);
 	if (args.isEmpty()) {
 		QMessageBox::critical(this, tr("Error"), tr("Invalid emulator configuration"));
 		QApplication::quit();

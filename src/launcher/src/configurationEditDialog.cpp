@@ -335,7 +335,7 @@ void ConfigurationEditDialog::Init(const Configuration& info) {
 	m_ui->checkBox_ps5_pro->setChecked(info.ps5_pro_enabled);
 	m_ui->checkBox_dlss->setChecked(info.dlss_enabled);
 	m_ui->lineEdit_dlss_folder->setText(info.dlss_folder);
-	m_ui->lineEdit_dlss_folder->setPlaceholderText(tr("Automatic (NVIDIA runtime)"));
+	m_ui->lineEdit_dlss_folder->setPlaceholderText(tr("Automatic local discovery, or select your model folder"));
 	m_ui->checkBox_dlss->setEnabled(info.ps5_pro_enabled);
 	m_ui->lineEdit_dlss_folder->setEnabled(info.ps5_pro_enabled && info.dlss_enabled);
 	m_ui->button_dlss_folder->setEnabled(info.ps5_pro_enabled && info.dlss_enabled);
