@@ -1,0 +1,137 @@
+name: Publish v6.9 from completed run 48409904139
+on:
+  push:
+    branches: [ release-v6.9-artifacts ]
+    paths: [ '.github/workflows/publish-v6.9-artifacts.yml' ]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'Coder787-source/KytyPlus'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: kytyplus-release-v6.9
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: v6.9
+      RELEASE_NAME: KytyPlus-v6.9
+      SOURCE_SHA: fbeb9d9322b4935d8c7344b9b41c039edb93b0a0
+      SOURCE_RUN: '48409904139'
+    steps:
+      - name: Verify source run and artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" | jq -e --arg sha "$SOURCE_SHA" '.head_sha == $sha and .status == "completed" and .conclusion == "success"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/jobs" | jq -e '[.jobs[] | select(.name | startswith("Build KytyPlus (")) | .conclusion] == ["success","success","success"]'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/artifacts" | jq -e --arg sha "$SOURCE_SHA" '([.artifacts[] | select(.expired == false and .workflow_run.head_sha == $sha) | .name] | sort) == ["KytyPlus-Linux-x86_64","KytyPlus-Windows-x64","KytyPlus-macOS-x86_64"]'
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release already exists; refusing to replace it"
+            exit 1
+          fi
+      - name: Download Windows-x64 build
+        uses: actions/download-artifact@v4
+        with:
+          name: KytyPlus-Windows-x64
+          path: artifacts/KytyPlus-Windows-x64
+          run-id: ${{ env.SOURCE_RUN }}
+          github-token: ${{ github.token }}
+      - name: Download macOS-x86_64 build
+        uses: actions/download-artifact@v4
+        with:
+          name: KytyPlus-macOS-x86_64
+          path: artifacts/KytyPlus-macOS-x86_64
+          run-id: ${{ env.SOURCE_RUN }}
+          github-token: ${{ github.token }}
+      - name: Download Linux-x86_64 build
+        uses: actions/download-artifact@v4
+        with:
+          name: KytyPlus-Linux-x86_64
+          path: artifacts/KytyPlus-Linux-x86_64
+          run-id: ${{ env.SOURCE_RUN }}
+          github-token: ${{ github.token }}
+
+      - name: Package Windows build
+        shell: bash
+        working-directory: artifacts/KytyPlus-Windows-x64
+        run: |
+          shopt -s nullglob
+          archives=(*.zip)
+          test "${#archives[@]}" -eq 1
+          unzip -tq "${archives[0]}"
+          cp -- "${archives[0]}" "$GITHUB_WORKSPACE/$RELEASE_NAME-Windows-x64.zip"
+
+      - name: Package macOS build
+        shell: bash
+        run: |
+          macos_dir="artifacts/KytyPlus-macOS-x86_64"
+          test -d "$macos_dir"
+          # The emulator resolves its game-image helper next to its own executable, so the copy of
+          # naps/ at the release root is invisible from inside the bundle.
+          test -d "$macos_dir/naps"
+          rm -rf "$macos_dir/KytyPlus.app/Contents/MacOS/naps"
+          cp -R "$macos_dir/naps" "$macos_dir/KytyPlus.app/Contents/MacOS/naps"
+          # upload-artifact does not carry permission bits, so every program in the downloaded tree
+          # arrives non-executable and only the three paths chmod'd here survived. A bundle whose
+          # helper cannot be exec'd reaches the player as "Can't find emulator" (issue #21), so
+          # restore the bit for every Mach-O image in the release instead of a hand-picked list.
+          while IFS= read -r -d '' candidate; do
+            if file -b "$candidate" | grep -Eq '^Mach-O'; then chmod a+x "$candidate"; fi
+          done < <(find "$macos_dir" -type f -print0)
+          (
+            cd "$macos_dir"
+            zip -r "$GITHUB_WORKSPACE/$RELEASE_NAME-macOS-x86_64.zip" .
+          )
+          python3 - "$GITHUB_WORKSPACE/$RELEASE_NAME-macOS-x86_64.zip" <<'PY'
+          import sys, zipfile
+          required = ("KytyPlus.app/Contents/MacOS/KytyPlus", "KytyPlus.app/Contents/MacOS/kyty_emulator",
+                      "KytyPlus.app/Contents/MacOS/kyty_updater",
+                      "KytyPlus.app/Contents/MacOS/naps/kyty_naps_extractor",
+                      "kyty_emulator", "naps/kyty_naps_extractor", "shadps4")
+          entries = {i.filename.lstrip("./"): i for i in zipfile.ZipFile(sys.argv[1]).infolist()}
+          missing = [n for n in required if n not in entries]
+          unrunnable = [n for n in required if n in entries and not (entries[n].external_attr >> 16) & 0o111]
+          for name in missing:
+              print(f"::error::macOS release is missing {name}")
+          for name in unrunnable:
+              print(f"::error::macOS release stores {name} without the executable bit")
+          sys.exit(1 if missing or unrunnable else 0)
+          PY
+
+      - name: Package Linux build
+        shell: bash
+        run: |
+          linux_dir="artifacts/KytyPlus-Linux-x86_64"
+          test -d "$linux_dir"
+          # Same artifact round-trip as macOS: tar stores whatever mode the file has after download,
+          # so the programs the release does not name here ship without the executable bit.
+          while IFS= read -r -d '' candidate; do
+            if file -b "$candidate" | grep -Eq '^ELF'; then chmod a+x "$candidate"; fi
+          done < <(find "$linux_dir" -type f -print0)
+          tar -C "$linux_dir" -czf \
+            "$GITHUB_WORKSPACE/$RELEASE_NAME-Linux-x86_64.tar.gz" .
+
+      - name: Publish verified assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          assets=("$RELEASE_NAME-Windows-x64.zip" "$RELEASE_NAME-macOS-x86_64.zip" "$RELEASE_NAME-Linux-x86_64.tar.gz")
+          for asset in "${assets[@]}"; do test -s "$asset"; done
+          if git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$RELEASE_TAG" >/dev/null 2>&1; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" = "$SOURCE_SHA"
+          fi
+          cat > "$RUNNER_TEMP/release-notes.md" <<'EOF'
+          ## Changes
+          - Functional game icon size slider in list and grid views, with saved preferences.
+          - Selected-game artwork in the launcher.
+          - Experimental optional NVIDIA DLSS for PS5 Pro PSSR using upstream-derived NGX integration; manual model selection and official NVIDIA links. Proprietary DLSS binaries are not included.
+          - Texture subresource and mip-view fixes for rendering compatibility.
+          - Existing macOS rendering diagnostics retained. Astro Bot shadow-artifact resolution and RTX runtime behavior remain unverified.
+
+          Built from commit `fbeb9d9` in [Actions run 48409904139](https://github.com/Coder787-source/KytyPlus/actions/runs/48409904139). Windows, Linux and macOS builds passed. The Windows distribution is unsigned.
+          EOF
+          gh release create "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --title "$RELEASE_TAG" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" = "$SOURCE_SHA"
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,url,assets
