@@ -13214,7 +13214,7 @@ public:
   void CheckRenderExecutorStencilBindingDiscovery() {
     constexpr const char *name = "RenderExecutorStencilBindingDiscovery";
     constexpr uintptr_t base = 0x0000000203600000ull;
-    constexpr uint64_t allocation_size = 0x1000000;
+    constexpr uint64_t allocation_size = 0x3000000;
     constexpr uint64_t allocation_alignment = 0x10000;
     constexpr uint64_t depth_address = base + 0x40000;
     constexpr uint64_t stencil_address = base + 0x70000;
@@ -13849,6 +13849,54 @@ public:
                 ReadCachedTexel(name, context, store.image_id) ==
                     std::vector<uint32_t>{1, 1},
                 "query/store did not access the standalone 1x1 mip");
+      }
+      {
+        // Upstream KytyPS5 PR #2172: ASTRO BOT stores mip 6 in the tail of
+        // a six-level RGBA16F chain. Keep the original extent and mip index.
+        // Use dedicated backing beyond the earlier fixed-storage fixtures.
+        constexpr uint64_t address = base + 0x1000000;
+        ShaderRecompiler::IR::DescriptorValue descriptor{};
+        descriptor.dwords = {static_cast<uint32_t>(address >> 8u),
+                             0xc4700000u, 0x010dc1dfu, 0x91b66facu, 0, 0x00700050u, 0, 0};
+        descriptor.dword_count = 8;
+        const auto store = RenderExecutorTestAccess::ResolveTexture(
+            executor, fixed_storage_resource, descriptor);
+        Require(name, "tail mip view past MAX_MIP",
+                store.desc.info.extent.width == 1920 &&
+                    store.desc.info.extent.height == 1080 &&
+                    store.desc.info.resources.levels == 7 &&
+                    address + store.desc.info.data.size <= base + 0x2800000 &&
+                    store.desc.view_info.base_level == 6 &&
+                    store.desc.view_info.level_count == 1 &&
+                    texture_cache.FindTexture(store.image_id, store.desc) != nullptr,
+                "ASTRO BOT's mip 6 of a six-level 1920x1080 chain left the chain");
+      }
+      {
+        // No Man's Sky (upstream bd41e2f6c): a view outside the declared
+        // chain must still be allowed to rebase when the physical layout agrees.
+        constexpr uint64_t address = base + 0x2800000;
+        ShaderRecompiler::IR::DescriptorValue descriptor{};
+        descriptor.dwords = {static_cast<uint32_t>(address >> 8u),
+                             0xc3e00000u, 0x003fc03fu, 0xd051102cu, 0, 0x00700000u, 0, 0};
+        descriptor.dword_count = 8;
+        const auto store = RenderExecutorTestAccess::ResolveTexture(
+            executor, storage_resource, descriptor);
+        Require(name, "mip view past MAX_MIP",
+                store.desc.info.extent.width == 128 &&
+                    store.desc.info.extent.height == 128 &&
+                    store.desc.info.resources.levels == 1 &&
+                    store.desc.info.data.size == 0x20000 &&
+                    store.desc.view_info.base_level == 0 &&
+                    store.desc.view_info.level_count == 1 &&
+                    texture_cache.FindTexture(store.image_id, store.desc) != nullptr,
+                "a view past MAX_MIP did not rebase to its own 128x128 chain");
+#if KYTY_PLATFORM != KYTY_PLATFORM_WINDOWS
+        ExpectFatal("TailMipViewPastMaxMip", [&] {
+          auto tail = descriptor;
+          tail.dwords[3] = 0xd054402cu;
+          (void)RenderExecutorTestAccess::ResolveTexture(executor, storage_resource, tail);
+        });
+#endif
       }
       auto plain_mipped_storage_binding =
           RenderExecutorTestAccess::ResolveTexture(executor, storage_resource,
