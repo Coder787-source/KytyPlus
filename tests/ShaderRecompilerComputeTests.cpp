@@ -15848,6 +15848,62 @@ public:
                                                     stencil_layout.size, false),
               "depth prefetch performed final target acquisition");
 
+      {
+        // A later unrelated overlapping allocation must not reset an earlier
+        // mapping into a parent mip. Use separate backing from other fixtures.
+        constexpr uint64_t address = base + 0x2a00000;
+        auto parent = make_target_desc(address, 1536, {4, 4, 1});
+        parent.info.resources.levels = 2;
+        parent.info.pitch = 64;
+        parent.info.UpdateSize();
+        const auto parent_id =
+            TextureCacheTestAccess::InsertImage(texture_cache, parent.info);
+        auto unrelated = make_target_desc(address, 256, {1, 1, 1});
+        unrelated.info.pitch = 64;
+        unrelated.info.UpdateSize();
+        const auto unrelated_id =
+            TextureCacheTestAccess::InsertImage(texture_cache, unrelated.info);
+        auto child = make_target_desc(address, 512, {2, 2, 1});
+        child.info.pitch = 64;
+        child.info.UpdateSize();
+        const auto candidates = TextureCacheTestAccess::FindImages(
+            texture_cache, address, 512, false);
+        Require(name, "overlap ordering fixture",
+                candidates.size() == 2 && candidates[0] == parent_id &&
+                    candidates[1] == unrelated_id,
+                "fixture must visit an unrelated overlap after the containing mip");
+        Require(name, "preserve remapped mip across unrelated overlaps",
+                texture_cache.FindImage(child) == parent_id &&
+                    child.view_info.base_level == 1 &&
+                    texture_cache.FindRenderTarget(parent_id, child) != nullptr,
+                "a later unrelated overlap erased the selected native mip");
+      }
+      {
+        // A view of layer 1 of a two-layer suballocation beginning at layer 1
+        // of its parent must bind native layer 2, not native layer 1.
+        constexpr uint64_t address = base + 0x2a10000;
+        auto parent = make_target_desc(address, 4096, {4, 4, 1});
+        parent.info.resources.layers = 4;
+        parent.info.pitch = 64;
+        parent.info.UpdateSize();
+        const auto parent_id =
+            TextureCacheTestAccess::InsertImage(texture_cache, parent.info);
+        auto child = make_target_desc(address + 1024, 2048, {4, 4, 1});
+        child.info.resources.layers = 2;
+        child.info.pitch = 64;
+        child.info.UpdateSize();
+        child.view_info.base_layer = 1;
+        child.view_info.layer_count = 1;
+        Require(name, "relative layer remap fixture",
+                child.info.SliceOf(parent.info, 0) == 1,
+                "array fixture does not address the parent at layer 1");
+        Require(name, "preserve relative array-layer selection",
+                texture_cache.FindImage(child) == parent_id &&
+                    child.view_info.base_layer == 2 &&
+                    texture_cache.FindRenderTarget(parent_id, child) != nullptr,
+                "parent image lookup replaced instead of composing the layer selection");
+      }
+
       auto target_parent = make_target_desc(base, 1536, {4, 4, 1});
       target_parent.type = BindingType::RenderTarget;
       target_parent.info.resources.levels = 2;

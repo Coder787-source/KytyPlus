@@ -1391,18 +1391,26 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_format) {
 			}
 		}
 
-		int32_t view_mip   = -1;
-		int32_t view_layer = -1;
+		uint32_t view_mip_offset   = 0;
+		uint32_t view_layer_offset = 0;
 		if (!result) {
 			for (const auto candidate: candidates) {
-				view_mip                = -1;
-				view_layer              = -1;
+				if (candidate == result) {
+					continue;
+				}
 				const auto& merged_info = result ? m_slot_images[result].info : desc.info;
 				const auto  overlap     = ResolveOverlap(merged_info, desc.type, candidate, result);
 				if (overlap.image) {
-					result     = overlap.image;
-					view_mip   = overlap.mip;
-					view_layer = overlap.layer;
+					// ResolveOverlap describes the current owner relative to its new owner.
+					// Unrelated candidates and same-origin promotions must not erase an
+					// earlier subresource mapping. Nested mappings compose.
+					if (overlap.mip >= 0) {
+						view_mip_offset += static_cast<uint32_t>(overlap.mip);
+					}
+					if (overlap.layer >= 0) {
+						view_layer_offset += static_cast<uint32_t>(overlap.layer);
+					}
+					result = overlap.image;
 				}
 			}
 		} else if (block_alias) {
@@ -1426,6 +1434,9 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_format) {
 			}
 		}
 		if (!result) {
+			// A new native image starts at the original guest descriptor's origin.
+			view_mip_offset   = 0;
+			view_layer_offset = 0;
 			result         = InsertImage(desc.info);
 			auto& inserted = m_slot_images[result];
 			if (m_buffer_cache.HasGpuDirtyBytes(inserted.info.data.address,
@@ -1434,12 +1445,11 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_format) {
 			}
 		}
 		auto& image = m_slot_images[result];
-		if (view_mip >= 0) {
-			desc.view_info.base_level = static_cast<uint32_t>(view_mip);
-		}
-		if (view_layer >= 0) {
-			desc.view_info.base_layer = static_cast<uint32_t>(view_layer);
-		}
+		// The descriptor can already select a nonzero relative array layer.
+		// Translate that selection into the final native image, rather than
+		// replacing it with the origin of the containing guest subresource.
+		desc.view_info.base_level += view_mip_offset;
+		desc.view_info.base_layer += view_layer_offset;
 		image.tick_accessed_last = m_scheduler.CurrentTick();
 		TouchImage(image);
 	}
