@@ -31,13 +31,16 @@ int main(int argc, char** argv) {
 	QSettings settings(temp.filePath("settings.ini"), QSettings::IniFormat);
 	Configuration fresh;
 	Check(!fresh.ps5_pro_enabled, "base console is default");
-	Check(fresh.upscaler_method == Configuration::UpscalerMethod::Fsr1 &&
+	Check(!fresh.dlss_enabled && fresh.dlss_folder.isEmpty(), "DLSS is opt-in");
+	Check(fresh.upscaler_method == Configuration::UpscalerMethod::Fsr31 &&
 	          fresh.upscaler_quality == Configuration::UpscalerQuality::Performance &&
 	          fresh.upscaler_sharpness == 0.3f, "fresh launcher FSR defaults");
 	fresh.ReadSettings(&settings);
 	Check(!fresh.ps5_pro_enabled, "legacy settings keep base console");
 	fresh.ps5_pro_enabled = true;
-	Check(fresh.upscaler_method == Configuration::UpscalerMethod::Fsr1 &&
+	fresh.dlss_enabled = true;
+	fresh.dlss_folder = QStringLiteral("C:/DLSS models");
+	Check(fresh.upscaler_method == Configuration::UpscalerMethod::Fsr31 &&
 	          fresh.upscaler_quality == Configuration::UpscalerQuality::Performance &&
 	          fresh.upscaler_sharpness == 0.3f, "missing settings preserve defaults");
 	fresh.upscaler_method = Configuration::UpscalerMethod::Off;
@@ -48,12 +51,14 @@ int main(int argc, char** argv) {
 	Configuration loaded;
 	loaded.ReadSettings(&settings);
 	Check(loaded.ps5_pro_enabled, "Trinity preference persisted");
+	Check(loaded.dlss_enabled && loaded.dlss_folder == fresh.dlss_folder, "DLSS settings persisted");
 	Check(loaded.upscaler_method == Configuration::UpscalerMethod::Off &&
 	          loaded.upscaler_quality == Configuration::UpscalerQuality::Balanced &&
 	          loaded.upscaler_sharpness == 0.7f, "explicit user overrides preserved");
 	Configuration copied;
 	copied.CopyEmulatorSettingsFrom(loaded);
 	Check(copied.ps5_pro_enabled, "Trinity preference copied per game");
+	Check(copied.dlss_enabled && copied.dlss_folder == fresh.dlss_folder, "DLSS settings copied per game");
 	Check(copied.upscaler_method == Configuration::UpscalerMethod::Off,
 	      "copied per-game settings preserve override");
 	std::puts("Launcher configuration regression tests passed");

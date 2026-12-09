@@ -37,6 +37,8 @@ QVariantMap Configuration::GameSettings() const {
 	KYTY_CFG_SET(red_zone_protection_enabled);
 #endif
 	KYTY_CFG_SET(ps5_pro_enabled);
+	KYTY_CFG_SET(dlss_enabled);
+	KYTY_CFG_SET(dlss_folder);
 	KYTY_CFG_SET(upscaler_method);
 	KYTY_CFG_SET(upscaler_quality);
 	KYTY_CFG_SET(upscaler_sharpness);
@@ -101,6 +103,8 @@ void Configuration::ReadGameSettingsValues(const Settings& s) {
 	    s.value("red_zone_protection_enabled", red_zone_protection_enabled).toBool();
 #endif
 	ps5_pro_enabled = s.value("ps5_pro_enabled", false).toBool();
+	dlss_enabled = s.value("dlss_enabled", false).toBool();
+	dlss_folder = s.value("dlss_folder", QString()).toString();
 	upscaler_method = s.value("upscaler_method", QVariant::fromValue(upscaler_method).toString()).template value<decltype(upscaler_method)>();
 	upscaler_quality = s.value("upscaler_quality", QVariant::fromValue(upscaler_quality).toString()).template value<decltype(upscaler_quality)>();
 	upscaler_sharpness = s.value("upscaler_sharpness", QVariant::fromValue(upscaler_sharpness).toString()).template value<decltype(upscaler_sharpness)>();

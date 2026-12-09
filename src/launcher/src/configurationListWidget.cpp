@@ -9,6 +9,7 @@
 #include "configurationEditDialog.h"
 #include "configurationItem.h"
 #include "gameListTreeWidget.h"
+#include "gameContent.h"
 #include "inputMappingDialog.h"
 #include "logViewerDialog.h"
 #include "mainDialog.h"
@@ -29,6 +30,15 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHeaderView>
+#include <QItemSelectionModel>
+#include <QListView>
+#include <QSortFilterProxyModel>
+#include <QSlider>
+#include <QShortcut>
+#include <QHBoxLayout>
+#include <QImageReader>
+#include <QBuffer>
+#include <algorithm>
 #include <QIcon>
 #include <QInputDialog>
 #include <QJsonDocument>
@@ -71,9 +81,10 @@ constexpr int GAME_NAME_COLUMN             = 0;
 constexpr int GAME_SERIAL_COLUMN           = 1;
 constexpr int GAME_VERSION_COLUMN          = 2;
 constexpr int GAME_FIRMWARE_VERSION_COLUMN = 3;
-constexpr int GAME_PATH_COLUMN             = 4;
-constexpr int GAME_STATUS_COLUMN           = 5;
-constexpr int GAME_COMMENT_COLUMN          = 6;
+constexpr int GAME_SIZE_COLUMN             = 4;
+constexpr int GAME_PATH_COLUMN             = 5;
+constexpr int GAME_STATUS_COLUMN           = 6;
+constexpr int GAME_COMMENT_COLUMN          = 7;
 
 static QString NormalizeGameDirectory(const QString& dir) {
 	const auto trimmed = dir.trimmed();
@@ -134,17 +145,66 @@ static QStringList SettingsStringList(const QVariant& value) {
 	return text.isEmpty() ? QStringList() : QStringList({text});
 }
 
-static QString GetPic0Path(const Configuration& info) {
-	if (!info.artwork_background_path.isEmpty() && QFileInfo::exists(info.artwork_background_path)) {
-		return info.artwork_background_path;
-	}
-	if (info.basedir.isEmpty()) {
-		return {};
+namespace {
+
+class GameGridModel final: public QSortFilterProxyModel {
+public:
+	using QSortFilterProxyModel::QSortFilterProxyModel;
+
+	QVariant data(const QModelIndex& index, int role) const override {
+		// The list's row-height hint is not the grid tile's size.
+		return role == Qt::SizeHintRole ? QVariant {} : QSortFilterProxyModel::data(index, role);
 	}
 
-	const auto path = QDir(info.basedir).filePath(QStringLiteral("sce_sys/pic0.png"));
-	return QFileInfo::exists(path) ? QFileInfo(path).absoluteFilePath() : QString();
+protected:
+	bool filterAcceptsRow(int row, const QModelIndex& parent) const override {
+		const auto pattern = filterRegularExpression();
+		return pattern.match(sourceModel()->index(row, GAME_NAME_COLUMN, parent).data().toString()).hasMatch() ||
+		       pattern.match(sourceModel()->index(row, GAME_SERIAL_COLUMN, parent).data().toString()).hasMatch();
+	}
+};
+
+QPixmap ReadArtwork(const QByteArray& bytes) {
+	if (bytes.isEmpty()) {
+		return {};
+	}
+	QBuffer buffer;
+	buffer.setData(bytes);
+	if (!buffer.open(QIODevice::ReadOnly)) {
+		return {};
+	}
+	QImageReader reader(&buffer);
+	const auto size = reader.size();
+	if (!size.isValid() || size.width() > 8192 || size.height() > 8192 ||
+	    qint64(size.width()) * size.height() > 32 * 1024 * 1024) {
+		return {};
+	}
+	reader.setAutoTransform(true);
+	return QPixmap::fromImage(reader.read());
 }
+
+QPixmap LoadGameArtwork(const Configuration& info) {
+	if (!info.artwork_background_path.isEmpty()) {
+		const auto artwork = ReadArtwork(GameContent::ReadPath(
+		    GameContent::ToPath(info.artwork_background_path), GameContent::MaxImageSize));
+		if (!artwork.isNull()) {
+			return artwork;
+		}
+	}
+	if (!info.basedir.isEmpty()) {
+		for (const auto& relative: {QStringLiteral("sce_sys/pic0.png"),
+		                           QStringLiteral("sce_sys/pic1.png")}) {
+			const auto artwork = ReadArtwork(GameContent::ReadFile(
+			    info.basedir, relative, GameContent::MaxImageSize));
+			if (!artwork.isNull()) {
+				return artwork;
+			}
+		}
+	}
+	return {};
+}
+
+} // namespace
 
 static void ApplyGameListStyle(Ui::ConfigurationListWidget* ui) {
 	ui->cfgs_list->setAlternatingRowColors(false);
@@ -262,6 +322,7 @@ ConfigurationListWidget::ConfigurationListWidget(QWidget* parent)
 	m_ui->cfgs_list->setColumnWidth(GAME_SERIAL_COLUMN, 110);
 	m_ui->cfgs_list->setColumnWidth(GAME_VERSION_COLUMN, 120);
 	m_ui->cfgs_list->setColumnWidth(GAME_FIRMWARE_VERSION_COLUMN, 150);
+	m_ui->cfgs_list->setColumnWidth(GAME_SIZE_COLUMN, 110);
 	m_ui->cfgs_list->setColumnWidth(GAME_PATH_COLUMN, 320);
 	m_ui->cfgs_list->setColumnWidth(GAME_STATUS_COLUMN, 150);
 	m_ui->cfgs_list->setColumnWidth(GAME_COMMENT_COLUMN, 240);
@@ -287,7 +348,81 @@ ConfigurationListWidget::ConfigurationListWidget(QWidget* parent)
 
 	m_ui->cfgs_list->setDragDropMode(QAbstractItemView::NoDragDrop);
 
+	// Use the tree as the single source of game identity, artwork, status and ordering.
+	// The grid is a projection, not a second independently maintained game list.
+	m_grid_model = new GameGridModel(this);
+	m_grid_model->setSourceModel(m_ui->cfgs_list->model());
+	m_ui->cfgs_grid->setModel(m_grid_model);
+	m_ui->cfgs_grid->setModelColumn(GAME_NAME_COLUMN);
+	m_ui->cfgs_grid->setViewMode(QListView::IconMode);
+	m_ui->cfgs_grid->setFlow(QListView::LeftToRight);
+	m_ui->cfgs_grid->setWrapping(true);
+	m_ui->cfgs_grid->setResizeMode(QListView::Adjust);
+	m_ui->cfgs_grid->setMovement(QListView::Static);
+	m_ui->cfgs_grid->setSelectionMode(QAbstractItemView::SingleSelection);
+	m_ui->cfgs_grid->setEditTriggers(QAbstractItemView::NoEditTriggers);
+	m_ui->cfgs_grid->setDragDropMode(QAbstractItemView::NoDragDrop);
+	m_ui->cfgs_grid->setWordWrap(true);
+	m_ui->cfgs_grid->setContextMenuPolicy(Qt::CustomContextMenu);
+	m_ui->cfgs_grid->setStyleSheet(QStringLiteral(
+	    "QListView { background: transparent; border: 1px solid palette(mid); color: palette(text); }"
+	    "QListView::item { background: transparent; padding: 6px; }"
+	    "QListView::item:selected { background: palette(highlight); color: palette(highlighted-text); }"));
+	m_ui->grid_view_button->setIcon(QIcon(QStringLiteral(":/icons/grid-view.svg")));
+	m_ui->grid_view_button->setToolTip(tr("Switch between game list and grid"));
+	connect(m_ui->grid_size_slider, &QSlider::valueChanged, this,
+	        [this](int) { UpdateIconSize(); });
+	connect(m_ui->grid_view_button, &QToolButton::toggled, this, [this](bool grid) {
+		m_ui->game_views->setCurrentWidget(grid ? static_cast<QWidget*>(m_ui->cfgs_grid)
+		                                         : static_cast<QWidget*>(m_ui->cfgs_list));
+		SyncGridSelection();
+		UpdateIconSize();
+	});
+	connect(m_ui->cfgs_grid->selectionModel(), &QItemSelectionModel::currentChanged,
+	        this, [this](const QModelIndex& current, const QModelIndex&) {
+		        if (auto* item = GridItem(current); item && !item->isHidden()) {
+			        m_ui->cfgs_list->setCurrentItem(item);
+		        }
+	        });
+	connect(m_ui->cfgs_grid, &QListView::doubleClicked, this, [this](const QModelIndex& index) {
+		if (auto* item = GridItem(index)) {
+			m_ui->cfgs_list->setCurrentItem(item);
+			list_itemDoubleClicked(item, GAME_NAME_COLUMN);
+		}
+	});
+	for (const auto key: {Qt::Key_Return, Qt::Key_Enter}) {
+		auto* shortcut = new QShortcut(QKeySequence(key), m_ui->cfgs_grid);
+		shortcut->setContext(Qt::WidgetShortcut);
+		connect(shortcut, &QShortcut::activated, this, [this] {
+			if (auto* item = GridItem(m_ui->cfgs_grid->currentIndex())) {
+				m_ui->cfgs_list->setCurrentItem(item);
+				list_itemDoubleClicked(item, GAME_NAME_COLUMN);
+			}
+		});
+	}
+	connect(m_ui->cfgs_grid, &QListView::customContextMenuRequested, this,
+	        [this](const QPoint& pos) { ShowGameContextMenu(GridItem(m_ui->cfgs_grid->indexAt(pos))); });
+
+	auto* sort_button = new QToolButton(this);
+	sort_button->setText(tr("Sort"));
+	sort_button->setToolTip(tr("Sort games in list and grid"));
+	sort_button->setPopupMode(QToolButton::InstantPopup);
+	auto* sort_menu = new QMenu(sort_button);
+	for (int column = 0; column < m_ui->cfgs_list->columnCount(); ++column) {
+		auto* field = sort_menu->addMenu(m_ui->cfgs_list->headerItem()->text(column));
+		for (const auto order: {Qt::AscendingOrder, Qt::DescendingOrder}) {
+			auto* action = field->addAction(order == Qt::AscendingOrder ? tr("Ascending") : tr("Descending"));
+			connect(action, &QAction::triggered, this, [this, column, order] {
+				m_ui->cfgs_list->sortItems(column, order);
+				SyncGridSelection();
+			});
+		}
+	}
+	sort_button->setMenu(sort_menu);
+	m_ui->viewSearchLayout->insertWidget(m_ui->viewSearchLayout->indexOf(m_ui->grid_view_button), sort_button);
+
 	ReadSettings();
+	UpdateIconSize();
 	if (m_compatibility->IsLocal()) {
 		m_compatibility->Load();
 	}
@@ -326,6 +461,8 @@ void ConfigurationListWidget::WriteSettings() {
 	s->setValue(CONF_ADDONS_DIR, m_addons_dir);
 	s->setValue("grid_view", m_ui->grid_view_button->isChecked());
 	s->setValue("grid_icon_width", m_ui->grid_size_slider->value());
+	s->setValue("game_sort_column", m_ui->cfgs_list->sortColumn());
+	s->setValue("game_sort_descending", m_ui->cfgs_list->header()->sortIndicatorOrder() == Qt::DescendingOrder);
 	s->remove(CONF_GAME_DIR);
 	s->endGroup();
 
@@ -370,6 +507,12 @@ void ConfigurationListWidget::ReadSettings() {
 		m_game_dirs = NormalizeGameDirectories(SettingsStringList(s->value(CONF_GAME_DIR)));
 	}
 	m_addons_dir = NormalizeGameDirectory(s->value(CONF_ADDONS_DIR).toString());
+	m_ui->grid_size_slider->setValue(s->value("grid_icon_width", 224).toInt());
+	m_ui->grid_view_button->setChecked(s->value("grid_view", false).toBool());
+	const int sort_column = std::clamp(s->value("game_sort_column", GAME_NAME_COLUMN).toInt(),
+	                                   0, m_ui->cfgs_list->columnCount() - 1);
+	m_ui->cfgs_list->sortItems(sort_column, s->value("game_sort_descending", false).toBool()
+	                                         ? Qt::DescendingOrder : Qt::AscendingOrder);
 	s->endGroup();
 
 	s->beginGroup(CONF_GLOBAL);
@@ -727,7 +870,7 @@ bool ConfigurationListWidget::HasValidGameDirectory() const {
 void ConfigurationListWidget::ScanGameDirectory() {
 	m_selected_item = nullptr;
 	m_ui->cfgs_list->clear();
-	m_ui->cfgs_list->SetBackgroundImage({});
+	UpdateArtwork(nullptr);
 	m_ui->edit_button->setEnabled(false);
 	m_ui->delete_button->setEnabled(false);
 
@@ -883,7 +1026,9 @@ void ConfigurationListWidget::ScanGameDirectory() {
 		}
 	}
 
-	m_ui->cfgs_list->sortItems(GAME_NAME_COLUMN, Qt::AscendingOrder);
+	m_ui->cfgs_list->sortItems(m_ui->cfgs_list->sortColumn(),
+	                           m_ui->cfgs_list->header()->sortIndicatorOrder());
+	UpdateIconSize();
 	filter_configurations(m_ui->search_line_edit->text());
 }
 
@@ -1248,13 +1393,67 @@ void ConfigurationListWidget::filter_configurations(const QString& text) {
 		m_ui->cfgs_list->setCurrentItem(nullptr);
 		SelectItem(nullptr);
 	}
+	{
+		const QSignalBlocker blocker(m_ui->cfgs_grid->selectionModel());
+		m_grid_model->setFilterRegularExpression(QRegularExpression(
+		    QRegularExpression::escape(query), QRegularExpression::CaseInsensitiveOption));
+	}
+	SyncGridSelection();
+}
+
+ConfigurationItem* ConfigurationListWidget::GridItem(const QModelIndex& index) const {
+	const auto source = m_grid_model->mapToSource(index);
+	return source.isValid() ? static_cast<ConfigurationItem*>(m_ui->cfgs_list->itemFromIndex(source))
+	                        : nullptr;
+}
+
+void ConfigurationListWidget::SyncGridSelection() {
+	if (!m_grid_model) {
+		return;
+	}
+	const QSignalBlocker blocker(m_ui->cfgs_grid->selectionModel());
+	const auto source = m_selected_item && !m_selected_item->isHidden()
+	                      ? m_ui->cfgs_list->indexFromItem(m_selected_item, GAME_NAME_COLUMN)
+	                      : QModelIndex {};
+	const auto index = m_grid_model->mapFromSource(source);
+	m_ui->cfgs_grid->selectionModel()->setCurrentIndex(index, QItemSelectionModel::ClearAndSelect);
+	if (index.isValid() && m_ui->grid_view_button->isChecked()) {
+		m_ui->cfgs_grid->scrollTo(index);
+	}
+}
+
+void ConfigurationListWidget::UpdateIconSize() {
+	const int width = m_ui->grid_size_slider->value();
+	const int list_size = std::max(32, width / 4);
+	m_ui->cfgs_list->setIconSize(QSize(list_size, list_size));
+	for (int i = 0; i < m_ui->cfgs_list->topLevelItemCount(); ++i) {
+		m_ui->cfgs_list->topLevelItem(i)->setSizeHint(GAME_NAME_COLUMN, QSize(0, std::max(36, list_size + 12)));
+	}
+	m_ui->cfgs_list->doItemsLayout();
+	m_ui->cfgs_grid->setIconSize(QSize(width, width * 9 / 16));
+	m_ui->cfgs_grid->setGridSize(QSize(width + 20, width * 9 / 16 + 56));
+	m_ui->cfgs_grid->doItemsLayout();
+	m_ui->grid_size_slider->setToolTip(tr("Game icon size: %1 px").arg(
+	    m_ui->grid_view_button->isChecked() ? width : list_size));
+}
+
+void ConfigurationListWidget::UpdateArtwork(const ConfigurationItem* item) {
+	const auto key = item ? item->GetInfo().basedir + QLatin1Char('\n') +
+	                            item->GetInfo().artwork_background_path : QString {};
+	if (key != m_artwork_key) {
+		m_artwork_key = key;
+		m_artwork = item ? LoadGameArtwork(item->GetInfo()) : QPixmap {};
+	}
+	m_ui->cfgs_list->SetBackgroundImage(key, m_artwork);
+	m_ui->cfgs_grid->SetBackgroundImage(key, m_artwork);
 }
 
 void ConfigurationListWidget::SelectItem(QTreeWidgetItem* witem) {
 	auto* item = static_cast<ConfigurationItem*>(witem);
 	if (item == nullptr) {
 		m_selected_item = nullptr;
-		m_ui->cfgs_list->SetBackgroundImage({});
+		UpdateArtwork(nullptr);
+		SyncGridSelection();
 		m_ui->edit_button->setEnabled(false);
 		m_ui->delete_button->setEnabled(false);
 		emit Select();
@@ -1265,7 +1464,8 @@ void ConfigurationListWidget::SelectItem(QTreeWidgetItem* witem) {
 	m_ui->edit_button->setEnabled(!item->IsRunning());
 
 	m_selected_item = item;
-	m_ui->cfgs_list->SetBackgroundImage(GetPic0Path(item->GetInfo()));
+	UpdateArtwork(item);
+	SyncGridSelection();
 
 	emit Select();
 }
@@ -1283,8 +1483,10 @@ void ConfigurationListWidget::list_itemDoubleClicked(QTreeWidgetItem* witem, int
 }
 
 void ConfigurationListWidget::show_context_menu(const QPoint& pos) {
-	auto* item = static_cast<ConfigurationItem*>(m_ui->cfgs_list->itemAt(pos));
+	ShowGameContextMenu(static_cast<ConfigurationItem*>(m_ui->cfgs_list->itemAt(pos)));
+}
 
+void ConfigurationListWidget::ShowGameContextMenu(ConfigurationItem* item) {
 	if (item != nullptr) {
 		m_ui->cfgs_list->setCurrentItem(item);
 		SelectItem(item);

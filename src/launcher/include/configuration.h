@@ -175,6 +175,8 @@ public:
 	bool red_zone_protection_enabled = false;
 #endif
 	bool ps5_pro_enabled = false;
+	bool dlss_enabled = false;
+	QString dlss_folder;
 	UpscalerMethod upscaler_method    = UpscalerMethod::Fsr31;
 	UpscalerQuality upscaler_quality  = UpscalerQuality::Performance;
 	float upscaler_sharpness          = 0.3f;
@@ -226,6 +228,8 @@ public:
 		red_zone_protection_enabled = other.red_zone_protection_enabled;
 #endif
 		ps5_pro_enabled    = other.ps5_pro_enabled;
+		dlss_enabled = other.dlss_enabled;
+		dlss_folder = other.dlss_folder;
 		upscaler_method    = other.upscaler_method;
 		upscaler_quality   = other.upscaler_quality;
 		upscaler_sharpness = other.upscaler_sharpness;

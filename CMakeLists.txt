@@ -340,6 +340,7 @@ add_gpu_blit_shader(gpu_blit_fs_triangle gpu_blit_fs_triangle.vert)
 add_gpu_blit_shader(gpu_blit_color_to_ms_depth gpu_blit_color_to_ms_depth.frag)
 add_gpu_blit_shader(gpu_video_out_overlay gpu_video_out_overlay.frag)
 add_gpu_blit_shader(gpu_imgui_hdr gpu_video_out_overlay.frag -DIMGUI_HDR=1)
+add_gpu_blit_shader(gpu_pssr_linear gpu_pssr_linear.comp)
 list(APPEND kyty_emulator_src ${gpu_blit_shader_headers})
 
 list(APPEND kyty_emulator_src
@@ -379,7 +380,7 @@ set(kyty_emulator_link_libraries pkg_parser common Vulkan::Headers spirv-tools-o
 
 # KytyPlus networking uses the Windows system TLS backend.
 if(WIN32)
-	list(APPEND kyty_emulator_link_libraries winhttp ws2_32)
+	list(APPEND kyty_emulator_link_libraries winhttp ws2_32 advapi32)
 endif()
 
 # Linux system libraries.

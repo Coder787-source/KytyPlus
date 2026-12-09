@@ -206,6 +206,8 @@ struct ConfigOptions {
 	bool                   strict_unimplemented_enabled = false;
 	// Experimental Trinity profile: opt-in until Pro GPU and memory paths are validated.
 	bool                   ps5_pro_enabled = false;
+	std::filesystem::path  dlss_folder;
+	uint32_t               dlss_preset = 0;
 	std::vector<std::string> guest_arguments {""};
 };
 
@@ -217,6 +219,8 @@ void Load(const ConfigOptions& cfg);
 void ApplyIgpuDefaults(bool integrated_gpu);
 
 bool IsPs5Pro();
+const std::filesystem::path& GetDlssFolder();
+uint32_t GetDlssPreset();
 uint32_t GetScreenWidth();
 uint32_t GetScreenHeight();
 uint32_t GetGuestRenderWidth();

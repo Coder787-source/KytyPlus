@@ -64,6 +64,8 @@ static void PrintUsage() {
 	::printf("  --install-pkg <pkg>                 Parse/extract a PS4/PS5 .pkg, then exit.\n");
 	::printf("  --addcont-dir <dir>                  Add-ons (DLC) folder (default: none).\n");
 	::printf("  --console-model <ps5|ps5-pro>      Experimental PS5 Pro mode; default: ps5.\n");
+	::printf("  --dlss <folder>                    Experimental PS5 Pro PSSR via NVIDIA DLSS.\n");
+	::printf("  --dlss-preset <A-O>                Optional DLSS render preset.\n");
 	::printf("  --screen-width <num>                 Window width. Default: 1280.\n");
 	::printf("  --screen-height <num>                Window height. Default: 720.\n");
 	::printf("  --guest-render-width <num>           Engine resolution request. Default: 1920.\n");
@@ -338,6 +340,15 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 				::printf("invalid console model: %s (expected ps5 or ps5-pro)\n", value.c_str());
 				return false;
 			}
+		} else if (arg == "--dlss") {
+			if (value.empty()) { return false; }
+			options.config.dlss_folder = Common::PathFromUtf8(value);
+		} else if (arg == "--dlss-preset") {
+			if (value.size() != 1 || value[0] < 'A' || value[0] > 'O') {
+				::printf("DLSS preset must be A through O\n");
+				return false;
+			}
+			options.config.dlss_preset = static_cast<uint32_t>(value[0] - 'A' + 1);
 		} else if (arg == "--screen-width") {
 			options.config.screen_width = static_cast<uint32_t>(Common::ToInt32(value));
 		} else if (arg == "--screen-height") {
@@ -508,6 +519,20 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 			::printf("unknown option: %s\n", arg.c_str());
 			return false;
 		}
+	}
+
+	if (!show_help && (!options.config.dlss_folder.empty() || options.config.dlss_preset != 0)) {
+#if defined(__APPLE__)
+		::printf("NVIDIA DLSS is unavailable on macOS\n");
+		return false;
+#else
+		std::error_code ec;
+		if (!options.config.ps5_pro_enabled || options.config.dlss_folder.empty() ||
+		    !std::filesystem::is_directory(options.config.dlss_folder, ec) || ec) {
+			::printf("DLSS requires --console-model ps5-pro and a valid --dlss model directory\n");
+			return false;
+		}
+#endif
 	}
 
 	if (!show_help &&

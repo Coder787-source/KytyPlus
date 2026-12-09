@@ -7,9 +7,8 @@
 #include <QMap>
 #include <QString>
 #include <QStringList>
+#include <QPixmap>
 #include <QWidget>
-
-#include <memory>
 
 #include <memory>
 
@@ -19,6 +18,8 @@ class ControllerPreview;
 class QTreeWidgetItem;
 class QPoint;
 class MainDialog;
+class QSortFilterProxyModel;
+class QModelIndex;
 
 namespace Ui {
 class ConfigurationListWidget;
@@ -93,6 +94,11 @@ protected slots:
 private:
 	void               ClearCustomSettings(ConfigurationItem* item);
 	void               SelectItem(QTreeWidgetItem* witem);
+	void               UpdateIconSize();
+	void               SyncGridSelection();
+	void               UpdateArtwork(const ConfigurationItem* item);
+	void               ShowGameContextMenu(ConfigurationItem* item);
+	[[nodiscard]] ConfigurationItem* GridItem(const QModelIndex& index) const;
 	void               ApplyCompatibility();
 	void               ImportGameSettings(QWidget* parent);
 	void               ExportGameSettings(QWidget* parent) const;
@@ -113,6 +119,9 @@ private:
 	Configuration                 m_global_info;
 	QMap<QString, Configuration*> m_custom_infos;
 	CompatibilityDatabase*        m_compatibility = nullptr;
+	QSortFilterProxyModel*         m_grid_model = nullptr;
+	QString                       m_artwork_key;
+	QPixmap                       m_artwork;
 };
 
 #endif // CONFIGURATION_LIST_WIDGET_H

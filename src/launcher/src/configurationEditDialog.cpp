@@ -172,6 +172,19 @@ ConfigurationEditDialog::ConfigurationEditDialog(Configuration& info, QWidget* p
 
 	setSizeGripEnabled(true);
 	ResponsiveDialog::ScrollTabs(m_ui->settings_tabs);
+	const auto update_dlss = [this]() {
+		const bool pro = m_ui->checkBox_ps5_pro->isChecked();
+		m_ui->checkBox_dlss->setEnabled(pro);
+		const bool enabled = pro && m_ui->checkBox_dlss->isChecked();
+		m_ui->lineEdit_dlss_folder->setEnabled(enabled);
+		m_ui->button_dlss_folder->setEnabled(enabled);
+	};
+	connect(m_ui->checkBox_ps5_pro, &QCheckBox::toggled, this, update_dlss);
+	connect(m_ui->checkBox_dlss, &QCheckBox::toggled, this, update_dlss);
+	connect(m_ui->button_dlss_folder, &QToolButton::clicked, this, [this]() {
+		const auto folder = QFileDialog::getExistingDirectory(this, tr("DLSS model folder"), m_ui->lineEdit_dlss_folder->text());
+		if (!folder.isEmpty()) { m_ui->lineEdit_dlss_folder->setText(folder); }
+	});
 	Init(info);
 	if (!g_last_geometry.isEmpty()) {
 		restoreGeometry(g_last_geometry);
@@ -320,6 +333,18 @@ void ConfigurationEditDialog::Init(const Configuration& info) {
 	                                       Configuration::LogDirection::File);
 	m_ui->checkBox_profiler->setChecked(info.profiler_enabled);
 	m_ui->checkBox_ps5_pro->setChecked(info.ps5_pro_enabled);
+	m_ui->checkBox_dlss->setChecked(info.dlss_enabled);
+	m_ui->lineEdit_dlss_folder->setText(info.dlss_folder);
+	m_ui->checkBox_dlss->setEnabled(info.ps5_pro_enabled);
+	m_ui->lineEdit_dlss_folder->setEnabled(info.ps5_pro_enabled && info.dlss_enabled);
+	m_ui->button_dlss_folder->setEnabled(info.ps5_pro_enabled && info.dlss_enabled);
+#if defined(__APPLE__)
+	m_ui->checkBox_dlss->hide();
+	m_ui->label_dlss_folder->hide();
+	m_ui->lineEdit_dlss_folder->hide();
+	m_ui->button_dlss_folder->hide();
+#endif
+
 	ListInit(m_ui->comboBox_upscaler_method, info.upscaler_method);
 	ListInit(m_ui->comboBox_upscaler_quality, info.upscaler_quality);
 	m_ui->horizontalSlider_upscaler_sharpness->setValue(
@@ -528,6 +553,8 @@ static void UpdateInfo(Configuration& info, Ui::ConfigurationEditDialog& ui, boo
 	info.printf_output_file = ui.lineEdit_printf_file->text();
 	info.profiler_enabled = ui.checkBox_profiler->isChecked();
 	info.ps5_pro_enabled = ui.checkBox_ps5_pro->isChecked();
+	info.dlss_enabled = ui.checkBox_dlss->isChecked();
+	info.dlss_folder = ui.lineEdit_dlss_folder->text().trimmed();
 	info.upscaler_method =
 	    TextToEnum<Configuration::UpscalerMethod>(ui.comboBox_upscaler_method->currentText());
 	info.upscaler_quality =
@@ -550,6 +577,15 @@ static void UpdateInfo(Configuration& info, Ui::ConfigurationEditDialog& ui, boo
 }
 
 void ConfigurationEditDialog::save() {
+#if !defined(__APPLE__)
+	if (m_ui->checkBox_ps5_pro->isChecked() && m_ui->checkBox_dlss->isChecked() &&
+	    (m_ui->lineEdit_dlss_folder->text().trimmed().isEmpty() ||
+	     !QFileInfo(m_ui->lineEdit_dlss_folder->text().trimmed()).isDir())) {
+		QMessageBox::warning(this, tr("DLSS"), tr("Select a valid DLSS model folder."));
+		m_ui->lineEdit_dlss_folder->setFocus();
+		return;
+	}
+#endif
 	for (auto* field: {m_ui->lineEdit_shader_log_folder, m_ui->lineEdit_printf_file,
 	                   m_ui->lineEdit_cmd_dump_folder}) {
 		if (field->isEnabled() && field->text().isEmpty()) {

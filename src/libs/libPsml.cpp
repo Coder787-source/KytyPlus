@@ -1,3 +1,4 @@
+#include "common/emulatorConfig.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
 #include "loader/symbolDatabase.h"
@@ -8,6 +9,7 @@
 namespace Libs {
 
 namespace LibPsml {
+namespace PssrBackend { LIB_DEFINE(InitPsml_1); }
 
 LIB_VERSION("Psml", 1, "Psml", 1, 1);
 
@@ -323,6 +325,10 @@ static int KYTY_SYSV_ABI PsmlValidateObject(const void* object) {
 } // namespace Psml
 
 LIB_DEFINE(InitPsml_1) {
+	if (Config::IsPs5Pro() && !Config::GetDlssFolder().empty()) {
+		PssrBackend::InitPsml_1(s);
+		return;
+	}
 	LIB_FUNC("3WVD91e12ZQ", Psml::PsmlInitialize);
 	LIB_FUNC("+2KpvixvL6E", Psml::PsmlGetMainMemoryRequirements);
 	LIB_FUNC("eWoKNeB6V-k", Psml::PsmlSharedResourcesInitialize);

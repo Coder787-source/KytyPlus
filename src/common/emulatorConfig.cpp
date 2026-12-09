@@ -61,6 +61,15 @@ bool IsPs5Pro() {
 	return g_config != nullptr && g_config->ps5_pro_enabled;
 }
 
+const std::filesystem::path& GetDlssFolder() {
+	static const std::filesystem::path empty;
+	return g_config ? g_config->dlss_folder : empty;
+}
+
+uint32_t GetDlssPreset() {
+	return g_config ? g_config->dlss_preset : 0;
+}
+
 uint32_t GetScreenWidth() {
 	return g_config->screen_width;
 }
