@@ -11,7 +11,11 @@ Adapted from KytyPS5/KytyPS5, commit 782a85c621bd849762599a6a0e790596be119505 (n
 ## Manual model setup (Windows and Linux)
 
 1. Install a supported NVIDIA RTX driver.
-2. If a compatible model is not already available through local NGX discovery, obtain it yourself from the [official NVIDIA DLSS repository](https://github.com/NVIDIA/DLSS) under NVIDIA's applicable terms. KytyPlus does not download or distribute the proprietary runtime.
+2. If a compatible model is not already available through local NGX discovery, obtain it yourself directly from NVIDIA:
+   - **Windows x64:** [`nvngx_dlss.dll` in the official release folder](https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel).
+   - **Linux x64:** `libnvidia-ngx-dlss.so.*` in the [official release folder](https://github.com/NVIDIA/DLSS/tree/main/lib/Linux_x86_64/rel).
+
+   These NVIDIA-owned proprietary binaries are subject to the [NVIDIA RTX SDKs license](https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt), not KytyPlus's GPL-2.0 license. KytyPlus does not download or distribute them. Select the Super Resolution model, not the separate Frame Generation or Ray Reconstruction libraries.
 3. In the launcher, enable PS5 Pro and DLSS for PSSR. Browse to the directory containing the model, or leave the folder empty to use normal local NGX discovery.
 4. Launch a PSSR-compatible title. If NGX cannot initialize or the request is unsupported, the PSSR path falls back to linear scaling. The FSR presentation settings remain independent.
 
