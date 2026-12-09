@@ -162,27 +162,24 @@ jobs:
           Write-Host 'Verified pinned AMD FidelityFX 3.1.3 Vulkan provider'
 
       - name: Bundle shadPS4 (Windows, prebuilt latest)
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          # Ship the upstream prebuilt binary. KytyPlus unifies shadPS4's user tree by
-          # launching it with its working directory set to the shared parent, which stock
-          # shadPS4 already honors, so no source patch is required.
-          # Resolve the URL from the release rather than rebuilding the name: shadPS4
-          # inserts a build year, e.g. shadps4-win64-sdl-2026-0.20.0.zip.
-          url="$(curl -s https://api.github.com/repos/shadps4-emu/shadPS4/releases/latest \
-            | sed -n 's|.*"browser_download_url": *"\([^"]*shadps4-win64-sdl[^"]*\.zip\)".*|\1|p' \
-            | head -n1)"
-          test -n "$url" || { echo "::error::latest shadPS4 release has no Windows asset"; exit 1; }
-          echo "==> fetching $url"
-          curl --fail --location --retry 5 --retry-all-errors --retry-delay 2 \
-            --output "$RUNNER_TEMP/shadps4-win.zip" "$url"
-          unzip -o "$RUNNER_TEMP/shadps4-win.zip" -d "$RUNNER_TEMP/shadps4-win"
-          cp "$RUNNER_TEMP/shadps4-win/shadPS4.exe" _Build/windows/install/shadPS4.exe
-          # Ensure the executable bit is set ahead of time so the dispatcher
-          # can launch it without a chmod at runtime.
-          chmod +x _Build/windows/install/shadPS4.exe
-          ls -la _Build/windows/install/shadPS4.exe
+          $ErrorActionPreference = 'Stop'
+          # Use the Windows runner's native ZIP support instead of depending on
+          # unzip being present in Git Bash.
+          $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/shadps4-emu/shadPS4/releases/latest'
+          $asset = $release.assets | Where-Object { $_.name -like 'shadps4-win64-sdl*.zip' } | Select-Object -First 1
+          if (!$asset -or !$asset.browser_download_url) { throw 'Latest shadPS4 release has no Windows asset' }
+          $archive = Join-Path $env:RUNNER_TEMP 'shadps4-win.zip'
+          $staging = Join-Path $env:RUNNER_TEMP 'shadps4-win'
+          Write-Host "Fetching $($asset.browser_download_url)"
+          & curl.exe --fail --location --retry 5 --retry-all-errors --retry-delay 2 --output $archive $asset.browser_download_url
+          if ($LASTEXITCODE -ne 0) { throw "shadPS4 download failed (curl exit $LASTEXITCODE)" }
+          Expand-Archive -LiteralPath $archive -DestinationPath $staging -Force
+          $executable = Join-Path $staging 'shadPS4.exe'
+          if (!(Test-Path -LiteralPath $executable -PathType Leaf)) { throw 'shadPS4.exe missing from Windows archive' }
+          Copy-Item -LiteralPath $executable -Destination '_Build/windows/install/shadPS4.exe' -Force
+          Get-Item '_Build/windows/install/shadPS4.exe' | Select-Object FullName, Length
 
       - name: Package Windows distribution
         shell: pwsh
