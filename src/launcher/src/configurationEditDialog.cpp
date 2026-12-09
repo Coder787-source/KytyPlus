@@ -335,6 +335,7 @@ void ConfigurationEditDialog::Init(const Configuration& info) {
 	m_ui->checkBox_ps5_pro->setChecked(info.ps5_pro_enabled);
 	m_ui->checkBox_dlss->setChecked(info.dlss_enabled);
 	m_ui->lineEdit_dlss_folder->setText(info.dlss_folder);
+	m_ui->lineEdit_dlss_folder->setPlaceholderText(tr("Automatic (NVIDIA runtime)"));
 	m_ui->checkBox_dlss->setEnabled(info.ps5_pro_enabled);
 	m_ui->lineEdit_dlss_folder->setEnabled(info.ps5_pro_enabled && info.dlss_enabled);
 	m_ui->button_dlss_folder->setEnabled(info.ps5_pro_enabled && info.dlss_enabled);
@@ -579,9 +580,9 @@ static void UpdateInfo(Configuration& info, Ui::ConfigurationEditDialog& ui, boo
 void ConfigurationEditDialog::save() {
 #if !defined(__APPLE__)
 	if (m_ui->checkBox_ps5_pro->isChecked() && m_ui->checkBox_dlss->isChecked() &&
-	    (m_ui->lineEdit_dlss_folder->text().trimmed().isEmpty() ||
-	     !QFileInfo(m_ui->lineEdit_dlss_folder->text().trimmed()).isDir())) {
-		QMessageBox::warning(this, tr("DLSS"), tr("Select a valid DLSS model folder."));
+	    !m_ui->lineEdit_dlss_folder->text().trimmed().isEmpty() &&
+	    !QFileInfo(m_ui->lineEdit_dlss_folder->text().trimmed()).isDir()) {
+		QMessageBox::warning(this, tr("DLSS"), tr("Leave the DLSS model folder empty for automatic detection, or select a valid directory."));
 		m_ui->lineEdit_dlss_folder->setFocus();
 		return;
 	}

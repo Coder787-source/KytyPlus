@@ -692,10 +692,10 @@
               <item row="11" column="0" colspan="2">
                 <widget class="QCheckBox" name="checkBox_dlss">
                   <property name="text"><string>DLSS for PSSR (NVIDIA RTX, experimental)</string></property>
-                  <property name="toolTip"><string>Requires PS5 Pro mode, a PSSR-compatible title and a user-supplied DLSS model. FSR presentation settings remain separate.</string></property>
+                  <property name="toolTip"><string>Requires PS5 Pro mode, a PSSR-compatible title and a compatible NVIDIA NGX runtime. Model folder is optional. FSR presentation settings remain separate.</string></property>
                 </widget>
               </item>
-              <item row="12" column="0"><widget class="QLabel" name="label_dlss_folder"><property name="text"><string>DLSS model folder</string></property></widget></item>
+              <item row="12" column="0"><widget class="QLabel" name="label_dlss_folder"><property name="text"><string>DLSS model folder (optional)</string></property></widget></item>
               <item row="12" column="1"><layout class="QHBoxLayout" name="dlss_folder_layout"><item><widget class="QLineEdit" name="lineEdit_dlss_folder"/></item><item><widget class="QToolButton" name="button_dlss_folder"><property name="text"><string>Browse...</string></property></widget></item></layout></item>
               <item row="10" column="0" colspan="2">
                 <widget class="QCheckBox" name="checkBox_ps5_pro">

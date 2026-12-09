@@ -64,7 +64,7 @@ static void PrintUsage() {
 	::printf("  --install-pkg <pkg>                 Parse/extract a PS4/PS5 .pkg, then exit.\n");
 	::printf("  --addcont-dir <dir>                  Add-ons (DLC) folder (default: none).\n");
 	::printf("  --console-model <ps5|ps5-pro>      Experimental PS5 Pro mode; default: ps5.\n");
-	::printf("  --dlss <folder>                    Experimental PS5 Pro PSSR via NVIDIA DLSS.\n");
+	::printf("  --dlss <auto|folder>               Experimental PS5 Pro PSSR via NVIDIA DLSS.\n");
 	::printf("  --dlss-preset <A-O>                Optional DLSS render preset.\n");
 	::printf("  --screen-width <num>                 Window width. Default: 1280.\n");
 	::printf("  --screen-height <num>                Window height. Default: 720.\n");
@@ -342,7 +342,8 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 			}
 		} else if (arg == "--dlss") {
 			if (value.empty()) { return false; }
-			options.config.dlss_folder = Common::PathFromUtf8(value);
+			options.config.dlss_enabled = true;
+			options.config.dlss_folder = value == "auto" ? std::filesystem::path {} : Common::PathFromUtf8(value);
 		} else if (arg == "--dlss-preset") {
 			if (value.size() != 1 || value[0] < 'A' || value[0] > 'O') {
 				::printf("DLSS preset must be A through O\n");
@@ -521,15 +522,16 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 		}
 	}
 
-	if (!show_help && (!options.config.dlss_folder.empty() || options.config.dlss_preset != 0)) {
+	if (!show_help && (options.config.dlss_enabled || options.config.dlss_preset != 0)) {
 #if defined(__APPLE__)
 		::printf("NVIDIA DLSS is unavailable on macOS\n");
 		return false;
 #else
 		std::error_code ec;
-		if (!options.config.ps5_pro_enabled || options.config.dlss_folder.empty() ||
-		    !std::filesystem::is_directory(options.config.dlss_folder, ec) || ec) {
-			::printf("DLSS requires --console-model ps5-pro and a valid --dlss model directory\n");
+		if (!options.config.ps5_pro_enabled || !options.config.dlss_enabled ||
+		    (!options.config.dlss_folder.empty() &&
+		     (!std::filesystem::is_directory(options.config.dlss_folder, ec) || ec))) {
+			::printf("DLSS requires --console-model ps5-pro and --dlss auto or a valid model directory\n");
 			return false;
 		}
 #endif

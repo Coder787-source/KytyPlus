@@ -10,6 +10,7 @@
 #include "graphics/shader/shaderBindings.h"
 
 #include <SDL3/SDL_loadso.h>
+#include <SDL3/SDL_filesystem.h>
 #include <algorithm>
 #include <array>
 #include <span>
@@ -230,7 +231,7 @@ void SetEvaluation(Parameter& parameters, const Pssr::Request& request, Inputs& 
 }
 
 void Load() {
-	if (!Config::IsPs5Pro() || Config::GetDlssFolder().empty()) {
+	if (!Config::IsPs5Pro() || !Config::DlssEnabled()) {
 		return;
 	}
 #if defined(__APPLE__)
@@ -238,7 +239,8 @@ void Load() {
 	return;
 #endif
 	std::error_code error;
-	if (!std::filesystem::is_directory(Config::GetDlssFolder(), error)) {
+	if (!Config::GetDlssFolder().empty() &&
+	    (!std::filesystem::is_directory(Config::GetDlssFolder(), error) || error)) {
 		Warn("the specified model folder is not a readable directory");
 		return;
 	}
@@ -306,13 +308,37 @@ void Init(const GraphicContext& graphics, PFN_vkGetInstanceProcAddr get_instance
 		CloseCore();
 		return;
 	}
-	// Static, since NGX may keep these pointers.
-	static const std::wstring      path = Config::GetDlssFolder().wstring();
-	static const wchar_t* const    paths[] {path.c_str()};
-	static const FeatureCommonInfo info {.paths = paths, .path_count = 1};
-	const auto                     folder = Common::PathToString(Config::GetDlssFolder());
+	// Keep application data and optional model search paths separate. NGX can
+	// discover an installed runtime itself when no explicit model is supplied.
+	static const auto executable_dir = [] {
+		const char* base = SDL_GetBasePath();
+		return base ? Common::PathFromUtf8(base) : std::filesystem::path {};
+	}();
+	std::error_code error;
+	static const auto data_dir = [] {
+		const char* pref = SDL_GetPrefPath("KytyPlus", "NGX");
+		auto path = pref ? Common::PathFromUtf8(pref) : std::filesystem::path {};
+		SDL_free(const_cast<char*>(pref));
+		return path;
+	}();
+	if (data_dir.empty() || !std::filesystem::is_directory(data_dir, error) || error) {
+		Warn("NGX application data directory is unavailable");
+		CloseCore();
+		return;
+	}
+	static const std::wstring data_path = data_dir.wstring();
+	static const std::wstring model_path = Config::GetDlssFolder().empty()
+	                                           ? executable_dir.wstring()
+	                                           : Config::GetDlssFolder().wstring();
+	static const wchar_t* const paths[] {model_path.c_str()};
+	static const FeatureCommonInfo info {
+	    .paths = model_path.empty() ? nullptr : paths,
+	    .path_count = model_path.empty() ? 0u : 1u};
+	const auto folder = Config::GetDlssFolder().empty()
+	                        ? std::string("automatic NGX discovery")
+	                        : Common::PathToString(Config::GetDlssFolder());
 	if (const auto result = g_api.init(
-	        PROJECT_ID, ENGINE_CUSTOM, "1.0", paths[0], static_cast<VkInstance>(graphics.instance),
+	        PROJECT_ID, ENGINE_CUSTOM, "1.0", data_path.c_str(), static_cast<VkInstance>(graphics.instance),
 	        static_cast<VkPhysicalDevice>(graphics.physical_device),
 	        static_cast<VkDevice>(graphics.device), get_instance_proc_addr, get_device_proc_addr,
 	        SDK_VERSION, &info);

@@ -325,7 +325,7 @@ static int KYTY_SYSV_ABI PsmlValidateObject(const void* object) {
 } // namespace Psml
 
 LIB_DEFINE(InitPsml_1) {
-	if (Config::IsPs5Pro() && !Config::GetDlssFolder().empty()) {
+	if (Config::IsPs5Pro() && Config::DlssEnabled()) {
 		PssrBackend::InitPsml_1(s);
 		return;
 	}

@@ -392,8 +392,8 @@ static QStringList CreateEmulatorArgs(const Configuration& info) {
 	if (info.ps5_pro_enabled) {
 		args << "--console-model" << "ps5-pro";
 #if !defined(__APPLE__)
-		if (info.dlss_enabled && !info.dlss_folder.trimmed().isEmpty()) {
-			args << "--dlss" << info.dlss_folder;
+		if (info.dlss_enabled) {
+			args << "--dlss" << (info.dlss_folder.trimmed().isEmpty() ? QStringLiteral("auto") : info.dlss_folder);
 		}
 #endif
 	}
