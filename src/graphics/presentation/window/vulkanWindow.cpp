@@ -557,6 +557,8 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 
 	auto features12 = WindowContext::RequiredVulkan12Features();
 	features12.shaderSharedInt64Atomics = supported_features12.shaderSharedInt64Atomics;
+	features12.shaderBufferInt64Atomics = supported_features12.shaderBufferInt64Atomics;
+	graphics.shader_buffer_int64_atomics_enabled = features12.shaderBufferInt64Atomics != VK_FALSE;
 	vk::PhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR workgroup_layout {};
 	workgroup_layout.workgroupMemoryExplicitLayout =
 	    supported_workgroup_layout.workgroupMemoryExplicitLayout;
@@ -566,10 +568,22 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 	auto features11 = WindowContext::RequiredVulkan11Features();
 	features11.pNext = features12.pNext;
 	features12.pNext = &features11;
-	if (!features12.shaderSharedInt64Atomics || !workgroup_layout.workgroupMemoryExplicitLayout) {
+#if defined(__APPLE__)
+	// MoltenVK selects MSL 3.2 on macOS 15+. Older MSL backends lower
+	// memory-only barriers to execution barriers, which are unsafe inside
+	// a divergent atomic critical section.
+	graphics.software_lds_int64_atomics_available = false;
+	if (__builtin_available(macOS 15.0, *)) {
+		graphics.software_lds_int64_atomics_available = true;
+	}
+#endif
+	graphics.native_lds_int64_atomics_enabled =
+	    features12.shaderSharedInt64Atomics && workgroup_layout_extension &&
+	    workgroup_layout.workgroupMemoryExplicitLayout;
+	if (!graphics.native_lds_int64_atomics_enabled) {
 		Log::WriteToConsoleAndLog(fmt::format(
 		    "WARNING: Native 64-bit LDS atomics are unavailable: shaderSharedInt64Atomics={}, "
-		    "workgroupMemoryExplicitLayout={}. Continuing with the selected Vulkan device.\n",
+		    "workgroupMemoryExplicitLayout={}. Shader use will be diagnosed separately.\n",
 		    features12.shaderSharedInt64Atomics != VK_FALSE,
 		    workgroup_layout.workgroupMemoryExplicitLayout != VK_FALSE));
 	}

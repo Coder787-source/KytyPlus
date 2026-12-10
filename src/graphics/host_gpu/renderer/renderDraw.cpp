@@ -635,16 +635,30 @@ bool RenderExecutor::ConsumeMetadataColorOperation(CommandBuffer& buffer,
                                                    uint32_t render_target_slice_offset) {
 	const auto& ctx  = buffer.GetRegisters();
 	const auto  mode = ctx.GetColorControl().mode;
-	if (mode == static_cast<uint8_t>(CbColorMode::EliminateFastClear)) {
-		// FCE can precede any ordinary draw. Discover the target to materialize its native
-		// clear metadata before the expanded image is sampled.
-		RenderColorInfo target {};
-		ResolveRenderColorTarget(buffer, target, render_target_slice_offset, 0, true);
+	const bool eliminate = mode == static_cast<uint8_t>(CbColorMode::EliminateFastClear);
+	const bool dcc = mode == static_cast<uint8_t>(CbColorMode::DccDecompress);
+	if (eliminate || dcc) {
+		// A DCC decompression draw can be the first consumer of an outstanding
+		// native fast clear, just like FCE. Resolve the attachment before skipping
+		// the guest's metadata-only shader. The cache materializes only supported
+		// uniform clear codes, and leaves mixed/compressed metadata untouched.
+		const auto mask = ctx.GetRenderTargetMask();
+		for (uint32_t slot = 0; slot < 8u; ++slot) {
+			// The metadata-only draw convention also permits a zero write
+			// mask on slot zero. Otherwise, use only explicitly selected slots
+			// to avoid consuming metadata belonging to stale attachments.
+			if (mask == 0 ? slot != 0 : render_target_mask_slot(mask, slot) == 0) continue;
+			const auto& rt = ctx.GetRenderTarget(slot);
+			const bool has_dcc = rt.info.dcc_compression_enable && rt.dcc_addr.addr != 0;
+			const bool has_cmask = rt.info.cmask_fast_clear_enable && rt.cmask.addr != 0;
+			if (rt.base.addr == 0 || (!has_dcc && !(eliminate && has_cmask))) continue;
+			RenderColorInfo target {};
+			ResolveRenderColorTarget(buffer, target, render_target_slice_offset, slot, true);
+		}
 		return true;
 	}
-	// Metadata/decompression shaders must not export colors into the expanded image.
-	return mode == static_cast<uint8_t>(CbColorMode::FmaskDecompress) ||
-	       mode == static_cast<uint8_t>(CbColorMode::DccDecompress);
+	// FMASK decompression still uses the expanded host representation.
+	return mode == static_cast<uint8_t>(CbColorMode::FmaskDecompress);
 }
 
 struct DrawEmitInfo {
@@ -1149,6 +1163,61 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 		// Mesh dispatches are split below to respect host per-dimension and total limits.
 	}
 
+	DrawIndexBufferSource native_indices = index_source;
+	bool native_restart = primitive_restart_enable;
+#if defined(__APPLE__)
+	constexpr bool metal_fixed_restart = true;
+#else
+	constexpr bool metal_fixed_restart = false;
+#endif
+	std::vector<uint32_t> widened_indices;
+	const bool strip = topology == vk::PrimitiveTopology::eLineStrip ||
+	                   topology == vk::PrimitiveTopology::eTriangleStrip ||
+	                   topology == vk::PrimitiveTopology::eTriangleFan;
+	if (metal_fixed_restart && !mesh_active && strip && !primitive_restart_enable) {
+		// Metal cannot disable fixed-index restart on strip primitives. It
+		// is harmless for nonindexed draws, or already-expanded uint8 indices.
+		if (!draw.IsIndexed() || index_source.guest_element_size == 1) {
+			native_restart = true;
+		} else if (index_source.guest_element_size == 2) {
+			// Preserve the guest vertex number 65535 as a normal index.
+			// Read authoritative backing, including any pending GPU writes,
+			// before preparing resources (readback may submit the scheduler).
+			auto& cache = m_context.GetBufferCache();
+			if (cache.IsRegionGpuModified(index_source.address, index_source.size))
+				cache.ReadMemory(index_source.address, index_source.size, false);
+			std::vector<uint16_t> original(draw.index_count);
+			if (LibKernel::Memory::TryReadBacking(index_source.address, original.data(),
+			                                      index_source.size)) {
+				if (std::find(original.begin(), original.end(), uint16_t{0xffff}) != original.end()) {
+					widened_indices.assign(original.begin(), original.end());
+					native_indices.host_data = widened_indices.data();
+					native_indices.size = widened_indices.size() * sizeof(uint32_t);
+					native_indices.type = vk::IndexType::eUint32;
+				}
+				native_restart = true;
+			}
+		} else if (index_source.guest_element_size == 4) {
+			auto& cache = m_context.GetBufferCache();
+			if (cache.IsRegionGpuModified(index_source.address, index_source.size))
+				cache.ReadMemory(index_source.address, index_source.size, false);
+			std::vector<uint32_t> original(draw.index_count);
+			if (LibKernel::Memory::TryReadBacking(index_source.address, original.data(),
+			                                      index_source.size) &&
+			    std::find(original.begin(), original.end(), UINT32_MAX) == original.end()) {
+				native_restart = true;
+			}
+			// A valid 0xffffffff guest vertex cannot be widened further.
+			// Leave that case explicit rather than inventing a replacement.
+		}
+		if (!native_restart) {
+			static std::atomic_uint unsupported_restart_logs{0};
+			if (unsupported_restart_logs.fetch_add(1, std::memory_order_relaxed) < 16)
+				LOGF("Metal restart: cannot preserve disabled restart for index size=%u count=%u\n",
+				     index_source.guest_element_size, draw.index_count);
+		}
+	}
+
 	if (mesh_active && draw.IsIndexed()) {
 		// Register the original guest indices for shader reads; PrepareGraphicsBindings
 		// synchronizes registered BDA ranges before any draw commands are committed.
@@ -1176,14 +1245,14 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	if (!mesh_active) {
 		LogDrawPhase(draw.Name(), "PrepareVertexBuffers");
 		vertex_bindings = AcquireVertexBuffers(buffer, state.vertex_info[0]);
-		index_binding   = PrepareIndexBuffer(buffer, index_source);
+		index_binding   = PrepareIndexBuffer(buffer, native_indices);
 	}
 	if (draw.IsIndexed()) {
 		LogDrawPhase(draw.Name(), "CreatePipeline");
 	}
 	auto& pipeline = m_context.GetPipelineCache().GetGraphicsPipeline(
 	    std::span {state.color_info, state.color_count}, state.depth_info, vertex_stages, buffer,
-	    state.ps_active ? &state.ps_input_info : nullptr, topology, primitive_restart_enable,
+	    state.ps_active ? &state.ps_input_info : nullptr, topology, native_restart,
 	    state.programs);
 	vk::ImageAspectFlags feedback_aspects;
 	const auto rendering =
@@ -1352,7 +1421,16 @@ void RenderExecutor::DrawIndex(uint64_t submit_id, CommandBuffer& buffer,
 	std::vector<uint16_t> expanded_indices;
 	if (index_source.guest_element_size == 1) {
 		EXIT_NOT_IMPLEMENTED(args.index_addr == nullptr);
-		const auto* src = static_cast<const uint8_t*>(args.index_addr);
+		auto& cache = m_context.GetBufferCache();
+		if (cache.IsRegionGpuModified(index_source.address, index_source.size))
+			cache.ReadMemory(index_source.address, index_source.size, false);
+		std::vector<uint8_t> original(args.index_count);
+		if (!LibKernel::Memory::TryReadBacking(index_source.address, original.data(),
+		                                       index_source.size)) {
+			// Preserve the original CPU-mapped index path for non-backing allocations.
+			std::memcpy(original.data(), args.index_addr, original.size());
+		}
+		const auto* src = original.data();
 		expanded_indices.resize(args.index_count);
 		for (uint32_t i = 0; i < args.index_count; i++) {
 			expanded_indices[i] = primitive_restart && src[i] == 0xffu ? 0xffffu : src[i];

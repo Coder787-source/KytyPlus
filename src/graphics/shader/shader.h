@@ -91,6 +91,7 @@ struct ShaderWorkgroupInputInfo {
 	uint32_t scratch_size_dwords = 0;
 	uint32_t host_subgroup_size  = 64;
 	uint32_t wave_size           = 64;
+	bool software_lds_int64_atomics = false;
 };
 
 struct ShaderMeshInputInfo: ShaderWorkgroupInputInfo {
@@ -205,6 +206,8 @@ struct ShaderPixelInputInfo {
 	uint8_t                                        target_packed_unorm_mask      = 0;
 	// CB round mode per converted export: zero adds half an LSB, one truncates.
 	uint8_t                                        target_round_mode            = 0;
+	// Ordinary nonblended UNorm attachments with explicit truncation.
+	std::array<uint8_t, 8>                          target_unorm_truncate_bits   = {};
 	uint32_t                                       scratch_size_dwords          = 0;
 	bool                                           ps_pos_x                     = false;
 	bool                                           ps_pos_y                     = false;

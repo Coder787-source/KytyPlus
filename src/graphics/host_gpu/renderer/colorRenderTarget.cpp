@@ -239,6 +239,17 @@ void RenderExecutor::ResolveRenderColorTarget(CommandBuffer& buffer, RenderColor
 		desc.info.metadata.clear_word =
 		    rt.clear_word0.word0 | (uint64_t {rt.clear_word1.word1} << 32u);
 		desc.info.metadata.clear_register_valid = true;
+		if (!rt.attrib3.metadata_pipe_aligned || metadata_size.size == 0) {
+			static std::atomic_uint logs{0};
+			if (logs.fetch_add(1, std::memory_order_relaxed) < 32) {
+				LOGF("ColorMetadata: slot=%u base=0x%016" PRIx64 " kind=%s meta=0x%016" PRIx64
+				     " size=%u extent=%ux%u layers=%u mip=%u samples=%u aligned=%u\n",
+				     rt_slot, rt.base.addr, has_dcc ? "DCC" : "CMASK",
+				     desc.info.metadata.range.address, metadata_size.size,
+				     width, height, layers, rt.view.current_mip_level, samples,
+				     static_cast<uint32_t>(rt.attrib3.metadata_pipe_aligned));
+			}
+		}
 	}
 	desc.view_info.format = target_format.format;
 	if (is_1d) {

@@ -10,6 +10,65 @@
 namespace Libs::Graphics::ShaderRecompiler::Spirv::Emitter {
 namespace {
 
+// Serialize mixed-width LDS atomic operations with one workgroup-local
+// 32-bit lock. The winning invocation completes AND releases its critical
+// section in the same loop iteration; no lane spins while holding the lock.
+// This is an experimental backend for devices lacking native qword atomics.
+template <typename Fn>
+uint32_t EmitLdsAtomicCriticalSection(EmitterState& state, uint32_t type,
+                                      uint32_t zero, Fn&& operation) {
+	const auto predecessor = state.current_label;
+	const auto header = state.builder.AllocateId();
+	const auto attempt = state.builder.AllocateId();
+	const auto winner = state.builder.AllocateId();
+	const auto joined = state.builder.AllocateId();
+	const auto retry = state.builder.AllocateId();
+	const auto merge = state.builder.AllocateId();
+	const auto acquired = state.builder.AllocateId();
+	const auto next_result = state.builder.AllocateId();
+	const auto done = state.builder.AllocateId();
+	const auto result = state.builder.AllocateId();
+	const auto scope = ConstantU32(state, spv::ScopeWorkgroup);
+	const auto lock_memory = spv::MemorySemanticsWorkgroupMemoryMask;
+	const auto data_memory = state.lds_storage_class == spv::StorageClassStorageBuffer
+	    ? spv::MemorySemanticsUniformMemoryMask : spv::MemorySemanticsWorkgroupMemoryMask;
+	const auto acquire = ConstantU32(state, spv::MemorySemanticsAcquireMask | lock_memory | data_memory);
+	const auto release = ConstantU32(state, spv::MemorySemanticsReleaseMask | lock_memory | data_memory);
+	const auto relaxed = ConstantU32(state, spv::MemorySemanticsMaskNone);
+	state.builder.AddFunction(spv::OpBranch, header);
+	EmitLabel(state, header);
+	state.builder.AddFunction(spv::OpPhi, TypeBool(state), done,
+	                          ConstantBool(state, false), predecessor, acquired, retry);
+	state.builder.AddFunction(spv::OpPhi, type, result, zero, predecessor, next_result, retry);
+	state.builder.AddFunction(spv::OpLoopMerge, merge, retry, spv::LoopControlMaskNone);
+	state.builder.AddFunction(spv::OpBranchConditional, done, merge, attempt);
+
+	EmitLabel(state, attempt);
+	const auto previous = state.builder.AllocateId();
+	state.builder.AddFunction(spv::OpAtomicCompareExchange, TypeU32(state), previous,
+	    state.lds_atomic_lock, scope, acquire, relaxed, ConstantU32(state, 1), ConstantU32(state, 0));
+	state.builder.AddFunction(spv::OpIEqual, TypeBool(state), acquired, previous, ConstantU32(state, 0));
+	state.builder.AddFunction(spv::OpSelectionMerge, joined, spv::SelectionControlMaskNone);
+	state.builder.AddFunction(spv::OpBranchConditional, acquired, winner, joined);
+	EmitLabel(state, winner);
+	// SPIRV-Cross emits relaxed MSL atomics even for SPIR-V acquire/release.
+	// Explicit memory fences (not execution barriers) preserve ordering on
+	// Metal 3.2+ without requiring the inactive lanes to rendezvous.
+	state.builder.AddFunction(spv::OpMemoryBarrier, scope, acquire);
+	const auto value = operation();
+	state.builder.AddFunction(spv::OpMemoryBarrier, scope, release);
+	state.builder.AddFunction(spv::OpAtomicStore, state.lds_atomic_lock, scope, release, ConstantU32(state, 0));
+	const auto winner_exit = state.current_label;
+	state.builder.AddFunction(spv::OpBranch, joined);
+	EmitLabel(state, joined);
+	state.builder.AddFunction(spv::OpPhi, type, next_result, value, winner_exit, zero, attempt);
+	state.builder.AddFunction(spv::OpBranch, retry);
+	EmitLabel(state, retry);
+	state.builder.AddFunction(spv::OpBranch, header);
+	EmitLabel(state, merge);
+	return result;
+}
+
 uint32_t AndCondition(EmitterState& state, uint32_t lhs, uint32_t rhs) {
 	return Binary(state, spv::OpLogicalAnd, TypeBool(state), lhs, rhs);
 }
@@ -552,6 +611,13 @@ void StoreSubwordInBounds(ValueEmitContext& ctx, const IR::MemoryInfo& mem,
 		const auto old = ctx.state.builder.AllocateId();
 		ctx.state.builder.AddFunction(spv::OpLoad, TypeU32(ctx.state), old, pointer);
 		ctx.state.builder.AddFunction(spv::OpStore, pointer, merge(old));
+	} else if (mem.kind == IR::ResourceKind::Lds && ctx.state.software_lds_atomic64) {
+		// Subword DS stores use a read-modify-write on the containing dword.
+		// They must not interleave with a software qword atomic on that word.
+		EmitLdsAtomicCriticalSection(ctx.state, TypeU32(ctx.state),
+		    ConstantU32(ctx.state, 0), [&] {
+			    return AtomicUpdate(ctx.state, pointer, mem.kind, merge);
+		    });
 	} else {
 		AtomicUpdate(ctx.state, pointer, mem.kind, merge);
 	}
@@ -662,7 +728,12 @@ uint32_t EmitAtomicAccess(ValueEmitContext& ctx, const IR::Inst& inst,
 		const auto resource = PrepareMemoryResourceAccess(ctx.state, mem);
 		return EmitValueOrZeroIfCondition(
 		    ctx.state, EmitMemoryElementInBounds(ctx.state, resource, index), [&]() {
-			    return operation(EmitMemoryElementPointer(ctx.state, resource, index));
+			    const auto pointer = EmitMemoryElementPointer(ctx.state, resource, index);
+			    if (mem.kind == IR::ResourceKind::Lds && ctx.state.software_lds_atomic64) {
+				    return EmitLdsAtomicCriticalSection(ctx.state, TypeU32(ctx.state),
+				        ConstantU32(ctx.state, 0), [&] { return operation(pointer); });
+			    }
+			    return operation(pointer);
 		    });
 	});
 }
@@ -1410,6 +1481,51 @@ void EmitSharedAtomic64(ValueEmitContext& ctx, const IR::Inst& inst) {
 	                              ConstantU32(state, LdsDwordCount(state) / 2u));
 	const auto active = EmitLogicalAndBool(state, ctx.Arg(inst, inst.NumArgs() - 1), in_bounds);
 	const auto emit = [&]() {
+		if (state.software_lds_atomic64) {
+			const auto resource = PrepareMemoryResourceAccess(state, mem);
+			const auto low_index = EmitBinaryU32(state, spv::OpIMul, index, ConstantU32(state, 2));
+			const auto lo = EmitMemoryElementPointer(state, resource, low_index);
+			const auto hi = EmitMemoryElementPointer(state, resource,
+			    EmitAddU32(state, low_index, ConstantU32(state, 1)));
+			const auto operand = ctx.Arg(inst, 1);
+			const auto replacement_operand = inst.GetOpcode() == IR::ValueOpcode::SharedAtomicCmpSwap64
+			    ? ctx.Arg(inst, 2) : 0u;
+			return EmitLdsAtomicCriticalSection(state, TypeU64(state), ConstantU64(state, 0), [&] {
+				const auto scope = ConstantU32(state, spv::ScopeWorkgroup);
+				const auto relaxed = ConstantU32(state, spv::MemorySemanticsMaskNone);
+				const auto load = [&](uint32_t ptr) {
+					const auto word = state.builder.AllocateId();
+					state.builder.AddFunction(spv::OpAtomicLoad, TypeU32(state), word, ptr, scope, relaxed);
+					return word;
+				};
+				const auto old_low = load(lo);
+				const auto old_high = load(hi);
+				const auto old = PackU64(state, old_low, old_high);
+				uint32_t next = 0;
+				switch (inst.GetOpcode()) {
+					case IR::ValueOpcode::SharedAtomicIAdd64:
+						next = Binary(state, spv::OpIAdd, TypeU64(state), old, operand); break;
+					case IR::ValueOpcode::SharedAtomicOr64:
+						next = Binary(state, spv::OpBitwiseOr, TypeU64(state), old, operand); break;
+					case IR::ValueOpcode::SharedAtomicUMax64:
+						next = Select(state, TypeU64(state),
+						    Binary(state, spv::OpUGreaterThan, TypeBool(state), operand, old),
+						    operand, old); break;
+					case IR::ValueOpcode::SharedAtomicCmpSwap64:
+						next = Select(state, TypeU64(state),
+						    Binary(state, spv::OpIEqual, TypeBool(state), old, operand),
+						    replacement_operand, old); break;
+					default: EXIT("Unsupported software LDS qword atomic\n");
+				}
+				const auto pair = Unary(state, spv::OpBitcast, TypeU32Vector(state, 2), next);
+				const auto low = state.builder.AllocateId(), high = state.builder.AllocateId();
+				state.builder.AddFunction(spv::OpCompositeExtract, TypeU32(state), low, pair, 0u);
+				state.builder.AddFunction(spv::OpCompositeExtract, TypeU32(state), high, pair, 1u);
+				state.builder.AddFunction(spv::OpAtomicStore, lo, scope, relaxed, low);
+				state.builder.AddFunction(spv::OpAtomicStore, hi, scope, relaxed, high);
+				return old;
+			});
+		}
 		auto native_index = index;
 		auto semantics = spv::MemorySemanticsWorkgroupMemoryMask;
 		if (state.lds_storage_class == spv::StorageClassStorageBuffer) {
@@ -1524,14 +1640,19 @@ uint32_t EmitAppendConsume(ValueEmitContext& ctx, const IR::Inst& inst) {
 	                 state.lane_count == 2 ? has_writers : AndCondition(state, exec, has_writers),
 	                 bounds));
 	const auto atomic = EmitValueOrZeroIfCondition(state, condition, [&]() {
-		const auto value = state.builder.AllocateId();
-		state.builder.AddFunction(append ? spv::OpAtomicIAdd : spv::OpAtomicISub, TypeU32(state),
-		                          value, EmitMemoryElementPointer(state, access, index),
-		                          ConstantU32(state, mem.kind == IR::ResourceKind::Gds
-		                                                 ? spv::ScopeDevice
-		                                                 : spv::ScopeWorkgroup),
-		                          ConstantU32(state, spv::MemorySemanticsMaskNone), count);
-		return value;
+		const auto operation = [&]() {
+			const auto value = state.builder.AllocateId();
+			state.builder.AddFunction(append ? spv::OpAtomicIAdd : spv::OpAtomicISub, TypeU32(state),
+			                          value, EmitMemoryElementPointer(state, access, index),
+			                          ConstantU32(state, mem.kind == IR::ResourceKind::Gds
+			                                                 ? spv::ScopeDevice
+			                                                 : spv::ScopeWorkgroup),
+			                          ConstantU32(state, spv::MemorySemanticsMaskNone), count);
+			return value;
+		};
+		if (mem.kind == IR::ResourceKind::Lds && state.software_lds_atomic64)
+			return EmitLdsAtomicCriticalSection(state, TypeU32(state), ConstantU32(state, 0), operation);
+		return operation();
 	});
 	if (state.scalar_subgroups) {
 		return atomic;

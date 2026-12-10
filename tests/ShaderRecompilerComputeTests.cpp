@@ -11812,6 +11812,18 @@ public:
           scheduler.Finish();
           return;
         }
+        if (!fill_case.cmask && !fill_case.reuse_unorm && !fill_case.reuse_mips) {
+          const auto previous_control = registers.GetColorControl();
+          registers.SetColorControl({.mode = 6});
+          registers.SetRenderTargetMask(0);
+          RenderExecutorTestAccess::DrawAuto(executor, scheduler.Current(),
+              {.vertex_count = 3, .instance_count = 1});
+          // Check before normal target discovery, which could otherwise
+          // hide the skipped decompression draw by materializing the clear.
+          check_expanded_metadata();
+          registers.SetColorControl(previous_control);
+          registers.SetRenderTargetMask(0x0f);
+        }
         RenderExecutorTestAccess::ResolveRenderColorTarget(
             executor, scheduler.Current(), color, 0);
         RenderDepthInfo no_depth{};

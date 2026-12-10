@@ -129,6 +129,8 @@ struct EmitterState {
 	uint32_t                                         lds_base_dwords         = 0;
 	uint32_t                                         lds_variable            = 0;
 	uint32_t                                         lds_u64_variable        = 0;
+	uint32_t                                         lds_atomic_lock         = 0;
+	bool                                             software_lds_atomic64   = false;
 	std::array<uint32_t, 2>                          scratch_variable {};
 	std::array<ImageDefinition, IR::ImageBindingCount> images {};
 	uint32_t                   sampler_variable                      = 0;

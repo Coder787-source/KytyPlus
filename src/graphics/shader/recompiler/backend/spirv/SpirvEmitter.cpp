@@ -228,6 +228,8 @@ std::vector<uint32_t> EmitProgram(IR::Program& program, ShaderStageInputInfo inp
 		state.debug_source = state.builder.AddString(name);
 	}
 	const auto* workgroup = ShaderWorkgroupInput(program.stage, input_info);
+	state.software_lds_atomic64 = workgroup != nullptr && workgroup->software_lds_int64_atomics &&
+	                            program.info.shared_int64_atomics;
 	const bool split_workgroup = workgroup != nullptr && workgroup->host_subgroup_size == 32u;
 	const auto& info = program.info;
 	const bool split_fragment = program.stage == ShaderType::Pixel && input_info.pixel->split_wave64 &&

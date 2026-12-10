@@ -302,6 +302,25 @@ struct PipelineCache::ProgramCache {
 	                               std::span<const uint32_t> function_code) {
 		auto result = ShaderRecompiler::CompileProgram(std::move(translated), options,
 		                                               specialization, push_data_start_dword);
+		if (result.program.info.shared_int64_atomics || result.program.info.buffer_int64_atomics) {
+			const bool storage_lds = result.program.stage == ShaderType::Compute &&
+			    options.input_info.compute != nullptr && options.input_info.compute->lds_storage;
+			const auto* workgroup = ShaderWorkgroupInput(result.program.stage, options.input_info);
+			const bool software_lds = workgroup != nullptr && workgroup->software_lds_int64_atomics &&
+			                          result.program.info.shared_int64_atomics;
+			const bool supported =
+			    (!result.program.info.shared_int64_atomics || software_lds ||
+			     (storage_lds ? graphics.shader_buffer_int64_atomics_enabled
+			                  : graphics.native_lds_int64_atomics_enabled)) &&
+			    (!result.program.info.buffer_int64_atomics || graphics.shader_buffer_int64_atomics_enabled);
+			Log::WriteToConsoleAndLog(fmt::format(
+			    "ShaderAtomic64: {} hash=0x{:016x} LDS={} buffer={} storage_lds={} software_lds={} supported={}\n",
+			    stage_name, options.shader_hash, result.program.info.shared_int64_atomics,
+			    result.program.info.buffer_int64_atomics, storage_lds, software_lds, supported));
+			if (!supported) {
+				EXIT("Shader hash=0x%016" PRIx64 " requires unavailable 64-bit atomic features\n", options.shader_hash);
+			}
+		}
 		if (!ValidateShaderSpirv(options.dump_label, options.shader_hash, result.spirv,
 		                         options.maintenance8_enabled)) {
 			DumpShaderSpirv(stage_name, options.shader_hash, result.spirv);
@@ -705,6 +724,7 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 		EXIT_NOT_IMPLEMENTED(!m_graphics.mesh_shader_enabled);
 		auto& mesh              = vertex_info[0].mesh;
 		mesh.host_subgroup_size = m_graphics.subgroup_size;
+		mesh.software_lds_int64_atomics = false; // 64-bit DS atomics are compute-only.
 		const auto& limits      = m_graphics.mesh_shader_properties;
 		const auto  logical_threads =
 		    mesh.threads_num[0] * mesh.threads_num[1] * mesh.threads_num[2];
@@ -714,7 +734,8 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 		    host_threads > limits.maxMeshWorkGroupSize[0] ||
 		    mesh.max_vertices > limits.maxMeshOutputVertices ||
 		    mesh.max_primitives > limits.maxMeshOutputPrimitives ||
-		    mesh.lds_size_dwords * sizeof(uint32_t) > limits.maxMeshSharedMemorySize) {
+		    (mesh.lds_size_dwords + uint32_t(mesh.software_lds_int64_atomics)) * sizeof(uint32_t) >
+		        limits.maxMeshSharedMemorySize) {
 			EXIT("mesh shader exceeds host limits: threads=%u vertices=%u primitives=%u LDS=%u\n",
 			     host_threads, mesh.max_vertices, mesh.max_primitives, mesh.lds_size_dwords);
 		}
@@ -738,10 +759,29 @@ PipelineCache::GraphicsPrograms PipelineCache::GetGraphicsPrograms(
 			const auto target_mask = render_target_mask_slot(context.GetRenderTargetMask(), slot);
 			if (rt.base.addr == 0 || target_mask == 0u) continue;
 			const auto format = Prospero::ResolveRenderTargetFormat(rt.info.format, rt.info.channel_type);
-			if (format.buffer_format != Prospero::BufferFormat::k11_11_10UNorm) continue;
+			const bool blend = context.GetBlendControl(slot).enable && !rt.info.blend_bypass;
+			if (format.buffer_format != Prospero::BufferFormat::k11_11_10UNorm) {
+				// Round mode is applied after blending on the CB. Prequantizing
+				// a blended source would change the blend equation, so restrict
+				// this conversion to direct floating exports and linear UNorm.
+				if (rt.info.round_mode && rt.info.channel_type == Prospero::ChannelType::kUNorm &&
+				    !blend && pixel_info.target_output_mode[export_index] == 9u) {
+					switch (format.buffer_format) {
+						case Prospero::BufferFormat::k8UNorm:
+						case Prospero::BufferFormat::k8_8UNorm:
+						case Prospero::BufferFormat::k8_8_8_8UNorm:
+							pixel_info.target_unorm_truncate_bits[export_index] = 8; break;
+						case Prospero::BufferFormat::k16UNorm:
+						case Prospero::BufferFormat::k16_16UNorm:
+						case Prospero::BufferFormat::k16_16_16_16UNorm:
+							pixel_info.target_unorm_truncate_bits[export_index] = 16; break;
+						default: break;
+					}
+				}
+				continue;
+			}
 			const auto mapping = pixel_info.target_export_mapping[export_index];
 			const auto shader_mask = render_target_mask_slot(pixel_info.target_shader_mask, slot);
-			const bool blend = context.GetBlendControl(slot).enable && !rt.info.blend_bypass;
 			if (blend || (mapping.ApplyMask(target_mask) & 7u) != 7u ||
 			    (mapping.ApplyMask(shader_mask) & 7u) != 7u ||
 			    pixel_info.target_output_mode[export_index] != 9u) {
@@ -862,8 +902,13 @@ ShaderProgram PipelineCache::GetComputeProgram(const HW::ComputeShaderInfo& regs
                                                ShaderComputeInputInfo&      input_info) {
 	input_info.host_subgroup_size = m_graphics.SupportsComputeWave64() ? 64u : 32u;
 	const auto        params      = PrepareProgram(regs, sh, input_info);
-	input_info.lds_storage = input_info.lds_size_dwords * 4u >
+	input_info.lds_storage = (input_info.lds_size_dwords +
+	    uint32_t(m_graphics.software_lds_int64_atomics_available &&
+	             !m_graphics.native_lds_int64_atomics_enabled)) * 4u >
 	    m_graphics.GetPhysicalDeviceProperties().limits.maxComputeSharedMemorySize;
+	input_info.software_lds_int64_atomics = m_graphics.software_lds_int64_atomics_available &&
+	    (input_info.lds_storage ? !m_graphics.shader_buffer_int64_atomics_enabled
+	                            : !m_graphics.native_lds_int64_atomics_enabled);
 	uint32_t          push_data_cursor = 0;
 	return m_program_cache->Get(params, input_info, push_data_cursor);
 }

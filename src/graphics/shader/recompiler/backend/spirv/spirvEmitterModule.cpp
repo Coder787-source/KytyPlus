@@ -319,7 +319,7 @@ void DefineDescriptors(EmitterState& state) {
 			case IR::DescriptorBindingKind::SharedMemory:
 				state.lds_variable = Define(StorageBufferType(state, state.storage_buffers[2]), "lds_dwords");
 				state.builder.AddAnnotation(spv::OpDecorate, state.lds_variable, spv::DecorationCoherent);
-				if (state.program.info.shared_int64_atomics) {
+				if (state.program.info.shared_int64_atomics && !state.software_lds_atomic64) {
 					state.lds_u64_variable =
 					    Define(StorageBufferType(state, state.storage_buffers[3], 64), "lds_qwords");
 					state.builder.AddAnnotation(spv::OpDecorate, state.lds_u64_variable, spv::DecorationCoherent);
@@ -487,6 +487,9 @@ void DefineInputs(EmitterState& state) {
 	if (state.program.info.uses_lds && state.lds_storage_class == spv::StorageClassStorageBuffer) {
 		add_builtin(IR::StageInputKind::WorkgroupId, 3, "gl_WorkGroupID");
 		add_builtin(IR::StageInputKind::NumWorkgroups, 3, "gl_NumWorkGroups");
+	}
+	if (state.software_lds_atomic64) {
+		add_builtin(IR::StageInputKind::LocalInvocationIndex, 1, "gl_LocalInvocationIndex");
 	}
 	if (state.lane_count == 2 && state.program.stage != ShaderType::Pixel) {
 		add_builtin(IR::StageInputKind::LocalInvocationIndex, 1, "gl_LocalInvocationIndex");
@@ -730,6 +733,11 @@ void DefineModule(EmitterState& state) {
 	DefineOutputs(state);
 	DefineTessellationInterfaces(state);
 	DefineDescriptors(state);
+	if (state.software_lds_atomic64) {
+		state.lds_atomic_lock = state.builder.DefineGlobalVariable(
+		    TypePointer(state, spv::StorageClassWorkgroup, TypeU32(state)), spv::StorageClassWorkgroup);
+		state.builder.AddName(state.lds_atomic_lock, "lds_atomic64_lock");
+	}
 	if (state.program.info.function_lds) {
 		state.lds_variable = state.builder.AllocateId();
 	}
@@ -770,11 +778,12 @@ void DefineModule(EmitterState& state) {
 		state.builder.RequireCapability(spv::CapabilityPhysicalStorageBufferAddresses);
 		state.builder.RequireExtension("SPV_KHR_physical_storage_buffer");
 	}
-	if (state.program.info.buffer_int64_atomics || state.program.info.shared_int64_atomics) {
+	if (state.program.info.buffer_int64_atomics ||
+	    (state.program.info.shared_int64_atomics && !state.software_lds_atomic64)) {
 		state.builder.RequireCapability(spv::CapabilityInt64);
 		state.builder.RequireCapability(spv::CapabilityInt64Atomics);
 	}
-	if (state.program.info.shared_int64_atomics &&
+	if (state.program.info.shared_int64_atomics && !state.software_lds_atomic64 &&
 	    state.lds_storage_class == spv::StorageClassWorkgroup) {
 		state.builder.RequireVersion(0x00010400u);
 		state.builder.RequireExtension("SPV_KHR_workgroup_memory_explicit_layout");

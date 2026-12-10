@@ -886,6 +886,21 @@ void EmitProgram(EmitterState& state) {
 		state.lds_base_dwords = EmitBinaryU32(state, spv::OpIMul, index,
 		                                     ConstantU32(state, LdsDwordCount(state)));
 	}
+	if (state.software_lds_atomic64) {
+		// Use the physical invocation index, not the emulated wave64 index.
+		const auto invocation = InputVariableForKind(state, IR::StageInputKind::LocalInvocationIndex);
+		EXIT_IF(invocation == 0);
+		const auto index = state.builder.AllocateId();
+		state.builder.AddFunction(spv::OpLoad, TypeU32(state), index, invocation);
+		const auto first = Binary(state, spv::OpIEqual, TypeBool(state), index, ConstantU32(state, 0));
+		EmitIfCondition(state, first, [&] {
+			state.builder.AddFunction(spv::OpStore, state.lds_atomic_lock, ConstantU32(state, 0));
+		});
+		const auto scope = ConstantU32(state, spv::ScopeWorkgroup);
+		state.builder.AddFunction(spv::OpControlBarrier, scope, scope,
+		    ConstantU32(state, spv::MemorySemanticsAcquireReleaseMask |
+		                       spv::MemorySemanticsWorkgroupMemoryMask));
+	}
 	EmitMemoryOffsets(state);
 	if (program.blocks.empty()) {
 		EmitReturn(ctx);

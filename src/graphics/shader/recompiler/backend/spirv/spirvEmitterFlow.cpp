@@ -599,6 +599,28 @@ void EmitSetAttribute(ValueEmitContext& ctx, const IR::Inst& inst) {
 				                          mapping.Map(3));
 				value = mapped;
 			}
+			const auto truncate_bits = state.input_info.pixel->target_unorm_truncate_bits[exp.index];
+			if (truncate_bits != 0u) {
+				EXIT_IF(uint_output || (truncate_bits != 8u && truncate_bits != 16u));
+				// Quantize to the guest's integer code and export that exact
+				// normalized value. Vulkan's final UNorm conversion then
+				// recovers the code instead of rounding the original float.
+				const auto& info = Format::GetFormatInfo(truncate_bits == 8u
+				    ? Prospero::BufferFormat::k8UNorm : Prospero::BufferFormat::k16UNorm);
+				const auto raw = Unary(state, spv::OpBitcast, TypeU32Vector(state, 4), value);
+				const auto scale = ConstantF32Value(state, float((1u << truncate_bits) - 1u));
+				uint32_t channels[4] {};
+				for (uint32_t component = 0; component < 4; ++component) {
+					const auto code = EncodeFormattedStoreComponent(
+					    state, info, 0, ExportRawComponent(ctx, raw, component), 32u,
+					    UnormRounding::Truncate);
+					const auto normalized = Unary(state, spv::OpConvertUToF, TypeF32(state), code);
+					channels[component] = Binary(state, spv::OpFDiv, TypeF32(state), normalized, scale);
+				}
+				value = state.builder.AllocateId();
+				state.builder.AddFunction(spv::OpCompositeConstruct, TypeF32Vector(state, 4), value,
+				                          channels[0], channels[1], channels[2], channels[3]);
+			}
 			if ((state.input_info.pixel->target_packed_unorm_mask & (1u << exp.index)) != 0u) {
 				if (exp.compr || MrtOutputMode(state, exp) != 9u ||
 				    (mapping.ApplyMask(exp.en) & 7u) != 7u) {

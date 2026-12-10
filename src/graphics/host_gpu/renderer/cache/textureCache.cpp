@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cinttypes>
 #include <cstring>
@@ -1086,14 +1087,33 @@ void TextureCache::MaterializeColorClear(ImageId id, const ImageDesc& desc,
 			EXIT("TextureCache: failed to read color metadata backing\n");
 		}
 		vk::ClearValue clear {};
-		if (!DecodeColorClear(desc, code, clear.color)) {
-			continue;
-		}
+		const bool known_clear = DecodeColorClear(desc, code, clear.color);
+		// The diagnostic probe for unknown initial keys is bounded. Avoid
+		// re-reading large, already-expanded allocations on every binding.
+		static std::atomic_uint unknown_probes{0};
+		if (!known_clear && unknown_probes.fetch_add(1, std::memory_order_relaxed) >= 32) continue;
 		std::vector<uint8_t> bytes(slice_size);
 		if (!LibKernel::Memory::TryReadBacking(address, bytes.data(), bytes.size())) {
 			EXIT("TextureCache: failed to read color metadata slice\n");
 		}
 		if (!std::all_of(bytes.begin(), bytes.end(), [code](uint8_t byte) { return byte == code; })) {
+			// Without the ASIC's metadata address equation we cannot assign
+			// these bytes to pixels. Do not flatten the entire slice or alter
+			// guest metadata: retain the expanded image and report the gap.
+			static std::atomic_uint mixed_logs{0};
+			if (mixed_logs.fetch_add(1, std::memory_order_relaxed) < 32) {
+				std::array<uint32_t, 256> histogram{};
+				for (uint8_t byte: bytes) ++histogram[byte];
+				LOGF("ColorMetadata mixed: base=0x%016" PRIx64 " meta=0x%016" PRIx64
+				     " slice=%u size=%" PRIu64 " first=0x%02x count00=%u count20=%u count40=%u"
+				     " count80=%u countc0=%u countff=%u; retained original metadata\n",
+				     desc.info.data.address, address, first + slice, slice_size, unsigned(code),
+				     histogram[0], histogram[0x20], histogram[0x40], histogram[0x80],
+				     histogram[0xc0], histogram[0xff]);
+			}
+			continue;
+		}
+		if (!known_clear) {
 			continue;
 		}
 		{

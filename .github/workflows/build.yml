@@ -12,7 +12,7 @@ env:
   KYTY_BUILD_REPOSITORY: ${{ github.repository }}
   # One-shot automatic release from main. Later versions require a new opt-in.
   # A pushed vN.M tag remains an explicit release request.
-  KYTY_PUBLISH_RELEASE: 'v6.8'
+  KYTY_PUBLISH_RELEASE: 'v7.0'
 
 jobs:
   metadata:
@@ -35,32 +35,52 @@ jobs:
         shell: bash
         run: |
           # A pushed version tag names the release exactly. A branch build computes the next
-          # version; publish automatically only when it matches the explicit main-branch opt-in.
+          # version; an explicit newer main-branch opt-in may jump to a new major version.
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
             echo "prefix=KytyPlus-$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
             echo "publish=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          highest="$(curl -fsS -H "authorization: Bearer $GITHUB_TOKEN" \
-                         "https://api.github.com/repos/$GITHUB_REPOSITORY/tags?per_page=100" |
-                     grep -oE '"name": "v[0-9]+\.[0-9]+"' | grep -oE '[0-9]+\.[0-9]+' |
-                     sort -Vr | head -1 || true)"
+          # Fail closed if tag discovery fails; never publish using a guessed version.
+          # gh is preinstalled on the Ubuntu metadata runner.
+          export GH_TOKEN="$GITHUB_TOKEN"
+          tag_names="$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags?per_page=100" --jq '.[].name')"
+          highest="$(printf '%s\n' "$tag_names" |
+                     awk '/^v[0-9]+\.[0-9]+$/ {sub(/^v/, ""); print}' |
+                     sort -V | tail -1)"
           : "${highest:=0.0}"
           major="${highest%%.*}"
-          minor="$(( ${highest##*.} + 1 ))"
+          minor="$(( 10#${highest##*.} + 1 ))"
           floor_major="${KYTY_RELEASE_FLOOR%%.*}"
           floor_minor="${KYTY_RELEASE_FLOOR##*.}"
           if (( major < floor_major || (major == floor_major && minor < floor_minor) )); then
             major="$floor_major"
             minor="$floor_minor"
           fi
-          echo "tag=v$major.$minor" >> "$GITHUB_OUTPUT"
-          echo "prefix=KytyPlus-v$major.$minor" >> "$GITHUB_OUTPUT"
+          tag="v$major.$minor"
           publish=false
-          if [[ "$GITHUB_REF" == refs/heads/main && "v$major.$minor" == "$KYTY_PUBLISH_RELEASE" ]]; then
-            publish=true
+          # Allow an explicit major-version jump, without publishing an old or
+          # already-used version. Non-main builds never opt in automatically.
+          if [[ "$GITHUB_REF" == refs/heads/main &&
+                "$GITHUB_REPOSITORY" == Coder787-source/KytyPlus &&
+                "$KYTY_PUBLISH_RELEASE" =~ ^v([0-9]+)\.([0-9]+)$ ]]; then
+            requested_major=$((10#${BASH_REMATCH[1]}))
+            requested_minor=$((10#${BASH_REMATCH[2]}))
+            highest_major=$((10#${highest%%.*}))
+            highest_minor=$((10#${highest##*.}))
+            if (( (requested_major > highest_major ||
+                   (requested_major == highest_major && requested_minor > highest_minor)) &&
+                  (requested_major > floor_major ||
+                   (requested_major == floor_major && requested_minor >= floor_minor)) )); then
+              tag="$KYTY_PUBLISH_RELEASE"
+              if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+                publish=true
+              fi
+            fi
           fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "prefix=KytyPlus-$tag" >> "$GITHUB_OUTPUT"
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
 
   windows:

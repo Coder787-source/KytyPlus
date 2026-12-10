@@ -8146,6 +8146,51 @@ void TestDsReturningAtomic64Decoder() {
         "captured DS_CMPST_RTN_B64 lost its comparison/replacement pairs or aliases");
 }
 
+void TestSoftwareLdsAtomic64() {
+  // Include mixed-width atomics to verify that they share the same lock.
+  const uint32_t shader[] = {
+      EncodeDs0(0x40, 0), EncodeDs1(0, 4, 0),
+      EncodeDs0(0x4a, 8), EncodeDs1(0, 6, 0),
+      0xd9a00008u, 0x00000400u,  // DS_MAX_RTN_U64
+      0xd9c00010u, 0x0202003fu,  // DS_CMPST_RTN_B64
+      EncodeDs0(0x00, 0), EncodeDs1(0, 8, 0),
+      0xbf810000u,
+  };
+  ShaderComputeInputInfo compute{};
+  compute.threads_num[0] = 64;
+  compute.threads_num[1] = compute.threads_num[2] = 1;
+  compute.lds_size_dwords = 256;
+  auto options = MakeCompileOptions(ShaderType::Compute);
+  options.input_info.compute = &compute;
+  for (bool spilled : {false, true}) {
+    compute.lds_storage = spilled;
+    compute.software_lds_int64_atomics = false;
+    const auto native_key = MakeStageStaticKey(compute);
+    const auto native = RecompileForTest(shader, options);
+    CheckSpirvBinaryValidates(native.spirv);
+    Check(DisassembleSpirvBinary(native.spirv).find("OpCapability Int64Atomics") != std::string::npos,
+          "native LDS qword atomic capability");
+    compute.software_lds_int64_atomics = true;
+    Check(MakeStageStaticKey(compute) != native_key, "software LDS atomics cache identity");
+    for (uint32_t width : {64u, 32u}) {
+      compute.host_subgroup_size = width;
+      const auto software = RecompileForTest(shader, options);
+      CheckSpirvBinaryValidates(software.spirv);
+      const auto source = DisassembleSpirvBinary(software.spirv);
+      Check(software.program.info.shared_int64_atomics &&
+                source.find("OpCapability Int64Atomics") == std::string::npos &&
+                source.find("WorkgroupMemoryExplicitLayoutKHR") == std::string::npos &&
+                source.find("lds_atomic64_lock") != std::string::npos &&
+                source.find("OpAtomicCompareExchange") != std::string::npos &&
+                source.find("OpAtomicStore") != std::string::npos &&
+                source.find("OpControlBarrier") != std::string::npos &&
+                source.find("OpLoopMerge") != std::string::npos,
+            "software LDS qword atomic path lacks required synchronization or still needs native atomics");
+    }
+    compute.host_subgroup_size = 64;
+  }
+}
+
 void TestDsCompareStore32Decoder() {
   using namespace ShaderRecompiler::Decoder;
   // CS04b812daaacd532f pc 0x3e8 (AC Valhalla, #281).
@@ -13904,6 +13949,28 @@ void TestRenderTargetReverseExportMapping() {
             SpirvContainsVectorShuffle(packed_reversed.spirv, {2u, 1u, 0u, 3u}),
         "packed MRT conversion bypassed logical component ordering");
   CheckSpirvBinaryValidates(packed_reversed.spirv);
+  ShaderPixelInputInfo ordinary_info{};
+  ordinary_info.target_output_mode[0] = 9;
+  const auto ordinary_key = MakeStageStaticKey(ordinary_info);
+  options.input_info.pixel = &ordinary_info;
+  const auto ordinary = RecompileForTest(shader, options);
+  for (const auto bits : {8u, 16u}) {
+    ordinary_info.target_unorm_truncate_bits[0] = static_cast<uint8_t>(bits);
+    const auto quantized = RecompileForTest(shader, options);
+    const auto text = DisassembleSpirvBinary(quantized.spirv);
+    Check(MakeStageStaticKey(ordinary_info) != ordinary_key &&
+              quantized.spirv != ordinary.spirv &&
+              text.find("OpConvertFToU") != std::string::npos &&
+              text.find("OpConvertUToF") != std::string::npos &&
+              text.find("OpFDiv") != std::string::npos &&
+              text.find("OpVariable %_ptr_Output_v4float Output") != std::string::npos,
+          "ordinary UNorm truncate lost quantization, normalized export, or cache identity");
+    CheckSpirvBinaryValidates(quantized.spirv);
+  }
+  ordinary_info.target_unorm_truncate_bits[0] = 0;
+  Check(MakeStageStaticKey(ordinary_info) == ordinary_key,
+        "ordinary UNorm rounding restoration did not restore cache identity");
+  options.input_info.pixel = &packed_info;
 #if KYTY_PLATFORM != KYTY_PLATFORM_WINDOWS
   const uint32_t partial_packed[] = {
       EncodeExp0(0, 0x3), EncodeExp1(0, 1, 2, 3), 0xbf810000u};
@@ -16533,6 +16600,7 @@ int main() {
   TestScalarAshrI64Decoder();
   TestImageAtomicWidthDecoder();
   TestDsReturningAtomic64Decoder();
+  TestSoftwareLdsAtomic64();
   TestDsCompareStore32Decoder();
   TestDsFloatMinMaxDecoder();
   TestNewShaderDecoderArchitecture();

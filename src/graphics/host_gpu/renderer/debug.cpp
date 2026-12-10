@@ -229,10 +229,12 @@ static void RtCheck(const HW::RenderTarget& rt) {
 		}
 		// EXIT_NOT_IMPLEMENTED(rt.info.blend_clamp != false);
 		if (rt.info.round_mode) {
-			static bool logged = false;
-			if (!logged) {
-				LOGF("RenderTarget: temporary: ignoring PS5 color round mode\n");
-				logged = true;
+			static std::atomic_uint logs{0};
+			if (logs.fetch_add(1, std::memory_order_relaxed) < 16) {
+				LOGF("RenderTarget: truncate requested base=0x%016" PRIx64
+				     " format=%u type=%u (coverage depends on blend/export mode)\n",
+				     rt.base.addr, static_cast<uint32_t>(rt.info.format),
+				     static_cast<uint32_t>(rt.info.channel_type));
 			}
 		}
 		//		 EXIT_NOT_IMPLEMENTED(rt.format != 0x0000000a);
@@ -279,11 +281,16 @@ static void RtCheck(const HW::RenderTarget& rt) {
 		if (!RenderIsColorDimension(rt.attrib3.dimension)) {
 			EXIT("unknown PS5 render-target dimension: 0x%08" PRIx32 "\n", rt.attrib3.dimension);
 		}
-		if (!rt.attrib3.metadata_pipe_aligned) {
-			static bool logged = false;
-			if (!logged) {
-				LOGF("RenderTarget: temporary: accepting unaligned PS5 metadata pipe flag\n");
-				logged = true;
+		if (!rt.attrib3.metadata_pipe_aligned &&
+		    (rt.info.dcc_compression_enable || rt.info.cmask_fast_clear_enable ||
+		     rt.info.fmask_compression_enable)) {
+			static std::atomic_uint logs{0};
+			if (logs.fetch_add(1, std::memory_order_relaxed) < 16) {
+				LOGF("RenderTarget: active metadata pipe alignment=0 base=0x%016" PRIx64
+				     " dcc=%u cmask=%u fmask=%u; nonuniform layout not implemented\n",
+				     rt.base.addr, static_cast<uint32_t>(rt.info.dcc_compression_enable),
+				     static_cast<uint32_t>(rt.info.cmask_fast_clear_enable),
+				     static_cast<uint32_t>(rt.info.fmask_compression_enable));
 			}
 		}
 		EXIT_NOT_IMPLEMENTED(rt.attrib3.write_vrs_rate_hint_to_cmask);
@@ -298,7 +305,7 @@ static void RtCheck(const HW::RenderTarget& rt) {
 		    rt.dcc_addr.addr != 0x0000000000000000) {
 			static bool logged = false;
 			if (!logged) {
-				LOGF("RenderTarget: temporary: ignoring PS5 metadata addresses cmask=0x%016" PRIx64
+				LOGF("RenderTarget: PS5 metadata address registers cmask=0x%016" PRIx64
 				     " fmask=0x%016" PRIx64 " dcc=0x%016" PRIx64 "\n",
 				     rt.cmask.addr, rt.fmask.addr, rt.dcc_addr.addr);
 				logged = true;
