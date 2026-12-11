@@ -20,6 +20,7 @@
 #include "libs/network.h"
 #include "loader/elf.h"
 #include "loader/runtimeLinker.h"
+#include "loader/systemContent.h"
 #include "loader/symbolDatabase.h"
 
 #include <algorithm>
@@ -1320,10 +1321,14 @@ static void* KYTY_SYSV_ABI KernelGetProcParam() {
 	return reinterpret_cast<void*>(rt->GetProcParam());
 }
 
+static int KYTY_SYSV_ABI KernelIsTrinityHardware() {
+	return Config::IsPs5Pro() ? 1 : 0;
+}
+
 static int KYTY_SYSV_ABI KernelIsTrinityMode() {
 	static std::atomic_uint32_t call_count {0};
 
-	const int trinity = Config::IsPs5Pro() ? 1 : 0;
+	const int trinity = Loader::SystemContentIsTrinityMode() ? 1 : 0;
 	auto count = call_count.fetch_add(1, std::memory_order_relaxed);
 	if (count < 8 || (count % 1024) == 0) {
 		PRINT_NAME();
@@ -1339,7 +1344,7 @@ static int KYTY_SYSV_ABI KernelGetOperationMode(int* mode, int* submode) {
 	if (mode == nullptr || submode == nullptr) {
 		return KERNEL_ERROR_EFAULT;
 	}
-	*mode    = Config::IsPs5Pro() ? 3 : 2; // Trinity / base PS5
+	*mode    = Loader::SystemContentIsTrinityMode() ? 3 : 2; // Trinity / base PS5
 	*submode = 0; // No low-energy mode
 	LOGF("\t mode = %d, submode = %d\n", *mode, *submode);
 	return OK;
@@ -3390,6 +3395,7 @@ LIB_DEFINE(InitLibKernel_1) {
 	LIB_FUNC("6Z83sYWFlA8", LibKernel::exit);
 	LIB_FUNC("8OnWXlgQlvo", LibKernel::KernelRtldThreadAtexitDecrement);
 	LIB_FUNC("959qrazPIrg", LibKernel::KernelGetProcParam);
+	LIB_FUNC("yu17wG8L5FI", LibKernel::KernelIsTrinityHardware);
 	LIB_FUNC("tU5e3f9gSiU", LibKernel::KernelIsTrinityMode);
 	LIB_FUNC("NH6xARDOVv8", LibKernel::KernelGetOperationMode);
 	LIB_FUNC("fTx66l5iWIA", LibKernel::KernelFsync);

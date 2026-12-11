@@ -24,6 +24,7 @@
 #include "kernel/pthread.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
+#include "loader/systemContent.h"
 
 #include <algorithm>
 #include <array>
@@ -842,7 +843,7 @@ static bool is_native_reg_indirect_packet(const uint32_t* cmd, RegIndirectPacket
 }
 
 static bool is_trinity_mode() {
-	return Config::IsPs5Pro();
+	return Loader::SystemContentIsTrinityMode();
 }
 
 static uint32_t reg_indirect_pm4_r(RegIndirectPacket type) {

@@ -1,5 +1,4 @@
 #include "configuration.h"
-#include "common.h"
 
 #include <QCoreApplication>
 #include <QSettings>

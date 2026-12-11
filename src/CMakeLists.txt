@@ -460,6 +460,25 @@ add_executable(graphics_audio_semantics_tests EXCLUDE_FROM_ALL
 target_link_libraries(graphics_audio_semantics_tests Vulkan::Headers common fmt::fmt)
 target_include_directories(graphics_audio_semantics_tests PRIVATE ${inc_headers})
 
+add_executable(system_content_mode_tests EXCLUDE_FROM_ALL
+	../tests/SystemContentModeTests.cpp
+	loader/systemContent.cpp
+)
+target_link_libraries(system_content_mode_tests common fmt::fmt nlohmann_json::nlohmann_json)
+target_include_directories(system_content_mode_tests PRIVATE ${inc_headers})
+
+add_executable(dlss_fallback_tests EXCLUDE_FROM_ALL
+	../tests/DlssFallbackTests.cpp
+	graphics/host_gpu/renderer/dlss.cpp
+	loader/systemContent.cpp
+)
+target_link_libraries(dlss_fallback_tests common fmt::fmt nlohmann_json::nlohmann_json
+	Vulkan::Headers SDL3::SDL3-static)
+target_include_directories(dlss_fallback_tests PRIVATE ${inc_headers})
+if(WIN32)
+	target_link_libraries(dlss_fallback_tests advapi32)
+endif()
+
 add_executable(shader_failure_cache_tests EXCLUDE_FROM_ALL
 	../tests/ShaderControlFlowFailureCacheTests.cpp
 )
@@ -578,6 +597,8 @@ if(BUILD_TESTING)
 	add_test(NAME page_manager COMMAND $<TARGET_FILE:page_manager_tests>)
 	add_test(NAME pipeline_cache_data COMMAND $<TARGET_FILE:pipeline_cache_data_tests>)
 	add_test(NAME graphics_audio_semantics COMMAND $<TARGET_FILE:graphics_audio_semantics_tests>)
+	add_test(NAME system_content_mode COMMAND $<TARGET_FILE:system_content_mode_tests>)
+	add_test(NAME dlss_fallback COMMAND $<TARGET_FILE:dlss_fallback_tests>)
 	add_test(NAME pm4_ngs2_fuzz COMMAND $<TARGET_FILE:pm4_ngs2_fuzz_tests> --iterations=4096)
 	add_test(NAME package_parser COMMAND $<TARGET_FILE:package_parser_tests>)
 	add_test(NAME soft_ignore_evidence COMMAND $<TARGET_FILE:soft_ignore_evidence_tests>)

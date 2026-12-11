@@ -212,7 +212,7 @@
          <item>
           <widget class="QSlider" name="grid_size_slider">
            <property name="maximumSize">
-            <size><width>120</width><height>16777215</height></size>
+            <size><width>180</width><height>16777215</height></size>
            </property>
            <property name="toolTip">
             <string>Game image size</string>
@@ -224,7 +224,7 @@
             <number>128</number>
            </property>
            <property name="maximum">
-            <number>320</number>
+            <number>512</number>
            </property>
            <property name="singleStep">
             <number>16</number>

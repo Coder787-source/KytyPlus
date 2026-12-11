@@ -1424,14 +1424,19 @@ void ConfigurationListWidget::SyncGridSelection() {
 
 void ConfigurationListWidget::UpdateIconSize() {
 	const int width = m_ui->grid_size_slider->value();
-	const int list_size = std::max(32, width / 4);
+	const int list_size = std::max(64, width / 2);
 	m_ui->cfgs_list->setIconSize(QSize(list_size, list_size));
+	if (m_ui->cfgs_list->columnWidth(GAME_NAME_COLUMN) < list_size + 160) {
+		m_ui->cfgs_list->setColumnWidth(GAME_NAME_COLUMN, list_size + 160);
+	}
 	for (int i = 0; i < m_ui->cfgs_list->topLevelItemCount(); ++i) {
 		m_ui->cfgs_list->topLevelItem(i)->setSizeHint(GAME_NAME_COLUMN, QSize(0, std::max(36, list_size + 12)));
 	}
 	m_ui->cfgs_list->doItemsLayout();
-	m_ui->cfgs_grid->setIconSize(QSize(width, width * 9 / 16));
-	m_ui->cfgs_grid->setGridSize(QSize(width + 20, width * 9 / 16 + 56));
+	// PS5 icon0 artwork is square. A 16:9 decoration box shrank square icons
+	// to 56% of the requested width even at the old slider's largest setting.
+	m_ui->cfgs_grid->setIconSize(QSize(width, width));
+	m_ui->cfgs_grid->setGridSize(QSize(width + 20, width + 56));
 	m_ui->cfgs_grid->doItemsLayout();
 	m_ui->grid_size_slider->setToolTip(tr("Game icon size: %1 px").arg(
 	    m_ui->grid_view_button->isChecked() ? width : list_size));

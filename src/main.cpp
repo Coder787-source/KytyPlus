@@ -527,11 +527,8 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 		::printf("NVIDIA DLSS is unavailable on macOS\n");
 		return false;
 #else
-		std::error_code ec;
-		if (!options.config.ps5_pro_enabled || !options.config.dlss_enabled ||
-		    (!options.config.dlss_folder.empty() &&
-		     (!std::filesystem::is_directory(options.config.dlss_folder, ec) || ec))) {
-			::printf("DLSS requires --console-model ps5-pro and --dlss auto or a valid model directory\n");
+		if (!options.config.ps5_pro_enabled || !options.config.dlss_enabled) {
+			::printf("DLSS requires --console-model ps5-pro and --dlss auto or a model directory\n");
 			return false;
 		}
 #endif
@@ -692,8 +689,7 @@ static int Main(int argc, char* argv[]) {
 		const auto platform = DetectPlatform(eboot);
 
 		if (platform == GuestPlatform::Ps4 && options.config.ps5_pro_enabled) {
-			::printf("PS5 Pro mode is not supported by the PS4 backend. Select ps5 or omit --console-model.\n");
-			return 1;
+			::printf("PS5 Pro and DLSS settings do not apply to PS4 titles; using the PS4 backend.\n");
 		}
 		if (platform == GuestPlatform::Ps4 && !options.game_image.empty()) {
 			::printf("IMAGE_MOUNT_ERROR=Direct PS4 image loading is unavailable in the external shadPS4 backend; no files were extracted.\n"); ::fflush(stdout);
@@ -717,8 +713,8 @@ static int Main(int argc, char* argv[]) {
 	}
 
 	if (options.config.ps5_pro_enabled) {
-		::printf("Experimental PS5 Pro mode: Trinity queries and AGC packet selection enabled; "
-		         "Pro-specific memory, shaders and PSSR are not validated.\n");
+		::printf("Experimental PS5 Pro hardware selected: Trinity execution is enabled only "
+		         "for titles that declare Pro support; Pro-specific paths remain experimental.\n");
 		::fflush(stdout);
 	}
 	Run(options);

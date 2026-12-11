@@ -5,6 +5,7 @@
 #include "libs/errno.h"
 #include "libs/libs.h"
 #include "loader/symbolDatabase.h"
+#include "loader/systemContent.h"
 #include "common/emulatorConfig.h"
 
 #include <algorithm>
@@ -193,7 +194,7 @@ void WritePacket(const CommandSpace& space, const Pssr::Request& request) {
 
 int KYTY_SYSV_ABI Initialize() {
 	std::lock_guard lock(g_mutex);
-	if (!Config::IsPs5Pro()) {
+	if (!Loader::SystemContentIsTrinityMode()) {
 		return NOT_TRINITY_MODE;
 	}
 	if (g_initialized) {
@@ -597,7 +598,7 @@ int KYTY_SYSV_ABI Initialize() {
 	if (g_initialized) {
 		return ALREADY_INITIALIZED;
 	}
-	if (!Config::IsPs5Pro()) {
+	if (!Loader::SystemContentIsTrinityMode()) {
 		return NOT_AVAILABLE;
 	}
 	g_initialized = true;

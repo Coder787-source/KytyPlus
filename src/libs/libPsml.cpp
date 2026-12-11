@@ -2,6 +2,7 @@
 #include "libs/errno.h"
 #include "libs/libs.h"
 #include "loader/symbolDatabase.h"
+#include "loader/systemContent.h"
 
 #include <atomic>
 #include <cstdint>
@@ -325,7 +326,7 @@ static int KYTY_SYSV_ABI PsmlValidateObject(const void* object) {
 } // namespace Psml
 
 LIB_DEFINE(InitPsml_1) {
-	if (Config::IsPs5Pro() && Config::DlssEnabled()) {
+	if (Loader::SystemContentIsTrinityMode()) {
 		PssrBackend::InitPsml_1(s);
 		return;
 	}

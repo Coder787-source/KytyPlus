@@ -92,7 +92,7 @@ struct Creation {
 void SetCreation(Parameter& parameters, const Creation& creation, uint32_t preset);
 void SetEvaluation(Parameter& parameters, const Pssr::Request& request, Inputs& inputs, bool reset);
 
-// Loads the driver's NGX library in Pro mode with a DLSS folder. Call before the instance.
+// Loads NGX only for a Pro-capable title with DLSS enabled. Call before the instance.
 void Load();
 // Adds the instance or device extensions DLSS needs that `available` has.
 void AppendExtensions(std::vector<const char*>&                   out,

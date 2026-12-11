@@ -8,6 +8,7 @@
 #include "graphics/guest_gpu/pssr.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/shader/shaderBindings.h"
+#include "loader/systemContent.h"
 
 #include <SDL3/SDL_loadso.h>
 #include <SDL3/SDL_filesystem.h>
@@ -234,6 +235,14 @@ void Load() {
 	if (!Config::IsPs5Pro() || !Config::DlssEnabled()) {
 		return;
 	}
+	if (!Loader::SystemContentIsTrinityMode()) {
+		Log::WriteToConsoleAndLog(
+		    "DLSS: this title is running in base PS5 mode; keeping its existing rendering path.\n");
+		return;
+	}
+	if (g_module != nullptr) {
+		return;
+	}
 #if defined(__APPLE__)
 	Warn("NGX is unavailable on macOS");
 	return;
@@ -243,6 +252,16 @@ void Load() {
 	    (!std::filesystem::is_directory(Config::GetDlssFolder(), error) || error)) {
 		Warn("the specified model folder is not a readable directory");
 		return;
+	}
+	if (!Config::GetDlssFolder().empty()) {
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+		const auto model = Config::GetDlssFolder() / L"nvngx_dlss.dll";
+		if (!std::filesystem::is_regular_file(model, error) || error) {
+			Warn("the model folder must contain nvngx_dlss.dll (Super Resolution); "
+			     "nvngx_dlssd.dll, nvngx_dlssg.dll and .lib files do not provide it");
+			return;
+		}
+#endif
 	}
 	OpenCore();
 	if (g_module == nullptr) {
@@ -337,6 +356,7 @@ void Init(const GraphicContext& graphics, PFN_vkGetInstanceProcAddr get_instance
 	const auto folder = Config::GetDlssFolder().empty()
 	                        ? std::string("automatic NGX discovery")
 	                        : Common::PathToString(Config::GetDlssFolder());
+	Log::WriteToConsoleAndLog(fmt::format("DLSS: initializing NVIDIA NGX, model search={}\n", folder));
 	if (const auto result = g_api.init(
 	        PROJECT_ID, ENGINE_CUSTOM, "1.0", data_path.c_str(), static_cast<VkInstance>(graphics.instance),
 	        static_cast<VkPhysicalDevice>(graphics.physical_device),
@@ -409,6 +429,10 @@ Feature* CreateFeature(vk::CommandBuffer command, const Creation& creation) {
 
 bool Evaluate(vk::CommandBuffer command, const Feature* feature, const Pssr::Request& request,
               Inputs& inputs, bool reset) {
+	if (g_parameters == nullptr || g_device == nullptr || feature == nullptr ||
+	    command == nullptr || g_api.evaluate == nullptr) {
+		return false;
+	}
 	SetEvaluation(*g_parameters, request, inputs, reset);
 	if (const auto result =
 	        g_api.evaluate(static_cast<VkCommandBuffer>(command), feature, g_parameters, nullptr);

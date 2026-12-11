@@ -245,11 +245,30 @@ clang_tidy_check(launcher "" "${tidy_dirs}" "${inc_headers}")
 # Exercise the same settings object used by the launcher, including fresh defaults.
 add_executable(launcher_configuration_tests EXCLUDE_FROM_ALL
 	../../tests/LauncherConfigurationTests.cpp
+	src/configuration.cpp
 	include/configuration.h
 )
 set_target_properties(launcher_configuration_tests PROPERTIES AUTOMOC ON)
 target_include_directories(launcher_configuration_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(launcher_configuration_tests Qt6::Core)
+target_link_libraries(launcher_configuration_tests Qt6::Core Qt6::Gui common)
 if(BUILD_TESTING)
 	add_test(NAME launcher_configuration COMMAND $<TARGET_FILE:launcher_configuration_tests>)
+endif()
+
+set(launcher_game_view_sources ${launcher_src})
+list(FILTER launcher_game_view_sources EXCLUDE REGEX "/src/main\\.cpp$")
+add_executable(launcher_game_view_tests EXCLUDE_FROM_ALL
+	../../tests/LauncherGameViewTests.cpp
+	${launcher_game_view_sources}
+	${launcher_forms}
+	resources.qrc
+)
+get_target_property(launcher_game_view_libraries launcher LINK_LIBRARIES)
+get_target_property(launcher_game_view_includes launcher INCLUDE_DIRECTORIES)
+target_link_libraries(launcher_game_view_tests PRIVATE ${launcher_game_view_libraries})
+target_include_directories(launcher_game_view_tests PRIVATE ${launcher_game_view_includes})
+set_target_properties(launcher_game_view_tests PROPERTIES AUTOUIC ON AUTOMOC ON AUTORCC ON)
+if(BUILD_TESTING)
+	add_test(NAME launcher_game_views COMMAND $<TARGET_FILE:launcher_game_view_tests> --local)
+	set_tests_properties(launcher_game_views PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()

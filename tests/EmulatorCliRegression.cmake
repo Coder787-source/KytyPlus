@@ -32,6 +32,14 @@ expect_package_path("explicit base profile" --console-model ps5)
 expect_package_path("experimental Trinity profile" --console-model ps5-pro)
 expect_argument_error("reject unknown console model" "invalid console model" --console-model ps6)
 expect_package_path("last model wins" --console-model ps5-pro --console-model ps5)
+if(NOT CMAKE_HOST_APPLE)
+  expect_package_path("DLSS automatic discovery is optional at startup"
+    --console-model ps5-pro --dlss auto)
+  expect_package_path("missing DLSS model falls back at runtime instead of rejecting the launch"
+    --console-model ps5-pro --dlss "${TEST_WORK_DIR}/missing-model")
+  expect_argument_error("DLSS still requires Pro hardware" "DLSS requires"
+    --console-model ps5 --dlss auto)
+endif()
 expect_package_path("FSR defaults")
 expect_package_path("FSR Off with inherited output dimensions" --upscaler-method Off)
 expect_package_path("FSR Off with explicit window dimensions"

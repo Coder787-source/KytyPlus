@@ -2,6 +2,7 @@
 
 #include "common/assert.h"
 #include "common/common.h"
+#include "common/emulatorConfig.h"
 #include "common/file.h"
 #include "common/logging/log.h"
 #include "common/singleton.h"
@@ -90,6 +91,7 @@ private:
 };
 
 struct SystemContent {
+	bool                  title_supports_trinity = false;
 	std::filesystem::path psf_path;
 	Psf                   psf;
 	std::filesystem::path playgo_path;
@@ -580,6 +582,7 @@ void PlayGo::DbgPrint() {
 
 void SystemContentLoadParamSfo(const std::filesystem::path& file_name) {
 	auto* sc = Common::Singleton<SystemContent>::Instance();
+	sc->title_supports_trinity = false;
 
 	if (!Common::File::IsFileExisting(file_name)) {
 		EXIT("Can't find file: %s\n", Common::PathToString(file_name).c_str());
@@ -593,6 +596,17 @@ void SystemContentLoadParamSfo(const std::filesystem::path& file_name) {
 
 	sc->psf_path = file_name;
 	sc->psf.DbgPrint();
+	// Match KytyPS5's title gate: Pro hardware may run a base-only title, but
+	// that title must retain base operation-mode queries and AGC packet bits.
+	int32_t attribute3 = 0;
+	sc->title_supports_trinity = sc->psf.GetParamInt("ATTRIBUTE3", &attribute3) &&
+	                             (static_cast<uint32_t>(attribute3) & (1u << 22u)) != 0;
+	if (Config::IsPs5Pro()) {
+		Log::WriteToConsoleAndLog(fmt::format(
+		    "PS5 Pro: title support={}, execution mode={}\n",
+		    sc->title_supports_trinity ? "yes" : "no",
+		    sc->title_supports_trinity ? "Trinity" : "base PS5"));
+	}
 
 	sc->icon_path = file_name.parent_path() / "icon0.png";
 
@@ -614,6 +628,11 @@ void SystemContentLoadParamSfo(const std::filesystem::path& file_name) {
 	if (sc->playgo.IsValid()) {
 		sc->playgo.DbgPrint();
 	}
+}
+
+bool SystemContentIsTrinityMode() {
+	return Config::IsPs5Pro() &&
+	       Common::Singleton<SystemContent>::Instance()->title_supports_trinity;
 }
 
 bool SystemContentParamSfoGetInt(const char* name, int32_t* value) {
