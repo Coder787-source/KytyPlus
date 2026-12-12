@@ -23,8 +23,6 @@ std::vector<Rumble>                rumble;
 std::vector<Rumble>                haptics;
 std::vector<std::array<Uint8, 32>> effects;
 bool                               haptics_handles_rumble = false;
-bool                               physical_gyro = false;
-bool                               physical_accel = false;
 } // namespace
 
 namespace Fake {
@@ -52,9 +50,8 @@ bool SendGamepadEffect(SDL_Gamepad*, const void* data, int size) {
 bool SetGamepadLED(SDL_Gamepad*, Uint8, Uint8, Uint8) {
 	return true;
 }
-bool GamepadHasSensor(SDL_Gamepad*, SDL_SensorType type) {
-	return type == SDL_SENSOR_ACCEL ? physical_accel :
-	       type == SDL_SENSOR_GYRO ? physical_gyro : false;
+bool GamepadHasSensor(SDL_Gamepad*, SDL_SensorType) {
+	return false;
 }
 bool SetGamepadSensorEnabled(SDL_Gamepad*, SDL_SensorType, bool) {
 	return true;
@@ -194,69 +191,6 @@ void TestPadPortOwnership() {
 	Check(PadOpen(user, 0, 0, nullptr) == handle && PadReadState(handle, &data) == 0,
 	      "a closed port could not reopen");
 	Shutdown();
-}
-
-void TestVirtualDualSenseType() {
-	Initialize();
-	int32_t type[3] = {-1, -1, -1};
-	Check(PadGetControllerType(1, &type[1]) == PAD_ERROR_NOT_INITIALIZED && type[1] == -1,
-	      "uninitialized controller type query wrote guest memory");
-	Check(PadInit() == 0 && PadOpen(Config::GetUserId(), 0, 0, nullptr) == 1,
-	      "controller type test could not open standard port");
-	Check(PadGetControllerType(1, &type[1]) == 0 && type[1] == 2 &&
-	      type[0] == -1 && type[2] == -1,
-	      "virtual DualSense type or ABI output size incorrect");
-	Check(PadGetControllerType(1, nullptr) == PAD_ERROR_INVALID_ARG &&
-	      PadGetControllerType(-1, &type[1]) == PAD_ERROR_INVALID_HANDLE,
-	      "controller type query ignored handle or pointer validation");
-	Check(PadClose(1) == 0 && PadGetControllerType(1, &type[1]) == PAD_ERROR_INVALID_HANDLE,
-	      "closed controller type query succeeded");
-	Shutdown();
-}
-
-void TestAccelerometerOnlyTilt() {
-	physical_accel = true;
-	{
-		Controller controller;
-		const float upright[] = {0.0f, SDL_STANDARD_GRAVITY, 0.0f};
-		const float sideways[] = {SDL_STANDARD_GRAVITY, 0.0f, 0.0f};
-		PadData state {};
-		SetSensor(1, Sensor::Accel, upright, 1000000);
-		SetSensor(1, Sensor::Accel, sideways, 1010000);
-		Check(PadReadState(1, &state) == 0 && std::abs(state.orientation_z) > 0.6f &&
-		      std::abs(state.orientation_w - 0.7071068f) < 0.01f &&
-		      state.angular_velocity_x == 0 && state.angular_velocity_y == 0 &&
-		      state.angular_velocity_z == 0, "accelerometer-only tilt was lost or fabricated gyro");
-		Check(PadResetOrientation(1) == 0, "reset orientation failed");
-		SetSensor(1, Sensor::Accel, sideways, 1020000);
-		Check(PadReadState(1, &state) == 0 && state.orientation_w > 0.99f,
-		      "accelerometer-only orientation did not rebase on reset");
-		ToggleGyroEmulation(1);
-		SetAxis(1, Axis::RightX, 255);
-		Check(PadReadState(1, &state) == 0, "stick tilt state read failed");
-		const auto stick_orientation = state.orientation_z;
-		SetSensor(1, Sensor::Accel, upright, 1030000);
-		Check(PadReadState(1, &state) == 0 && state.orientation_z == stick_orientation,
-		      "physical accelerometer overwrote stick tilt mode");
-	}
-	physical_gyro = true;
-	{
-		Controller controller;
-		const float upright[] = {0.0f, SDL_STANDARD_GRAVITY, 0.0f};
-		const float sideways[] = {SDL_STANDARD_GRAVITY, 0.0f, 0.0f};
-		PadData state {};
-		SetSensor(1, Sensor::Accel, upright, 1000000);
-		SetSensor(1, Sensor::Accel, sideways, 1010000);
-		Check(PadReadState(1, &state) == 0 && state.orientation_w == 1.0f,
-		      "accelerometer-only fallback changed native gyro fusion");
-		const float rate[] = {0.0f, 0.0f, 1.0f};
-		SetSensor(1, Sensor::Gyro, rate, 1020000);
-		SetSensor(1, Sensor::Gyro, rate, 1030000);
-		Check(PadReadState(1, &state) == 0 && state.angular_velocity_z == 1.0f &&
-		      state.orientation_z != 0.0f, "native gyro reports were not forwarded");
-	}
-	physical_accel = false;
-	physical_gyro = false;
 }
 
 void TestSettingCycles() {
@@ -620,8 +554,6 @@ void TestTriggerEffectState() {
 int main() {
 	Config::Initialize();
 	TestPadPortOwnership();
-	TestVirtualDualSenseType();
-	TestAccelerometerOnlyTilt();
 	TestSettingCycles();
 	TestGlobalControllerLevels();
 	// Each following test initializes another controller and requires strong defaults.

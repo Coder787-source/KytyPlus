@@ -274,24 +274,6 @@ public:
 		return source < m_pad_controls.size() ? m_pad_controls[source] : INVALID_CONTROL;
 	}
 
-	[[nodiscard]] std::size_t PadControlForDevice(std::size_t source, bool native_touchpad) const {
-		const auto control = PadControl(source);
-		if (native_touchpad) return control;
-		const auto back = SourceFromButton(SDL_GAMEPAD_BUTTON_BACK);
-		const auto touch = SourceFromButton(SDL_GAMEPAD_BUTTON_TOUCHPAD);
-		const auto guide = SourceFromButton(SDL_GAMEPAD_BUTTON_GUIDE);
-		const auto gyro_control = ControlFromName("GyroToggle");
-		const auto touch_control = ControlFromName("TouchPad");
-		// Adapt the default pair only. Explicit alternative bindings and a
-		// disabled gamepad map remain authoritative. This also handles saved
-		// launcher profiles containing the original default assignments.
-		if (PadControl(back) == gyro_control && PadControl(touch) == touch_control) {
-			if (source == back) return touch_control;
-			if (source == guide && control == INVALID_CONTROL) return gyro_control;
-		}
-		return control;
-	}
-
 	static std::size_t SourceFromButton(int button) {
 		const auto item = std::find_if(PAD_SOURCES.begin(), PAD_SOURCES.end(),
 		                               [button](const auto& s) { return s.button == button; });
@@ -728,11 +710,7 @@ int PollGamepadTouchPad(uint64_t now_ms) {
 void HostInputPadButton(int id, int button, bool down) {
 	const auto  source = InputMap::SourceFromButton(button);
 	const auto& map    = GetInputMap();
-	auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id));
-	// Unknown/disconnected devices retain the configured mapping.
-	const bool native_touchpad = pad == nullptr ||
-	    SDL_GamepadHasButton(pad, SDL_GAMEPAD_BUTTON_TOUCHPAD);
-	ApplyPadControl(id, map.PadControlForDevice(source, native_touchpad), source, down);
+	ApplyPadControl(id, map.PadControl(source), source, down);
 }
 
 void HostInputPadTrigger(int id, bool left, int value) {

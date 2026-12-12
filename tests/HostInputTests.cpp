@@ -16,17 +16,12 @@ std::array<Sint16, 2> physical_stick {};
 std::array<int, 2>    guest_stick {128, 128};
 uint32_t             guest_buttons = 0;
 bool                 guest_touch   = false;
-bool                 guest_click_touch = false;
-int                  gyro_toggles = 0;
 } // namespace
 
 namespace Fake {
 SDL_Gamepad* GetGamepadFromID(SDL_JoystickID id) {
 	return id == 1 || id == 2 ? reinterpret_cast<SDL_Gamepad*>(static_cast<uintptr_t>(id))
 	                          : nullptr;
-}
-bool GamepadHasButton(SDL_Gamepad*, SDL_GamepadButton button) {
-	return button != SDL_GAMEPAD_BUTTON_TOUCHPAD;
 }
 Sint16 GetGamepadAxis(SDL_Gamepad*, SDL_GamepadAxis axis) {
 	return physical_stick[axis == SDL_GAMEPAD_AXIS_LEFTY ? 1 : 0];
@@ -48,7 +43,6 @@ SDL_MouseButtonFlags GetMouseState(float* x, float* y) {
 
 #define SDL_GetGamepadFromID Fake::GetGamepadFromID
 #define SDL_GetGamepadAxis   Fake::GetGamepadAxis
-#define SDL_GamepadHasButton Fake::GamepadHasButton
 #define SDL_GetTicks         Fake::GetTicks
 #define SDL_HideCursor       Fake::HideCursor
 #define SDL_ShowCursor       Fake::ShowCursor
@@ -56,7 +50,6 @@ SDL_MouseButtonFlags GetMouseState(float* x, float* y) {
 #include "graphics/presentation/window/hostInput.cpp"
 #undef SDL_GetGamepadFromID
 #undef SDL_GetGamepadAxis
-#undef SDL_GamepadHasButton
 #undef SDL_GetTicks
 #undef SDL_HideCursor
 #undef SDL_ShowCursor
@@ -77,12 +70,9 @@ void SetTouchPad(int id, int finger, bool down, float, float) {
 	if (id == 1 && finger == 1) {
 		guest_touch = down;
 	}
-	if (id == 1 && finger == 0) {
-		guest_click_touch = down;
-	}
 }
 void SetRightStick(int, int, int) {}
-void ToggleGyroEmulation(int id) { if (id == 1) ++gyro_toggles; }
+void ToggleGyroEmulation(int) {}
 void CycleSetting(Setting) {}
 } // namespace Libs::Controller
 
@@ -166,47 +156,6 @@ void TestTriggerLifecycleReset() {
 	Check(guest_buttons == PAD_BUTTON_CROSS, "shutdown retained a previous trigger press");
 }
 
-void TestTouchpadlessControllerDefaults() {
-	Config::ConfigOptions options;
-	Config::Load(options);
-	const InputMap defaults;
-	const auto back = InputMap::SourceFromButton(SDL_GAMEPAD_BUTTON_BACK);
-	const auto guide = InputMap::SourceFromButton(SDL_GAMEPAD_BUTTON_GUIDE);
-	const auto touch = InputMap::SourceFromButton(SDL_GAMEPAD_BUTTON_TOUCHPAD);
-	Check(defaults.PadControlForDevice(back, false) == ControlFromName("TouchPad") &&
-	      defaults.PadControlForDevice(guide, false) == ControlFromName("GyroToggle"),
-	      "touchpadless controller did not receive Select click and Guide gyro fallback");
-	Check(defaults.PadControlForDevice(back, true) == ControlFromName("GyroToggle") &&
-	      defaults.PadControlForDevice(touch, true) == ControlFromName("TouchPad"),
-	      "native DualSense touchpad mapping changed");
-	guest_buttons = 0;
-	guest_click_touch = false;
-	gyro_toggles = 0;
-	ApplyPadControl(1, defaults.PadControlForDevice(back, false), back, true);
-	Check(guest_buttons == PAD_BUTTON_TOUCH_PAD && guest_click_touch && gyro_toggles == 0,
-	      "Select press did not produce guest touch click and finger");
-	ApplyPadControl(1, defaults.PadControlForDevice(back, false), back, false);
-	Check(guest_buttons == 0 && !guest_click_touch, "Select release left a guest touch pressed");
-	ApplyPadControl(1, defaults.PadControlForDevice(guide, false), guide, true);
-	ApplyPadControl(1, defaults.PadControlForDevice(guide, false), guide, false);
-	Check(gyro_toggles == 1, "Guide failed to toggle stick motion exactly once");
-	options.keymap = {"Pad:GyroToggle=Back", "Pad:TouchPad=Touchpad"};
-	Config::Load(options);
-	const InputMap persisted;
-	Check(persisted.PadControlForDevice(back, false) == ControlFromName("TouchPad"),
-	      "persisted default mapping did not adapt");
-	options.keymap = {"Pad:Circle=Back"};
-	Config::Load(options);
-	const InputMap custom;
-	Check(custom.PadControlForDevice(back, false) == ControlFromName("Circle"),
-	      "explicit Select mapping was overwritten");
-	options.keymap = {"Pad=Disabled"};
-	Config::Load(options);
-	const InputMap disabled;
-	Check(disabled.PadControlForDevice(back, false) == INVALID_CONTROL,
-	      "disabled controller mapping was restored by fallback");
-}
-
 void TestDisabledMappingTabs() {
 	Config::ConfigOptions options;
 	const auto south = InputMap::SourceFromButton(SDL_GAMEPAD_BUTTON_SOUTH);
@@ -250,7 +199,6 @@ int main() {
 	TestKeyboardSwitchesFromGamepadTouchPad();
 	TestIndependentTriggerEdges();
 	TestTriggerLifecycleReset();
-	TestTouchpadlessControllerDefaults();
 	TestDisabledMappingTabs();
 	Config::Shutdown();
 	return 0;

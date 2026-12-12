@@ -163,7 +163,6 @@ private:
 	int              m_connected_count = 0;
 	bool             m_motion_enabled  = true;
 	uint64_t         m_gyro_time       = 0;
-	bool             m_native_gyro     = false;
 	bool             m_gyro_emulation  = false;
 	uint64_t         m_emulated_time   = 0;
 	std::array<int, 2> m_emulated_stick {128, 128};
@@ -444,10 +443,6 @@ void GameController::Connect(int id) {
 					LOGF("\t enabling controller sensor failed: %s\n", SDL_GetError());
 				}
 			}
-			LOGF("Host pad id=%d type=%d accel=%d gyro=%d; guest standard DualSense\n", id,
-			     static_cast<int>(SDL_GetGamepadType(pad)),
-			     static_cast<int>(SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL)),
-			     static_cast<int>(SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO)));
 		}
 	}
 
@@ -487,12 +482,6 @@ void GameController::CheckActive() {
 		m_connected_count++;
 	}
 	m_active_id     = new_active_id;
-	m_native_gyro   = false;
-	if (new_connected && new_active_id != HOST_INPUT_CONTROLLER_ID) {
-		if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(new_active_id))) {
-			m_native_gyro = SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO);
-		}
-	}
 	m_connected     = new_connected;
 	m_state         = {};
 	m_gyro_time     = 0;
@@ -628,36 +617,11 @@ float Length(const Vec3& v) {
 	return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
 }
 
-Vec3 Cross(const Vec3& a, const Vec3& b) {
-	return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
-	        a[0] * b[1] - a[1] * b[0]};
-}
-
-// Shortest rotation mapping a measured unit gravity vector to the reset
-// frame. Accelerometer-only devices can observe tilt, not absolute yaw.
-Quat GravityTilt(const Vec3& measured, const Vec3& reference) {
-	const float dot = std::clamp(measured[0] * reference[0] +
-	                                 measured[1] * reference[1] +
-	                                 measured[2] * reference[2], -1.0f, 1.0f);
-	auto axis = Cross(measured, reference);
-	if (dot < -0.9999f) {
-		const Vec3 basis = std::abs(measured[0]) < 0.9f ? Vec3{1, 0, 0} : Vec3{0, 1, 0};
-		axis = Cross(measured, basis);
-		const float length = Length(axis);
-		return {axis[0] / length, axis[1] / length, axis[2] / length, 0.0f};
-	}
-	const float w = 1.0f + dot;
-	const float length = std::sqrt(w * w + axis[0] * axis[0] +
-	                               axis[1] * axis[1] + axis[2] * axis[2]);
-	return {axis[0] / length, axis[1] / length, axis[2] / length, w / length};
-}
-
 } // namespace
 
 void GameController::Motion(int id, Sensor sensor, const float* data, uint64_t time_us) {
 	Common::LockGuard lock(m_mutex);
-	if (id != m_active_id || !m_motion_enabled || m_gyro_emulation || data == nullptr ||
-	    !std::isfinite(data[0]) || !std::isfinite(data[1]) || !std::isfinite(data[2])) {
+	if (id != m_active_id || !m_motion_enabled) {
 		return;
 	}
 
@@ -673,20 +637,6 @@ void GameController::Motion(int id, Sensor sensor, const float* data, uint64_t t
 			               m_state.accel[2] / magnitude};
 			m_up_reference       = QuatRotate(m_state.orientation, up);
 			m_up_reference_valid = true;
-		}
-		if (!m_native_gyro && m_up_reference_valid && magnitude > 0.85f && magnitude < 1.15f) {
-			const Vec3 measured {m_state.accel[0] / magnitude, m_state.accel[1] / magnitude,
-			                     m_state.accel[2] / magnitude};
-			auto tilt = GravityTilt(measured, m_up_reference);
-			// Preserve quaternion hemisphere continuity for consumers interpolating
-			// orientation across reports. Do not claim measured angular velocity.
-			const auto& previous = m_state.orientation;
-			if (tilt[0] * previous[0] + tilt[1] * previous[1] +
-			    tilt[2] * previous[2] + tilt[3] * previous[3] < 0.0f) {
-				for (auto& v: tilt) v = -v;
-			}
-			m_state.orientation = tilt;
-			m_state.gyro = {};
 		}
 	} else {
 		std::copy_n(data, 3, m_state.gyro.begin());
@@ -796,11 +746,14 @@ void GameController::ToggleGyroEmulation(int id) {
 		return;
 	}
 	// Pads with a real gyroscope report it directly.
-	if (m_native_gyro) return;
+	if (m_active_id != HOST_INPUT_CONTROLLER_ID) {
+		auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(m_active_id));
+		if (pad != nullptr && SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO)) {
+			return;
+		}
+	}
 
 	m_gyro_emulation = !m_gyro_emulation;
-	m_up_reference_valid = false;
-	m_gyro_time = 0;
 	m_emulated_time  = 0;
 	m_state.time     = LibKernel::KernelGetProcessTime();
 	if (m_gyro_emulation) {
@@ -1244,23 +1197,6 @@ int KYTY_SYSV_ABI PadGetControllerInformation(int handle, PadControllerInformati
 	info->connected             = connected;
 	info->device_class          = 0;
 
-	return OK;
-}
-
-int KYTY_SYSV_ABI PadGetControllerType(int handle, int32_t* type) {
-	PRINT_NAME();
-
-	if (const auto error = PadCheckHandle(handle); error != OK) {
-		return error;
-	}
-	if (type == nullptr) {
-		return PAD_ERROR_INVALID_ARG;
-	}
-
-	// The guest sees a virtual standard PS5 pad regardless of its host input
-	// device. Keep native host haptics/sensor capability checks separate.
-	constexpr int32_t PAD_CONTROLLER_TYPE_DUALSENSE = 2;
-	*type = PAD_CONTROLLER_TYPE_DUALSENSE;
 	return OK;
 }
 
