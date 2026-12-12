@@ -37,4 +37,6 @@ Official SDK docs: https://vulkan.lunarg.com/doc/view/latest/mac/getting_started
 
 The existing shadPS4 release supplies the optional driver files; packaging
 checks their x86_64 slices and leaves MoltenVK unchanged if incompatible.
+Standalone ICD manifests sit beside the dylibs; inside the signed macOS app,
+ICD manifests are in Contents/Resources and point into Contents/Frameworks.
 No speculative Wave64 changes are included in this driver A/B experiment.

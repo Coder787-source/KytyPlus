@@ -782,6 +782,10 @@ static MacVulkanSelection SelectMacVulkan() {
 	const auto path = [&](const char* name) {
 		std::string candidate = std::string(base) + name;
 		if (Common::File::IsFileExisting(candidate)) return candidate;
+		// SDL may report Contents/Resources or Contents/MacOS for an app.
+		// Manifest JSON belongs in Resources; executable libraries in Frameworks.
+		candidate = std::string(base) + "../Resources/" + name;
+		if (Common::File::IsFileExisting(candidate)) return candidate;
 		candidate = std::string(base) + "../Frameworks/" + name;
 		return Common::File::IsFileExisting(candidate) ? candidate : std::string{};
 	};
