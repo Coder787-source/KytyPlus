@@ -408,6 +408,7 @@ jobs:
             --output "$RUNNER_TEMP/$asset" \
             "$url"
           test -s "$RUNNER_TEMP/$asset"
+          echo "3543e255e2c9bad792ff77000f251493c9af3b32fef7ce5dab3a40906b403fed  $RUNNER_TEMP/$asset" | shasum -a 256 --check
           unzip -o "$RUNNER_TEMP/$asset" -d "$RUNNER_TEMP/shadps4-macos"
           install -m 755 "$RUNNER_TEMP/shadps4-macos/shadps4" \
             _Build/macos/install/shadps4
@@ -421,6 +422,9 @@ jobs:
             _Build/macos/install/kosmickrisp_mesa_icd.json
           codesign --force --sign - --timestamp=none _Build/macos/install/shadps4
           ls -la _Build/macos/install/shadps4
+      - name: Package optional KosmicKrisp Vulkan backend
+        shell: bash
+        run: bash scripts/bundle_kosmickrisp_macos.sh _Build/macos/install
       - name: Verify artifacts
         shell: bash
         run: |

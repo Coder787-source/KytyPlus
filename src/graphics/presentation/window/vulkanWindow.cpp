@@ -182,6 +182,9 @@ static void VulkanFindPhysicalDevice(vk::Instance instance, vk::SurfaceKHR surfa
 	vk::PhysicalDevice  best_device       = nullptr;
 	uint32_t            best_queue_family = static_cast<uint32_t>(-1);
 	SurfaceCapabilities best_capabilities;
+#if defined(__APPLE__)
+	int best_rank = -1;
+#endif
 
 	for (const auto& device: devices) {
 		bool skip_device = false;
@@ -357,6 +360,14 @@ static void VulkanFindPhysicalDevice(vk::Instance instance, vk::SurfaceKHR surfa
 
 		check_feature(device_features2.features.independentBlend, "independentBlend");
 		check_feature(device_features2.features.tessellationShader, "tessellationShader");
+		// These are also required by VulkanCreateDevice; reject before ranking.
+		check_feature(device_features2.features.shaderInt64, "shaderInt64");
+		check_feature(device_features2.features.vertexPipelineStoresAndAtomics, "vertexPipelineStoresAndAtomics");
+		check_feature(device_features2.features.dualSrcBlend, "dualSrcBlend");
+#if defined(__APPLE__)
+		bool portability_device = false;
+		bool mesh_device = false;
+#endif
 
 		if (!skip_device) {
 			auto available_extensions = EnumerateVulkan<vk::ExtensionProperties>(
@@ -365,6 +376,18 @@ static void VulkanFindPhysicalDevice(vk::Instance instance, vk::SurfaceKHR surfa
 				    return device.enumerateDeviceExtensionProperties(nullptr, count, values);
 			    });
 			EXIT_NOT_IMPLEMENTED(available_extensions.empty());
+#if defined(__APPLE__)
+			portability_device = HasExtension(available_extensions, "VK_KHR_portability_subset");
+			if (HasExtension(available_extensions, VK_EXT_MESH_SHADER_EXTENSION_NAME)) {
+				vk::PhysicalDeviceMeshShaderFeaturesEXT mesh {};
+				vk::PhysicalDeviceFeatures2 features {};
+				features.pNext = &mesh;
+				device.getFeatures2(&features);
+				mesh_device = mesh.meshShader == VK_TRUE;
+			}
+			LOGF("Vulkan candidate: %s portability=%u mesh=%u\n",
+			     device_properties.deviceName.data(), unsigned(portability_device), unsigned(mesh_device));
+#endif
 
 			for (const char* ext: device_extensions) {
 				if (!HasExtension(available_extensions, ext)) {
@@ -432,8 +455,17 @@ static void VulkanFindPhysicalDevice(vk::Instance instance, vk::SurfaceKHR surfa
 			continue;
 		}
 
+#if defined(__APPLE__)
+		// Preserve mesh-capable gameplay (including Astro Bot). Prefer a
+		// conformant non-portability ICD when both devices can run the same path.
+		const int rank = (mesh_device ? 4 : 0) + (portability_device ? 0 : 2) +
+		                 (device_properties.deviceType == vk::PhysicalDeviceType::eDiscreteGpu ? 1 : 0);
+		if (best_device == nullptr || rank > best_rank) {
+			best_rank = rank;
+#else
 		if (best_device == nullptr ||
 		    device_properties.deviceType == vk::PhysicalDeviceType::eDiscreteGpu) {
+#endif
 			best_device       = device;
 			best_queue_family = queue_family;
 			best_capabilities = std::move(candidate_capabilities);
@@ -474,7 +506,10 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 	vk::PhysicalDeviceDepthClipControlFeaturesEXT depth_clip_control {};
 	vk::PhysicalDeviceImageViewMinLodFeaturesEXT  image_view_min_lod {};
 	image_view_min_lod.minLod = VK_TRUE;
-	depth_clip_control.pNext  = &image_view_min_lod;
+	depth_clip_control.pNext  = nullptr;
+#if !defined(__APPLE__)
+	depth_clip_control.pNext = &image_view_min_lod;
+#endif
 	// MoltenVK lacks VK_EXT_depth_clip_enable and VK_EXT_color_write_enable, so drop those
 	// feature structs from the chain on macOS (the renderer falls back to default depth
 	// clipping and static color-write masks).
@@ -554,6 +589,10 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 	graphics.shader_image_int64_atomics_enabled = image_atomic_int64.shaderImageInt64Atomics;
 	graphics.image_view_min_lod_enabled =
 	    image_view_min_lod_extension && supported_image_view_min_lod.minLod == VK_TRUE;
+#if defined(__APPLE__)
+	// Do not chain an extension feature struct that was not enabled.
+	if (graphics.image_view_min_lod_enabled) depth_clip_control.pNext = &image_view_min_lod;
+#endif
 
 	auto features12 = WindowContext::RequiredVulkan12Features();
 	features12.shaderSharedInt64Atomics = supported_features12.shaderSharedInt64Atomics;
@@ -1048,12 +1087,8 @@ void WindowContext::CreateVulkan() {
 	    "VK_KHR_maintenance1"};
 
 #if defined(__APPLE__)
-	// MoltenVK lacks VK_EXT_depth_clip_enable and VK_EXT_color_write_enable; the renderer
-	// falls back to default depth clipping and static color-write masks on macOS. It also
-	// requires VK_KHR_portability_subset per the Vulkan portability spec.
-	// VK_EXT_image_view_min_lod is probed below rather than required, because MoltenVK
-	// provides it on no device.
-	device_extensions.push_back("VK_KHR_portability_subset");
+	// Optional portability and min-LOD extensions are enabled only for
+	// the selected ICD. KosmicKrisp is not a portability-subset device.
 #else
 	device_extensions.push_back(VK_EXT_IMAGE_VIEW_MIN_LOD_EXTENSION_NAME);
 	device_extensions.push_back(VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME);
@@ -1086,6 +1121,14 @@ void WindowContext::CreateVulkan() {
 	const auto& device_properties = graphic_ctx.GetPhysicalDeviceProperties();
 
 	LOGF("Select device: %s\n", device_properties.deviceName.data());
+	vk::PhysicalDeviceDriverProperties driver_properties {};
+	vk::PhysicalDeviceProperties2 driver_query {};
+	driver_query.pNext = &driver_properties;
+	graphic_ctx.physical_device.getProperties2(&driver_query);
+	LOGF("Vulkan selected driver: %s id=%u info=%s api=%u.%u.%u\n",
+	     driver_properties.driverName.data(), static_cast<unsigned>(driver_properties.driverID),
+	     driver_properties.driverInfo.data(), VK_VERSION_MAJOR(device_properties.apiVersion),
+	     VK_VERSION_MINOR(device_properties.apiVersion), VK_VERSION_PATCH(device_properties.apiVersion));
 
 	{
 		auto available_extensions = EnumerateVulkan<vk::ExtensionProperties>(
@@ -1106,6 +1149,10 @@ void WindowContext::CreateVulkan() {
 			graphic_ctx.device_fault_ext_enabled = true;
 		}
 #if defined(__APPLE__)
+		// Portability devices must enable the subset extension; conformant ICDs must not.
+		if (HasExtension(available_extensions, "VK_KHR_portability_subset")) {
+			device_extensions.push_back("VK_KHR_portability_subset");
+		}
 		// Optional on macOS only; other platforms require it above. The renderer keeps using the
 		// base mip level when this ends up unsupported.
 		if (HasExtension(available_extensions, VK_EXT_IMAGE_VIEW_MIN_LOD_EXTENSION_NAME)) {
