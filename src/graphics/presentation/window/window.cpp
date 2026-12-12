@@ -855,6 +855,9 @@ static void WindowCreate(WindowContext& context) {
 		SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
 	}
 #endif
+	// SDL disables its PS3 HIDAPI backend by default on Windows/Linux.
+	// Respect explicit user overrides and let SDL handle OS driver discovery.
+	SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_HIDAPI_PS3, "1", SDL_HINT_DEFAULT);
 	if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
 		EXIT("%s\n", SDL_GetError());
 	}
