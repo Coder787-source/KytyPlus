@@ -63,6 +63,14 @@ namespace {
 
 constexpr uint64_t AddressMask = 0x0000ffffffffffffull;
 
+thread_local const Xbyak::CodeGenerator* t_running_walker = nullptr;
+
+// Encode every fault-recoverable DWORD load identically (41 8b 02).
+void LoadGuest(Xbyak::CodeGenerator& code, const Xbyak::RegExp& address) {
+	code.lea(code.r10, code.ptr[address]);
+	code.mov(code.eax, code.dword[code.r10]);
+}
+
 bool AddSignedAddress(uint64_t base, int64_t offset, uint64_t& result) {
 	if (base > AddressMask) {
 		return false;
@@ -380,6 +388,15 @@ private:
 
 } // namespace
 
+uint32_t SrtWalkerLoadLength(uint64_t rip) {
+	if (t_running_walker == nullptr) return 0;
+	const auto begin = reinterpret_cast<uint64_t>(t_running_walker->getCode());
+	const auto size = t_running_walker->getSize();
+	if (rip < begin || size < 3u || rip - begin > size - 3u) return 0;
+	const auto* bytes = reinterpret_cast<const uint8_t*>(rip);
+	return bytes[0] == 0x41u && bytes[1] == 0x8bu && bytes[2] == 0x02u ? 3u : 0u;
+}
+
 void CompileSrtWalker(ResourcePlan& program) {
 	if (!program.resource_tracking_complete || !program.srt_plan_complete ||
 	    program.capture_specialization_reads || !program.control_flow.empty() ||
@@ -460,8 +477,14 @@ void CompileSrtWalker(ResourcePlan& program) {
 	// descend through its child pointers. Seed the descriptor evaluator's memo.
 	const auto visit = [&](auto&& self, int32_t pointer_offset, const Reads& reads) -> void {
 		code.push(code.rdi);
-		code.mov(code.rdi, code.qword[code.rdi + pointer_offset]);
-		code.and_(code.rdi, code.r9);
+		// DWORD reads also handle a pointer that straddles a guest page.
+		LoadGuest(code, code.rdi + pointer_offset + 4);
+		code.shl(code.rax, 32);
+		code.mov(code.r11, code.rax);
+		LoadGuest(code, code.rdi + pointer_offset);
+		code.or_(code.rax, code.r11);
+		code.and_(code.rax, code.r9);
+		code.mov(code.rdi, code.rax);
 		const auto first = reads.begin()->first;
 		const auto last = reads.rbegin()->first;
 		if (first < 0) {
@@ -478,9 +501,9 @@ void CompileSrtWalker(ResourcePlan& program) {
 			const auto index = read->value.ResolveInstruction()->EvaluationIndex(program.evaluation_value_count);
 			using Entry = ResourcePlan::EvaluationContext::Entry;
 			const auto slot = code.rdx + index * sizeof(Entry);
-			code.mov(code.r10d, code.dword[code.rdi + offset]);
-			code.mov(code.dword[code.rsi + read->flat_offset * sizeof(uint32_t)], code.r10d);
-			code.mov(code.qword[slot + offsetof(Entry, value)], code.r10);
+			LoadGuest(code, code.rdi + offset);
+			code.mov(code.dword[code.rsi + read->flat_offset * sizeof(uint32_t)], code.eax);
+			code.mov(code.qword[slot + offsetof(Entry, value)], code.rax);
 			code.mov(code.qword[slot + offsetof(Entry, generation)], code.rcx);
 		}
 		for (const auto& [offset, read]: reads) {
@@ -749,7 +772,9 @@ bool SrtWalker::EvaluateRawRead(const Inst& inst, uint64_t& result) {
 		}
 	} else {
 		if (vector) return false;
-		std::memcpy(&word, reinterpret_cast<const void*>(address), sizeof(word));
+		if (address >= 0x1000u) {
+			std::memcpy(&word, reinterpret_cast<const void*>(address), sizeof(word));
+		}
 	}
 	result = word;
 	return true;
@@ -1168,6 +1193,13 @@ bool SrtWalker::RefreshFlatBuffer(std::vector<uint32_t>& flat) {
 		m_context.values.resize(m_program.evaluation_value_count);
 		using Walker = bool KYTY_SYSV_ABI (*)(const uint32_t*, uint32_t*,
 		    ResourcePlan::EvaluationContext::Entry*, uint64_t, size_t);
+		struct ActiveWalker {
+			const Xbyak::CodeGenerator* previous;
+			explicit ActiveWalker(const Xbyak::CodeGenerator* current): previous(t_running_walker) {
+				t_running_walker = current;
+			}
+			~ActiveWalker() { t_running_walker = previous; }
+		} active(m_program.srt_code.get());
 		return m_program.srt_code->getCode<Walker>()(m_runtime.user_data.data(), flat.data(),
 		    m_context.values.data(), m_context.generation, m_runtime.user_data.size());
 	}

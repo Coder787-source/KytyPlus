@@ -1027,6 +1027,29 @@ static bool TryEmulateHintableNopDarwin(void* native_context) noexcept {
 }
 #endif
 
+bool CompleteSrtRead(void* native_context, uint32_t length) {
+	if (native_context == nullptr || length != 3u) return false;
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	auto* context = static_cast<PCONTEXT>(native_context);
+	context->Rax = 0;
+	context->Rip += length;
+	return true;
+#elif defined(__APPLE__) && defined(__x86_64__)
+	auto* context = static_cast<ucontext_t*>(native_context);
+	if (context->uc_mcontext == nullptr) return false;
+	context->uc_mcontext->__ss.__rax = 0;
+	context->uc_mcontext->__ss.__rip += length;
+	return true;
+#elif defined(__linux__) && defined(__x86_64__)
+	auto* context = static_cast<ucontext_t*>(native_context);
+	context->uc_mcontext.gregs[REG_RAX] = 0;
+	context->uc_mcontext.gregs[REG_RIP] += length;
+	return true;
+#else
+	return false;
+#endif
+}
+
 bool TryEmulate(void* native_context) {
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 	auto* context = static_cast<PCONTEXT>(native_context);

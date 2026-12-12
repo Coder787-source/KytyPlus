@@ -2,6 +2,7 @@
 
 #include "common/assert.h"
 #include "common/logging/log.h"
+#include "common/platform/sysFileIO.h"
 #include "common/stringUtils.h"
 #include "common/threads.h"
 #include "common/virtualMemory.h"
@@ -948,6 +949,27 @@ void InvalidateMemory(uint64_t vaddr, uint64_t size) {
 void InstallGpuResources(Graphics::RenderContext* resources) noexcept {
 	EXIT_IF(resources != nullptr && g_gpu_resources != nullptr);
 	g_gpu_resources = resources;
+	// Do not turn invalid or guest-read-only pointers into host memcpy faults.
+	// GPU tracking can temporarily protect a logically writable guest range.
+	SysFileRecoverableDestination probe = nullptr;
+	if (resources != nullptr) {
+		probe = +[](const void* data, uint64_t size) {
+			auto addr = reinterpret_cast<uint64_t>(data);
+			if (g_gpu_resources == nullptr || g_virtual_ranges == nullptr || size == 0 ||
+			    size > UINT64_MAX - addr) return false;
+			const auto end = addr + size;
+			while (addr < end) {
+				VirtualRanges::Range range {};
+				if (!g_virtual_ranges->Query(addr, 0, &range) ||
+				    (range.protection & PROT_CPU_WRITE) == 0 ||
+				    addr < range.start || addr - range.start >= range.size) return false;
+				const auto step = std::min(end - addr, range.size - (addr - range.start));
+				addr += step;
+			}
+			return true;
+		};
+	}
+	SysFileSetRecoverableDestination(probe);
 }
 
 bool HandleGpuFault(Graphics::PageFaultAccess access, uint64_t fault_vaddr) noexcept {

@@ -9,6 +9,8 @@
 #include "common/platform/sysTimer.h"
 #include "common/stringUtils.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -19,6 +21,7 @@
 #include <system_error>
 #include <unistd.h>
 #include <utime.h>
+#include <vector>
 
 // NOLINTNEXTLINE(readability-identifier-naming)
 enum sys_file_type_t {
@@ -81,9 +84,44 @@ static void apply_cache_hint(FILE* f, sys_file_cache_type_t cache_type) {
 #endif
 }
 
+static std::atomic<SysFileRecoverableDestination> g_recoverable_destination {nullptr};
+
+void SysFileSetRecoverableDestination(SysFileRecoverableDestination probe) {
+	g_recoverable_destination.store(probe, std::memory_order_release);
+}
+
 void SysFileRead(void* data, uint32_t size, sys_file_t& f, uint32_t* bytes_read) {
 	if (f.type == SYS_FILE_FILE) {
+		const off_t start = ftello(f.f);
 		size_t w = fread(data, 1, size, f.f);
+		// Adapt upstream PR #1165: preserve the already-read prefix, recover
+		// only EFAULT on a regular file and a logically writable guest range.
+		if (w < size && ferror(f.f) && errno == EFAULT && start >= 0) {
+			const auto recoverable = g_recoverable_destination.load(std::memory_order_acquire);
+			struct stat info {};
+			if (recoverable != nullptr && fstat(fileno(f.f), &info) == 0 &&
+			    S_ISREG(info.st_mode) && info.st_size >= start &&
+			    w <= static_cast<uint64_t>(info.st_size - start)) {
+				const off_t at = start + static_cast<off_t>(w);
+				const size_t remaining = static_cast<size_t>(std::min<uint64_t>(
+				    size - w, static_cast<uint64_t>(info.st_size - at)));
+				if (remaining != 0 && recoverable(static_cast<uint8_t*>(data) + w, remaining)) {
+					clearerr(f.f);
+					if (fseeko(f.f, at, SEEK_SET) == 0) {
+						thread_local std::vector<uint8_t> chunk(1u << 20u);
+						const size_t limit = w + remaining;
+						while (w < limit) {
+							const size_t request = std::min(limit - w, chunk.size());
+							const size_t got = fread(chunk.data(), 1, request, f.f);
+							if (got == 0) break;
+							std::memcpy(static_cast<uint8_t*>(data) + w, chunk.data(), got);
+							w += got;
+							if (got < request) break;
+						}
+					}
+				}
+			}
+		}
 		if (bytes_read != nullptr) {
 			*bytes_read = w;
 		}

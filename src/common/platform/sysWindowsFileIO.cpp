@@ -13,6 +13,8 @@
 #include "common/platform/sysTimer.h"
 #include "common/stringUtils.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -63,10 +65,46 @@ static DWORD GetCacheAccessType(sys_file_cache_type_t t) {
 	return FILE_ATTRIBUTE_NORMAL;
 }
 
+static std::atomic<SysFileRecoverableDestination> g_recoverable_destination {nullptr};
+
+void SysFileSetRecoverableDestination(SysFileRecoverableDestination probe) {
+	g_recoverable_destination.store(probe, std::memory_order_release);
+}
+
 void SysFileRead(void* data, uint32_t size, sys_file_t& f, uint32_t* bytes_read) {
 	if (f.type == SYS_FILE_FILE) {
 		DWORD w = 0;
-		ReadFile(f.handle, data, size, &w, nullptr);
+		LARGE_INTEGER zero {}, start {};
+		const bool seekable = SetFilePointerEx(f.handle, zero, &start, FILE_CURRENT) != FALSE;
+		if (size != 0 && ReadFile(f.handle, data, size, &w, nullptr) == FALSE) {
+			const DWORD error = GetLastError();
+			// Adapt upstream PR #838 (ew-sudo): kernel-mode ReadFile cannot
+			// fault in GPU-write-protected guest pages. Retry via a host buffer,
+			// but only for destinations the emulator can legally write.
+			const auto recoverable = g_recoverable_destination.load(std::memory_order_acquire);
+			LARGE_INTEGER file_size {};
+			if (seekable && recoverable != nullptr && start.QuadPart >= 0 &&
+			    (error == ERROR_NOACCESS || error == ERROR_INVALID_USER_BUFFER) &&
+			    GetFileSizeEx(f.handle, &file_size) != FALSE && file_size.QuadPart >= start.QuadPart) {
+				const auto available = static_cast<uint64_t>(file_size.QuadPart - start.QuadPart);
+				const auto limit = static_cast<DWORD>(std::min<uint64_t>(size, available));
+				if (limit != 0 && recoverable(data, limit) &&
+				    SetFilePointerEx(f.handle, start, nullptr, FILE_BEGIN) != FALSE) {
+					w = 0;
+					thread_local std::vector<uint8_t> chunk(1u << 20u);
+					while (w < limit) {
+						const DWORD request = std::min<DWORD>(
+						    limit - w, static_cast<DWORD>(chunk.size()));
+						DWORD got = 0;
+						if (ReadFile(f.handle, chunk.data(), request, &got, nullptr) == FALSE ||
+						    got == 0) break;
+						std::memcpy(static_cast<uint8_t*>(data) + w, chunk.data(), got);
+						w += got;
+						if (got < request) break;
+					}
+				}
+			}
+		}
 		if (bytes_read != nullptr) {
 			*bytes_read = w;
 		}

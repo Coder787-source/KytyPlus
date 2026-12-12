@@ -4,6 +4,9 @@
 #include "common/emulatorConfig.h"
 #include "common/archive.h"
 #include "common/file.h"
+#include "common/hostException.h"
+#include "common/platform/sysFileIO.h"
+#include "common/virtualMemory.h"
 #include "ArchiveTestFixture.h"
 #include "common/logging/log.h"
 #include "common/subsystems.h"
@@ -108,6 +111,72 @@ public:
 private:
   std::filesystem::path m_path;
 };
+
+// Model a GPU write-watch without requiring a particular Vulkan driver.
+static uint64_t protected_read_base = 0;
+static constexpr uint64_t ProtectedReadHalf = 0x10000;
+static std::atomic<uint32_t> protected_read_faults {0};
+
+bool RecoverProtectedRead(const Common::HostException::ExceptionInfo& info) {
+  const auto guard = protected_read_base + ProtectedReadHalf;
+  if (protected_read_base == 0 ||
+      info.type != Common::HostException::ExceptionType::AccessViolation ||
+      info.access_violation_type != Common::HostException::AccessViolationType::Write ||
+      info.access_violation_vaddr < guard ||
+      info.access_violation_vaddr - guard >= ProtectedReadHalf) return false;
+  protected_read_faults.fetch_add(1);
+  return Common::VirtualMemory::Protect(guard, ProtectedReadHalf,
+                                        Common::VirtualMemory::Mode::ReadWrite);
+}
+
+void TestProtectedHostFileReads(const std::filesystem::path& root) {
+  constexpr auto Half = ProtectedReadHalf;
+  const auto path = root / "protected-host-read.dat";
+  std::vector<uint8_t> payload(Half * 2);
+  for (size_t i = 0; i < payload.size(); ++i)
+    payload[i] = static_cast<uint8_t>(i * 7 + i / 251);
+  Common::File writer;
+  Check(writer.Create(path), "create protected file read fixture");
+  uint32_t count = 0;
+  writer.Write(payload.data(), static_cast<uint32_t>(payload.size()), &count);
+  Check(count == payload.size(), "write protected file read fixture");
+  writer.Close();
+  Common::File reader(path, Common::File::Mode::Read);
+  Check(!reader.IsInvalid(), "open protected file read fixture");
+  protected_read_base = Common::VirtualMemory::Alloc(0, Half * 2,
+      Common::VirtualMemory::Mode::ReadWrite);
+  Check(protected_read_base != 0 &&
+            Common::HostException::InstallHandler(RecoverProtectedRead),
+        "allocate protected read fixture");
+  auto* target = reinterpret_cast<uint8_t*>(protected_read_base);
+  SysFileSetRecoverableDestination(+[](const void* data, uint64_t size) {
+    const auto addr = reinterpret_cast<uint64_t>(data);
+    return size <= ProtectedReadHalf * 2 && addr >= protected_read_base &&
+           addr - protected_read_base <= ProtectedReadHalf * 2 - size;
+  });
+  const auto guard = [&] {
+    protected_read_faults = 0;
+    return Common::VirtualMemory::Protect(protected_read_base + Half, Half,
+                                          Common::VirtualMemory::Mode::Read);
+  };
+  Check(guard(), "protect second half of read destination");
+  reader.Read(target, static_cast<uint32_t>(payload.size()), &count);
+  Check(count == payload.size() && reader.Tell() == payload.size() &&
+        std::memcmp(target, payload.data(), payload.size()) == 0 &&
+        protected_read_faults.load() > 0, "protected read must recover full contents and cursor");
+  Check(reader.Seek(Half) && guard(), "prepare past-EOF protected read");
+  reader.Read(target + Half, static_cast<uint32_t>(Half + 4096), &count);
+  Check(count == Half && reader.Tell() == payload.size() &&
+        std::memcmp(target + Half, payload.data() + Half, Half) == 0,
+        "protected read past EOF must not touch bytes beyond file length");
+  SysFileSetRecoverableDestination(nullptr);
+  Check(reader.Seek(0) && guard(), "prepare non-recoverable read");
+  reader.Read(target, static_cast<uint32_t>(payload.size()), &count);
+  Check(count < payload.size() && protected_read_faults.load() == 0,
+        "unapproved destination must not enter the bounce-copy path");
+  Check(Common::VirtualMemory::Free(protected_read_base), "free protected read fixture");
+  protected_read_base = 0;
+}
 
 void CheckOpenFileCoherence(const std::filesystem::path& root) {
   const auto path = root / "open-file-coherence.dat";
@@ -2210,6 +2279,10 @@ int main(int, char**) {
   TestNpWebApi2Memory();
   TestNpCommerceDialog();
   graphics.reset();
+#if defined(_WIN32) || defined(__linux__)
+  Common::VirtualMemory::Init();
+  TestProtectedHostFileReads(temporary.Path());
+#endif
   subsystems.Destroy();
 
   std::printf("KernelFileSystemTests: all cases passed\n");

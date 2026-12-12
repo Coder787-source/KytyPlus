@@ -14,6 +14,7 @@
 #include "common/threads.h"
 #include "common/virtualMemory.h"
 #include "graphics/host_gpu/pageManager.h"
+#include "graphics/shader/recompiler/ir/passes/SrtWalker.h"
 #include "kernel/memory.h"
 #include "kernel/pthread.h"
 #include "loader/elf.h"
@@ -816,6 +817,16 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 		if (Libs::LibKernel::Memory::KernelHandleReservedRangeAccessViolation(
 		        info->access_violation_vaddr)) {
 			return true;
+		}
+		// Unbound descriptor reads may fault in generated SRT code. Never
+		// suppress ordinary guest exceptions or writes.
+		if (access == GpuAccess::Read) {
+			const auto length = Libs::Graphics::ShaderRecompiler::IR::SrtWalkerLoadLength(
+			    info->exception_address);
+			if (length != 0 &&
+			    Loader::X64InstructionEmulator::CompleteSrtRead(info->native_context, length)) {
+				return true;
+			}
 		}
 	}
 
