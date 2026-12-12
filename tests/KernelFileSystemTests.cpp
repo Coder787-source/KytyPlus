@@ -1298,6 +1298,12 @@ void CheckAmprOrdering(Loader::SymbolDatabase &symbols, uint32_t file_id) {
                                           uint8_t, uint8_t, uint64_t, uint8_t);
   using WriteCounter = int (KYTY_SYSV_ABI *)(void *, uint8_t, uint8_t, uint64_t,
                                            uint8_t, uint32_t);
+  using WriteCounterOnCompletion = int (KYTY_SYSV_ABI *)(void *, uint8_t, uint32_t);
+  using MeasureWaitAddress = int (KYTY_SYSV_ABI *)(volatile uint64_t *, uint64_t, uint8_t, uint8_t);
+  using MeasureWaitCounter = int (KYTY_SYSV_ABI *)(uint8_t, uint8_t, uint64_t, uint8_t,
+                                                 uint8_t, uint64_t, uint8_t);
+  using MeasureWriteCounter = int (KYTY_SYSV_ABI *)(uint8_t, uint8_t, uint64_t, uint8_t, uint32_t);
+  using MeasureCounterOnCompletion = int (KYTY_SYSV_ABI *)(uint8_t, uint32_t);
   using WriteAddress = int (KYTY_SYSV_ABI *)(void *, volatile uint64_t *, uint64_t);
   using WriteImmediately = int (KYTY_SYSV_ABI *)(void *, volatile uint64_t *, uint64_t,
                                                uint32_t);
@@ -1321,6 +1327,14 @@ void CheckAmprOrdering(Loader::SymbolDatabase &symbols, uint32_t file_id) {
   const auto wait_address = reinterpret_cast<WaitAddress>(find("DLfoNxTFNVk"));
   const auto wait_counter = reinterpret_cast<WaitCounter>(find("cQb8Zr8Q0Y0"));
   const auto write_counter = reinterpret_cast<WriteCounter>(find("jK+yuYCI7MA"));
+  const auto write_counter_on_completion =
+      reinterpret_cast<WriteCounterOnCompletion>(find("3wn42MWTzTs"));
+  const auto measure_wait_address = reinterpret_cast<MeasureWaitAddress>(find("0BMj1hgG+kE"));
+  const auto measure_wait_address_alias = reinterpret_cast<MeasureWaitAddress>(find("jIlc4p5dSD0"));
+  const auto measure_wait_counter = reinterpret_cast<MeasureWaitCounter>(find("ClnsFLLLcss"));
+  const auto measure_write_counter = reinterpret_cast<MeasureWriteCounter>(find("I-Qm+MEso5c"));
+  const auto measure_completion =
+      reinterpret_cast<MeasureCounterOnCompletion>(find("4muPEJ-x5N8"));
   const auto write_address = reinterpret_cast<WriteAddress>(find("sJXyWHjP-F8"));
   const auto write_immediately = reinterpret_cast<WriteImmediately>(find("j0+3uJMxYJY"));
   const auto measure_write_address = reinterpret_cast<MeasureWriteAddress>(find("C+IEj+BsAFM"));
@@ -1378,6 +1392,48 @@ void CheckAmprOrdering(Loader::SymbolDatabase &symbols, uint32_t file_id) {
             "bounded write preserves all sixty-four literal bits");
     }
   }
+  // Regression for compact address-wait packets and both ABI aliases.
+  struct LiteralWait { uint64_t value; uint32_t size; };
+  for (const auto &literal : {LiteralWait{0, 8}, LiteralWait{1, 12},
+                              LiteralWait{UINT32_MAX, 12}, LiteralWait{uint64_t{1} << 32, 16}}) {
+    reset(1, literal.size);
+    uint64_t fence = literal.value;
+    auto *header = buffers[0].header.data();
+    Check(measure_wait_address(&fence, literal.value, 0, 0) == static_cast<int>(literal.size) &&
+              measure_wait_address_alias(&fence, literal.value, 0, 0) ==
+                  static_cast<int>(literal.size) &&
+              wait_address(header, &fence, literal.value, 0, 0) == OK &&
+              offset(header) == literal.size,
+          "address wait occupies exactly its measured capacity");
+    Check(wait_address(header, &fence, literal.value, 0, 0) ==
+              Libs::LibKernel::KERNEL_ERROR_EBUSY && offset(header) == literal.size,
+          "overflow does not change address-wait command offset");
+    Result result {1234, 5678};
+    uint32_t id = 0;
+    Check(submit_apr(header, 3, &result, &id) == OK && wait_apr(id) == OK &&
+              result.result == OK, "compact address wait executes");
+  }
+  // Verify serialized counter packet words as well as measured sizes.
+  constexpr std::array<uint32_t, 6> counter_words {
+      0x07ff2002u, 0x07002102u, 0x00000001u,
+      0x07fff006u, 0x07000106u, 0x00000001u};
+  reset(1, sizeof(counter_words));
+  auto *compact = buffers[0].header.data();
+  Check(measure_wait_counter(7, 1, 0xff, 1, 0, 0, 0) == 4 &&
+            wait_counter(compact, 7, 1, 0xff, 1, 0, 0, 0) == OK &&
+            measure_wait_counter(7, 1, 0x100, 1, 0, 0, 0) == 8 &&
+            wait_counter(compact, 7, 1, 0x100, 1, 0, 0, 0) == OK &&
+            measure_write_counter(7, 1, 0xfff, 0, 0) == 4 &&
+            write_counter(compact, 7, 1, 0xfff, 0, 0) == OK &&
+            measure_completion(7, 0x1000) == 8 &&
+            write_counter_on_completion(compact, 7, 0x1000) == OK &&
+            offset(compact) == sizeof(counter_words) &&
+            std::equal(counter_words.begin(), counter_words.end(), buffers[0].data.begin()),
+        "compact counter records match guest ABI");
+  Check(write_counter_on_completion(compact, 128, 1) ==
+            Libs::LibKernel::KERNEL_ERROR_EINVAL &&
+            offset(compact) == sizeof(counter_words),
+        "invalid completion counter leaves command buffer unchanged");
   reset(1, 768);
   std::array<std::array<char, 3>, 16> batch_output {};
   std::array<uint64_t, 16> batch_fences {};
@@ -1482,7 +1538,8 @@ void CheckAmprOrdering(Loader::SymbolDatabase &symbols, uint32_t file_id) {
     Check(read_file(producer, reinterpret_cast<uint64_t>(&buffers[0].header[3]),
                     reinterpret_cast<uint64_t>(&buffers[0].header[4]), file_id,
                     output.data(), output.size(), 0) == OK &&
-              write_counter(producer, Counter, 1, comparison.released, 0, 0) == OK &&
+              write_counter_on_completion(producer, Counter,
+                                          static_cast<uint32_t>(comparison.released)) == OK &&
               wait_counter(consumer, Counter, 1, comparison.reference, comparison.compare,
                            0, 0, 0) == OK &&
               write_counter(consumer, Counter, 1, 0, 0, 0) == OK &&
