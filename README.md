@@ -1,8 +1,6 @@
-# KytyPlus v7.2 ? U59 experimental
+# KytyPlus ? experimental U59 renderer
 
-This experimental branch uses Jetsku?s U59 int22 renderer. See [v7.2 release notes](release-notes-v7.2.md) for the Windows compatibility changes, optional FidelityFX SDK setup, local-only hybrid LDS experiment and platform limitations. The previous KytyPlus main lineage is preserved.
-
-## KytyPlus credits
+The current renderer integrates Jetsku?s U59 int22 work. See [release notes](release-notes-v7.2.md) for compatibility and known limitations, and [native provider documentation](docs/NATIVE-FIDELITYFX.md) for Linux/macOS packaging. Earlier KytyPlus history is retained; feature parity is not established.
 
 ## License and credits
 
@@ -11,6 +9,8 @@ KytyPlus is licensed under the
 KytyPS5 codebase and incorporates work from the upstream projects and forks listed below.
 
 ### Upstream projects and integrated forks
+
+- [Jetsku/KytyPS5](https://github.com/Jetsku/KytyPS5) ? U59/int22 renderer and performance work underlying the current experimental KytyPlus renderer.
 
 - [KytyPS5/KytyPS5](https://github.com/KytyPS5/KytyPS5) — primary upstream and foundation of
   KytyPlus. Multiple upstream updates have been merged into this repository, including shader,
@@ -46,6 +46,7 @@ Thanks to the people who tested games and builds, shared diagnostic logs or foot
 | [@pknetworksolutions](https://github.com/pknetworksolutions) | Reported and retested *Gran Turismo 7* package extraction failures, sharing NAPS logs across builds. | [Issue #20](https://github.com/Coder787-source/KytyPlus/issues/20) |
 | [@SamuelH98](https://github.com/SamuelH98) | Reproduced the *Gran Turismo 7* package decode failure and tested the NAPS decoder correction. | [Issue #20 test](https://github.com/Coder787-source/KytyPlus/issues/20#issuecomment-6757509493), [PR #22](https://github.com/Coder787-source/KytyPlus/pull/22) |
 | [@Shooter-24](https://github.com/Shooter-24) | Tested *Astro’s Playroom* launching and reported problems loading a patch and locating the game log. | [Issue #13](https://github.com/Coder787-source/KytyPlus/issues/13) |
+| [@Tarek2013](https://github.com/Tarek2013) | Community tester. | ? |
 | [@Tanaka-zi](https://github.com/Tanaka-zi) | Retested *Demon’s Souls* on Linux across builds and documented crashes in the intro and character creator. | [Issue #17](https://github.com/Coder787-source/KytyPlus/issues/17) |
 | [@testa9401-jpg](https://github.com/testa9401-jpg) | Shared a comparative KytyPS5 run that reached the menu before a Vulkan device-loss crash on a Radeon RX 6700 XT. | [Discussion #15 comment](https://github.com/Coder787-source/KytyPlus/discussions/15#discussioncomment-20053175) |
 | [@XBIT-ST](https://github.com/XBIT-ST) | Tested the launcher and reported invisible menu buttons that still responded to clicks. | [Issue #11](https://github.com/Coder787-source/KytyPlus/issues/11) |
@@ -59,7 +60,7 @@ The v3.9 entries for *Klonoa Phantasy Reverie Series* and *Smurfs Kart* refer to
   memory-model understanding and AVPlayer-related work. It is credited here as a reference
   project, not as a fork merged into KytyPlus.
 
-Only projects whose code or contributions are incorporated into this repository are described
+Earlier integrated forks are credited for their historical contributions; not every prior fix is present in the U59 renderer. Only projects whose code or contributions are incorporated into this repository are described
 as integrated above; projects merely evaluated or used for comparison are not represented as
 merged forks.
 
@@ -68,6 +69,11 @@ Third-party components remain under their own licenses as included in the tree.
 When publishing binaries, comply with GPL-2.0: provide Corresponding Source for the exact build.
 
 ---
+
+### Native FidelityFX provider credits
+
+- [JonathanDC64/Soulbrandt](https://github.com/JonathanDC64/Soulbrandt) ? MIT-licensed Linux and macOS Vulkan FSR 3 provider build and portability tooling.
+- [AMD GPUOpen](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) ? FidelityFX SDK (MIT source for the selected providers).
 
 ---
 

@@ -1608,7 +1608,13 @@ void Presenter::ClearLayer(int bus) {
 bool Presenter::Impl::GenerateAndPresent() {
 	auto* native = layers[0].frame;
 	const auto overlay = GetSystemOverlayVisualState();
-	if (window.graphic_ctx.GetPhysicalDeviceProperties().vendorID != 0x1002 ||
+	const auto vendor = window.graphic_ctx.GetPhysicalDeviceProperties().vendorID;
+#if defined(__APPLE__)
+	const bool supported_vendor = vendor == 0x1002 || vendor == 0x106b;
+#else
+	const bool supported_vendor = vendor == 0x1002;
+#endif
+	if (!supported_vendor ||
 	    !native || native->blank || native->hdr || native->headset ||
 	    layers[1].frame || overlay.active || swapchain.IsMinimized() ||
 	    swapchain.NeedsResize() || swapchain.SetHdr(false)) {

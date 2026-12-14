@@ -10,8 +10,13 @@
 #include <fmt/format.h>
 #if defined(KYTY_HAS_FSR31)
 #include <SDL3/SDL.h>
+#if defined(KYTY_FFX_NATIVE_24)
+#include <ffx_framegeneration.h>
+#include <vk/ffx_api_vk.h>
+#else
 #include <ffx_api/ffx_framegeneration.h>
 #include <ffx_api/vk/ffx_api_vk.h>
+#endif
 #endif
 namespace Libs::Graphics {
 namespace {
@@ -159,9 +164,26 @@ struct Fsr31FrameGeneration::Impl {
             if (image->image) graphics->DeleteImage(*image);
         cleared = false; reset = true; frame_id = 0; last = {}; extent = vk::Extent2D{};
     }
-    bool Load() {
+    bool Load(GraphicContext& gfx) {
         if (attempted) return !disabled && module && create && destroy && query && configure && dispatch;
         attempted = true;
+#if defined(__APPLE__) && defined(KYTY_FFX_NATIVE_24)
+        const char* base_path = SDL_GetBasePath();
+        const char* loader_path = std::getenv("SDL_VULKAN_LIBRARY");
+        if (!base_path || !loader_path) return false;
+        std::error_code error;
+        const auto base = std::filesystem::u8path(base_path);
+        auto expected = base / "libMoltenVK.dylib";
+        if (!std::filesystem::exists(expected, error)) {
+            error.clear();
+            expected = base / "../Frameworks/libMoltenVK.dylib";
+        }
+        if (!std::filesystem::equivalent(expected, std::filesystem::u8path(loader_path), error) ||
+            error) {
+            Report("native provider requires the bundled MoltenVK driver");
+            return false;
+        }
+#endif
         std::filesystem::path path;
         if (const char* env = std::getenv("KYTY_FSR31_LIBRARY"); env && *env) {
             path = std::filesystem::u8path(env);
@@ -172,9 +194,13 @@ struct Fsr31FrameGeneration::Impl {
 #if defined(_WIN32)
             path = std::filesystem::u8path(base) / "amd_fidelityfx_vk.dll";
 #elif defined(__APPLE__)
-            path = std::filesystem::u8path(base) / "libamd_fidelityfx_vk.dylib";
+            path = std::filesystem::u8path(base) / "libamd_fidelityfx_framegeneration_vk.dylib";
+            std::error_code provider_error;
+            if (!std::filesystem::exists(path, provider_error)) {
+                path = std::filesystem::u8path(base) / "../Frameworks/libamd_fidelityfx_framegeneration_vk.dylib";
+            }
 #else
-            path = std::filesystem::u8path(base) / "libamd_fidelityfx_vk.so";
+            path = std::filesystem::u8path(base) / "libamd_fidelityfx_framegeneration_vk.so";
 #endif
         }
         const auto utf8 = path.u8string();
@@ -190,6 +216,12 @@ struct Fsr31FrameGeneration::Impl {
         ffxQueryDescGetVersions versions {};
         versions.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
         versions.createDescType = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
+#if defined(KYTY_FFX_NATIVE_24)
+        VkDeviceContext device_context {static_cast<VkDevice>(gfx.device),
+                                        static_cast<VkPhysicalDevice>(gfx.physical_device),
+                                        FrameGenDeviceProc};
+        versions.device = &device_context;
+#endif
         versions.outputCount = &count;
         return query(nullptr, &versions.header) == FFX_API_RETURN_OK && count != 0;
     }
@@ -208,17 +240,23 @@ struct Fsr31FrameGeneration::Impl {
         }
         ffxCreateBackendVKDesc backend {};
         backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
+#if defined(KYTY_FFX_NATIVE_24)
+        backend.deviceContext = {static_cast<VkDevice>(gfx.device),
+                                 static_cast<VkPhysicalDevice>(gfx.physical_device),
+                                 FrameGenDeviceProc};
+#else
         backend.vkDevice = static_cast<VkDevice>(gfx.device);
         backend.vkPhysicalDevice = static_cast<VkPhysicalDevice>(gfx.physical_device);
         backend.vkDeviceProcAddr = FrameGenDeviceProc;
+#endif
         ffxCreateContextDescFrameGeneration desc {};
         desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
         desc.header.pNext = &backend.header;
         desc.displaySize = {size.width, size.height};
         desc.maxRenderSize = desc.displaySize;
         desc.backBufferFormat = FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
-        if (!FrameGenDeviceProc(backend.vkDevice, "vkGetBufferMemoryRequirements2KHR") ||
-            !FrameGenDeviceProc(backend.vkDevice, "vkGetImageMemoryRequirements2KHR")) {
+        if (!FrameGenDeviceProc(static_cast<VkDevice>(gfx.device), "vkGetBufferMemoryRequirements2KHR") ||
+            !FrameGenDeviceProc(static_cast<VkDevice>(gfx.device), "vkGetImageMemoryRequirements2KHR")) {
             Release(); gfx.DeleteImage(output);
             Report("required Vulkan memory-requirements command unavailable");
             return false;
@@ -340,7 +378,7 @@ Fsr31FrameGeneration::Result Fsr31FrameGeneration::Generate(
     if (!(sf & vk::FormatFeatureFlagBits::eBlitSrc) || (df & required) != required) {
         s.reset = true; return Result::Unavailable;
     }
-    if (!s.Load() || !s.Ensure(gfx, target, output)) {
+    if (!s.Load(gfx) || !s.Ensure(gfx, target, output)) {
         s.disabled = true; requested.store(false, std::memory_order_relaxed); Report("provider or resources unavailable; normal presentation retained");
         return Result::Unavailable;
     }
