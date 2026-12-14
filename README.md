@@ -85,15 +85,16 @@ Tested and recorded by **@CorpseSlayer**: full report and system specs in [KytyP
 
 ## Current status
 
-### v7.3: macOS focus
+### v7.3 series: macOS focus
 
 Apple Silicon Macs on **macOS Tahoe 26 or newer** automatically select the bundled
 **KosmicKrisp** backend, including under Rosetta 2. Older macOS and Intel Macs retain
 MoltenVK. The macOS startup requirement for `fillModeNonSolid` is removed; unsupported
 non-solid polygon modes use filled rendering with a diagnostic. Explicit loader/ICD overrides
-are preserved. See the [v7.3 release notes](release-notes-v7.3.md) for backend overrides,
-fallback behavior, and remaining testing needs. The MoltenVK-linked FidelityFX provider
-is disabled with KosmicKrisp, so F9 frame generation is unavailable on that backend.
+are preserved. See the [v7.3.1 release notes](release-notes-v7.3.1.md) for backend overrides,
+fallback behavior, and remaining testing needs. Separate driver-matched FidelityFX providers
+allow F9 frame-generation requests with either KosmicKrisp or MoltenVK when runtime capability
+checks pass. Real Mac output quality and performance still need testing.
 
 
 Windows, macOS, and Linux builds are available. Vulkan 1.3 is required; macOS uses an
@@ -126,8 +127,8 @@ been established in the current renderer.
   gains have not been established. Unsupported or failed configurations retain ordinary presentation.
 - **Platform-specific FidelityFX providers:** Windows x64 uses AMD's signed FSR 3.1.3 Vulkan
   provider. Linux x86-64 retrieves a pinned, SHA-256-verified Soulbrandt FSR 3 provider.
-  macOS builds the community provider from source for x86-64/Rosetta and links it to the
-  bundled MoltenVK. Windows/Linux frame generation is AMD-only; macOS permits Apple or AMD
+  macOS builds separate x86-64/Rosetta providers linked to the bundled
+  Vulkan loader for KosmicKrisp and directly to MoltenVK for the older path. Windows/Linux frame generation is AMD-only; macOS permits Apple or AMD
   through that bundled loader. Real-hardware runtime correctness and performance of the
   native Unix providers still need testing. SDK 2.4.0 is not a claim of FSR 4 support.
   See [native FidelityFX setup and packaging](docs/NATIVE-FIDELITYFX.md).

@@ -33,51 +33,56 @@ case "$mode" in
     macos)
         gen="$(cd "$3" && pwd)"
         install_dir="$(cd "$4" && pwd)"
-        moltenvk="$install_dir/libMoltenVK.dylib"
         app="$install_dir/KytyPlus.app"
-        test -f "$moltenvk"
         test -d "$app/Contents/MacOS"
-        lipo "$moltenvk" -verify_arch x86_64
-        # Link to the same MoltenVK implementation SDL loads, not a second
-        # Vulkan loader. Patch the pinned external build recipe only.
-        python3 - "$work/community/tools/ffx/CMakeLists.txt" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1])
-s=p.read_text()
-start=s.index("function(ffx_mac_loader target)")
-end=s.index("endfunction()",start)+len("endfunction()")
-s=s[:start]+"""function(ffx_mac_loader target)
-  set_target_properties(@D@{target} PROPERTIES
-    INSTALL_RPATH "@loader_path;@loader_path/../Frameworks"
-    BUILD_WITH_INSTALL_RPATH ON)
-endfunction()""".replace("@D@","$")+s[end:]
-p.write_text(s)
-PY
-        cmake -S "$work/community/tools/ffx" -B "$work/build" -G Ninja \
-          -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 \
-          -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
-          -DVulkan_INCLUDE_DIR="$root/3rdparty/Vulkan-Headers/include" \
-          -DVulkan_LIBRARY="$moltenvk" \
-          -DFFX_KIT="$work/sdk/Kits/FidelityFX" -DFFX_GEN_DIR="$gen"
-        cmake --build "$work/build" --target amd_fidelityfx_framegeneration_vk --parallel 3
-        lib="$work/build/libamd_fidelityfx_framegeneration_vk.dylib"
-        lipo "$lib" -verify_arch x86_64
-        old="$(otool -L "$lib" | awk '/libMoltenVK[.]dylib/{print $1;exit}')"
-        test -n "$old"
-        if [[ "$old" != '@rpath/libMoltenVK.dylib' ]]; then
-            install_name_tool -change "$old" '@rpath/libMoltenVK.dylib' "$lib"
-        fi
-        calls="$(nm -gU "$lib" | awk '$2=="T"{print $3}' | sed 's/^_//' | sort | tr '\n' ' ')"
-        test "$calls" = 'ffxConfigure ffxCreateContext ffxDestroyContext ffxDispatch ffxQuery '
-        codesign --force --sign - --timestamp=none "$lib"
-        install -m 755 "$lib" "$install_dir/$(basename "$lib")"
-        install -m 755 "$lib" "$app/Contents/Frameworks/$(basename "$lib")"
+        python3 "$root/tools/prepare-native-fidelityfx.py" \
+          "$work/community/tools/ffx" "$work/sdk/Kits/FidelityFX"
+        for backend in moltenvk kosmickrisp; do
+            if [[ "$backend" == moltenvk ]]; then
+                loader="$install_dir/libMoltenVK.dylib"
+                name=libamd_fidelityfx_framegeneration_vk.dylib
+            else
+                loader="$install_dir/libvulkan.dylib"
+                name=libamd_fidelityfx_framegeneration_kosmickrisp_vk.dylib
+            fi
+            test -f "$loader"
+            lipo "$loader" -verify_arch x86_64
+            build="$work/build-$backend"
+            cmake -S "$work/community/tools/ffx" -B "$build" -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
+              -DVulkan_INCLUDE_DIR="$root/3rdparty/Vulkan-Headers/include" \
+              -DVulkan_LIBRARY="$loader" -DFFX_FG_SWAPCHAIN=OFF \
+              -DFFX_KIT="$work/sdk/Kits/FidelityFX" -DFFX_GEN_DIR="$gen"
+            cmake --build "$build" --target amd_fidelityfx_framegeneration_vk --parallel 3
+            lib="$build/libamd_fidelityfx_framegeneration_vk.dylib"
+            lipo "$lib" -verify_arch x86_64
+            loader_name="$(basename "$loader")"
+            old="$(otool -L "$lib" | awk -v name="$loader_name" 'index($1,name){print $1;exit}')"
+            test -n "$old"
+            if [[ "$old" != "@rpath/$loader_name" ]]; then
+                install_name_tool -change "$old" "@rpath/$loader_name" "$lib"
+            fi
+            install_name_tool -id "@rpath/$name" "$lib"
+            # Each provider must depend on its selected implementation alone.
+            deps="$(otool -L "$lib" | tail -n +2)"
+            if [[ "$backend" == kosmickrisp ]] && grep -q 'libMoltenVK[.]dylib' <<< "$deps"; then
+                echo "::error::KosmicKrisp provider unexpectedly links MoltenVK" >&2
+                exit 1
+            fi
+            calls="$(nm -gU "$lib" | awk '$2=="T"{print $3}' | sed 's/^_//' | sort | tr '\n' ' ')"
+            test "$calls" = 'ffxConfigure ffxCreateContext ffxDestroyContext ffxDispatch ffxQuery kytyFfxVulkanInstanceProcAddr '
+            codesign --force --sign - --timestamp=none "$lib"
+            install -m 755 "$lib" "$install_dir/$name"
+            install -m 755 "$lib" "$app/Contents/Frameworks/$name"
+            codesign --verify --strict "$install_dir/$name"
+            codesign --verify --strict "$app/Contents/Frameworks/$name"
+            otool -L "$install_dir/$name"
+        done
         install -d "$app/Contents/Resources/licenses"
         install -m 644 "$root/3rdparty/fidelityfx-2.4.0-api/"LICENSE*.txt "$app/Contents/Resources/licenses/"
         codesign --force --sign - --timestamp=none "$app"
         codesign --verify --deep --strict "$app"
-        otool -L "$install_dir/$(basename "$lib")"
         ;;
     *) echo "Unknown mode: $mode" >&2; exit 2;;
 esac

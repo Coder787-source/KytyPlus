@@ -12,7 +12,7 @@ env:
   KYTY_BUILD_REPOSITORY: ${{ github.repository }}
   # One-shot automatic release from main. Later versions require a new opt-in.
   # A pushed vN.M tag remains an explicit release request.
-  KYTY_PUBLISH_RELEASE: 'v7.3'
+  KYTY_PUBLISH_RELEASE: 'v7.3.1'
 
 jobs:
   metadata:
@@ -458,6 +458,12 @@ jobs:
         run: |
           file _Build/macos/install/KytyPlus.app/Contents/MacOS/KytyPlus
           file _Build/macos/install/kyty_emulator
+          for provider in libamd_fidelityfx_framegeneration_vk.dylib libamd_fidelityfx_framegeneration_kosmickrisp_vk.dylib; do
+            test -s "_Build/macos/install/$provider"
+            test -s "_Build/macos/install/KytyPlus.app/Contents/Frameworks/$provider"
+            lipo "_Build/macos/install/$provider" -verify_arch x86_64
+            codesign --verify --strict "_Build/macos/install/$provider"
+          done
           file _Build/macos/install/libMoltenVK.dylib
           lipo _Build/macos/install/KytyPlus.app/Contents/MacOS/KytyPlus -verify_arch x86_64
           lipo _Build/macos/install/kyty_emulator -verify_arch x86_64
@@ -750,8 +756,8 @@ jobs:
         run: |
           title="$RELEASE_TAG"
           notes="The Windows distribution is unsigned. Windows may display security warnings when launching it. Verify the release source before running."
-          if [[ "$RELEASE_TAG" == v7.3 ]]; then
-            notes="$(cat release-notes-v7.3.md)"$'\n\n'"$notes"
+          if [[ "$RELEASE_TAG" == v7.3 || "$RELEASE_TAG" == v7.3.1 ]]; then
+            notes="$(cat "release-notes-$RELEASE_TAG.md")"$'\n\n'"$notes"
           fi
           assets=()
           for artifact in \

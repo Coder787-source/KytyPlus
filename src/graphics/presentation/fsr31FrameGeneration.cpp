@@ -5,6 +5,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <cctype>
+#include <string>
 #include <filesystem>
 #include <string_view>
 #include <fmt/format.h>
@@ -78,6 +80,69 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL FrameGenDeviceProc(VkDevice device, con
     }
     return proc;
 }
+#if defined(__APPLE__) && defined(KYTY_FFX_NATIVE_24)
+bool CheckMacFrameGeneration(GraphicContext& gfx, bool& kosmickrisp) {
+    vk::PhysicalDeviceSubgroupProperties subgroup {};
+    vk::PhysicalDeviceDriverProperties driver {};
+    driver.pNext = &subgroup;
+    vk::PhysicalDeviceProperties2 properties {};
+    properties.pNext = &driver;
+    gfx.physical_device.getProperties2(&properties);
+    std::string driver_name = driver.driverName.data();
+    std::transform(driver_name.begin(), driver_name.end(), driver_name.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    kosmickrisp = driver_name.find("kosmickrisp") != std::string::npos;
+    Report(fmt::format("macOS driver {}; testing portable FP32/wave32 provider",
+                       driver.driverName.data()));
+    if (!gfx.storage_image_extended_formats_enabled ||
+        !gfx.storage_image_read_without_format_enabled) {
+        Report("required extended storage formats or formatless storage-image reads were not enabled");
+        return false;
+    }
+    const auto operations = vk::SubgroupFeatureFlagBits::eBasic |
+                            vk::SubgroupFeatureFlagBits::eVote |
+                            vk::SubgroupFeatureFlagBits::eArithmetic |
+                            vk::SubgroupFeatureFlagBits::eBallot |
+                            vk::SubgroupFeatureFlagBits::eShuffle |
+                            vk::SubgroupFeatureFlagBits::eShuffleRelative |
+                            vk::SubgroupFeatureFlagBits::eQuad;
+    if (!(subgroup.supportedStages & vk::ShaderStageFlagBits::eCompute) ||
+        subgroup.subgroupSize != 32u || !subgroup.quadOperationsInAllStages ||
+        (subgroup.supportedOperations & operations) != operations) {
+        Report("compute wave32 subgroup operations required by the native provider are unavailable");
+        return false;
+    }
+    const auto& limits = properties.properties.limits;
+    if (limits.maxComputeWorkGroupInvocations < 256u || limits.maxComputeWorkGroupSize[0] < 256u) {
+        Report("native provider requires at least 256 compute invocations per workgroup");
+        return false;
+    }
+    // The pinned optical-flow and FI effects allocate these typed storage images.
+    const vk::Format formats[] {
+        vk::Format::eR8Uint, vk::Format::eR8Unorm, vk::Format::eR8G8Unorm,
+        vk::Format::eR16G16Sint, vk::Format::eR16G16Sfloat, vk::Format::eR32Uint,
+        vk::Format::eR32Sfloat, vk::Format::eR16G16B16A16Sfloat,
+        vk::Format::eR16G16B16A16Unorm, vk::Format::eR8G8B8A8Unorm,
+    };
+    for (const auto format : formats) {
+        const auto supported = gfx.GetFormatProperties(format).optimalTilingFeatures;
+        auto required = vk::FormatFeatureFlagBits::eStorageImage |
+                        vk::FormatFeatureFlagBits::eSampledImage;
+        if (format == vk::Format::eR32Sfloat || format == vk::Format::eR16G16Sfloat) {
+            required |= vk::FormatFeatureFlagBits::eColorAttachment;
+        }
+        if (format == vk::Format::eR32Uint) {
+            required |= vk::FormatFeatureFlagBits::eStorageImageAtomic;
+        }
+        if ((supported & required) != required) {
+            Report(fmt::format("required image-format capabilities unavailable for format {}",
+                               static_cast<int>(format)));
+            return false;
+        }
+    }
+    return true;
+}
+#endif
 void Transit(vk::CommandBuffer cmd, VulkanImage& image, vk::ImageLayout layout,
              vk::PipelineStageFlags2 stage, vk::AccessFlags2 access) {
     vk::ImageMemoryBarrier2 b {};
@@ -168,21 +233,8 @@ struct Fsr31FrameGeneration::Impl {
         if (attempted) return !disabled && module && create && destroy && query && configure && dispatch;
         attempted = true;
 #if defined(__APPLE__) && defined(KYTY_FFX_NATIVE_24)
-        const char* base_path = SDL_GetBasePath();
-        const char* loader_path = std::getenv("SDL_VULKAN_LIBRARY");
-        if (!base_path || !loader_path) return false;
-        std::error_code error;
-        const auto base = std::filesystem::u8path(base_path);
-        auto expected = base / "libMoltenVK.dylib";
-        if (!std::filesystem::exists(expected, error)) {
-            error.clear();
-            expected = base / "../Frameworks/libMoltenVK.dylib";
-        }
-        if (!std::filesystem::equivalent(expected, std::filesystem::u8path(loader_path), error) ||
-            error) {
-            Report("native provider requires the bundled MoltenVK driver");
-            return false;
-        }
+        bool kosmickrisp = false;
+        if (!CheckMacFrameGeneration(gfx, kosmickrisp)) return false;
 #endif
         std::filesystem::path path;
         if (const char* env = std::getenv("KYTY_FSR31_LIBRARY"); env && *env) {
@@ -194,10 +246,17 @@ struct Fsr31FrameGeneration::Impl {
 #if defined(_WIN32)
             path = std::filesystem::u8path(base) / "amd_fidelityfx_vk.dll";
 #elif defined(__APPLE__)
-            path = std::filesystem::u8path(base) / "libamd_fidelityfx_framegeneration_vk.dylib";
+#if defined(KYTY_FFX_NATIVE_24)
+            const char* name = kosmickrisp
+                ? "libamd_fidelityfx_framegeneration_kosmickrisp_vk.dylib"
+                : "libamd_fidelityfx_framegeneration_vk.dylib";
+#else
+            const char* name = "libamd_fidelityfx_framegeneration_vk.dylib";
+#endif
+            path = std::filesystem::u8path(base) / name;
             std::error_code provider_error;
             if (!std::filesystem::exists(path, provider_error)) {
-                path = std::filesystem::u8path(base) / "../Frameworks/libamd_fidelityfx_framegeneration_vk.dylib";
+                path = std::filesystem::u8path(base) / "../Frameworks" / name;
             }
 #else
             path = std::filesystem::u8path(base) / "libamd_fidelityfx_framegeneration_vk.so";
@@ -206,6 +265,21 @@ struct Fsr31FrameGeneration::Impl {
         const auto utf8 = path.u8string();
         module = SDL_LoadObject(reinterpret_cast<const char*>(utf8.c_str()));
         if (!module) return false;
+#if defined(__APPLE__) && defined(KYTY_FFX_NATIVE_24)
+        // Match the implementation behind global physical-device queries as well as
+        // FrameGenDeviceProc. A MoltenVK provider must never receive loader/ICD handles.
+        using ProviderInstanceProc = PFN_vkGetInstanceProcAddr (*)();
+        const auto provider_proc = reinterpret_cast<ProviderInstanceProc>(
+            SDL_LoadFunction(module, "kytyFfxVulkanInstanceProcAddr"));
+        const auto active_proc = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr;
+        if (!provider_proc || !active_proc || provider_proc() != active_proc) {
+            Report("provider Vulkan dispatch identity differs from the active renderer; rejected");
+            SDL_UnloadObject(module);
+            module = nullptr;
+            return false;
+        }
+        Report(fmt::format("matched native provider {}", path.string()));
+#endif
         create = reinterpret_cast<PfnFfxCreateContext>(SDL_LoadFunction(module, "ffxCreateContext"));
         destroy = reinterpret_cast<PfnFfxDestroyContext>(SDL_LoadFunction(module, "ffxDestroyContext"));
         query = reinterpret_cast<PfnFfxQuery>(SDL_LoadFunction(module, "ffxQuery"));

@@ -1392,6 +1392,11 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 	device_features.depthClamp  = VK_TRUE;
 #endif
 	device_features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
+	// Optional typed storage-image formats used by the native FidelityFX compute effects.
+	device_features.shaderStorageImageExtendedFormats =
+	    supported_features2.features.shaderStorageImageExtendedFormats;
+	graphics.storage_image_extended_formats_enabled =
+	    device_features.shaderStorageImageExtendedFormats == VK_TRUE;
 	// Optional: TileManager::TileFromImage reads native images through format-less storage views.
 	device_features.shaderStorageImageReadWithoutFormat =
 	    supported_features2.features.shaderStorageImageReadWithoutFormat;
