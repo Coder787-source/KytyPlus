@@ -106,6 +106,19 @@ jobs:
           glslangValidator --version
           echo Qt6_DIR=%Qt6_DIR%
 
+      - name: Download and verify FSR 3.1 runtime (Windows)
+        shell: pwsh
+        run: |
+          $dir = "_Build/windows/_deps/fidelityfx-1.1.3"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $provider = Join-Path $dir "amd_fidelityfx_vk.dll"
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/54fbaafdc34716811751bea5032700e78f5a0f33/PrebuiltSignedDLL/amd_fidelityfx_vk.dll" -OutFile $provider
+          $expected = "04a455bb7c01af1adc630f3be41bd85689b6a8565199e25b09696240750f6d1e"
+          if ((Get-FileHash $provider -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) {
+            throw "FidelityFX provider checksum mismatch"
+          }
+          Write-Host "FSR 3.1 runtime verified: $provider"
+
       - name: Configure
         shell: cmd
         run: |
@@ -130,6 +143,16 @@ jobs:
         shell: cmd
         run: |
           cmake --install _Build/windows --prefix _Build/windows/install
+
+      - name: Verify bundled FSR 3.1 runtime (Windows)
+        shell: pwsh
+        run: |
+          $provider = "_Build/windows/install/amd_fidelityfx_vk.dll"
+          $expected = "04a455bb7c01af1adc630f3be41bd85689b6a8565199e25b09696240750f6d1e"
+          if ((Get-FileHash $provider -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) {
+            throw "Packaged FidelityFX provider checksum mismatch"
+          }
+          Write-Host "FSR 3.1 runtime included in Windows distribution"
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -352,6 +375,19 @@ jobs:
           glslangValidator --version
           echo "Qt6_DIR=$Qt6_DIR"
 
+      - name: Download and verify FSR 3 native runtime (Linux)
+        shell: bash
+        run: |
+          dir="_Build/linux/_deps/fidelityfx-2.4.0"
+          mkdir -p "$dir"
+          provider="$dir/libamd_fidelityfx_framegeneration_vk.so"
+          curl --fail --location --retry 3 \
+            "https://github.com/JonathanDC64/Soulbrandt/releases/download/ffx-2.4.0-1/libamd_fidelityfx_framegeneration_vk.so" \
+            --output "$provider"
+          echo "d3cc7f2e822cab827f13c9e6d9f7848c32e43c087d78b4c21b8f214a7266f855  $provider" | sha256sum -c -
+          file "$provider" | grep -q 'x86-64'
+          echo "FSR native runtime verified: $provider"
+
       - name: Configure
         shell: bash
         run: |
@@ -393,7 +429,7 @@ jobs:
         run: |
           cmake --install _Build/linux --prefix _Build/linux/install
 
-      - name: Verify artifacts
+      - name: Verify bundled FSR 3 native runtime (Linux)
         shell: bash
         run: |
           provider="_Build/linux/install/libamd_fidelityfx_framegeneration_vk.so"
@@ -402,6 +438,10 @@ jobs:
           file "$provider" | grep -q 'x86-64'
           test "$(nm -D --defined-only "$provider" | awk '$2=="T"{print $3}' | sort | tr '\n' ' ')" = 'ffxConfigure ffxCreateContext ffxDestroyContext ffxDispatch ffxQuery '
           ! ldd "$provider" | grep -q 'not found'
+
+      - name: Verify artifacts
+        shell: bash
+        run: |
           file _Build/linux/install/kyty_launcher
           file _Build/linux/install/kyty_emulator
           test -x _Build/linux/install/kyty_updater
