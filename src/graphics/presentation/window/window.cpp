@@ -26,6 +26,7 @@
 #include "loader/systemContent.h"
 
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -39,6 +40,11 @@
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 #include <dxgi1_6.h>
 #include <wrl/client.h>
+#endif
+
+#if defined(__APPLE__)
+#include "graphics/presentation/window/macosVulkanBackend.h"
+#include <sys/sysctl.h>
 #endif
 
 #include "stb_image.h"
@@ -857,6 +863,84 @@ void WindowContext::Run() {
 	}
 }
 
+#if defined(__APPLE__)
+// This query reports the host rather than the x86-64 guest architecture under Rosetta.
+static bool IsAppleSiliconHost() {
+	int supported = 0;
+	size_t size = sizeof(supported);
+	if (sysctlbyname("hw.optional.arm64", &supported, &size, nullptr, 0) == 0 && supported == 1) {
+		return true;
+	}
+	int translated = 0;
+	size = sizeof(translated);
+	return sysctlbyname("sysctl.proc_translated", &translated, &size, nullptr, 0) == 0 &&
+	       translated == 1;
+}
+
+// Returns one SDL loader reference; release it after SDL_CreateWindow takes its own reference.
+static bool ConfigureMacVulkanBackend() {
+	if (std::getenv("SDL_VULKAN_LIBRARY") != nullptr) {
+		LOGF("Vulkan backend: preserving explicit SDL_VULKAN_LIBRARY override\n");
+		return false;
+	}
+	const char* base_path = SDL_GetBasePath();
+	if (base_path == nullptr) return false;
+	const auto base = std::filesystem::path(base_path);
+	const bool explicit_icd = std::getenv("VK_DRIVER_FILES") != nullptr ||
+	                          std::getenv("VK_ICD_FILENAMES") != nullptr;
+	if (explicit_icd) {
+		// Direct MoltenVK bypasses the loader's ICD selection, so use the bundled loader.
+		for (const auto& loader : {base / "libvulkan.dylib", base / "../Frameworks/libvulkan.dylib"}) {
+			if (MacVulkan::IsFile(loader)) {
+				EXIT_IF(SDL_setenv_unsafe("SDL_VULKAN_LIBRARY", loader.string().c_str(), 0) != 0);
+				LOGF("Vulkan backend: preserving explicit ICD selection with %s\n",
+				     loader.string().c_str());
+				break;
+			}
+		}
+		return false;
+	}
+	const char* requested_env = std::getenv("KYTY_VULKAN_BACKEND");
+	const std::string_view requested = requested_env != nullptr ? requested_env : "";
+	if (!requested.empty() && requested != "auto" && requested != "moltenvk" &&
+	    requested != "kosmickrisp") {
+		EXIT("Unknown KYTY_VULKAN_BACKEND: %s (use auto, moltenvk or kosmickrisp)\n", requested_env);
+	}
+	char version[64] {};
+	size_t size = sizeof(version) - 1;
+	const unsigned major = sysctlbyname("kern.osproductversion", version, &size, nullptr, 0) == 0
+	    ? MacVulkan::ProductMajor(version) : 0u;
+	const bool prefer = MacVulkan::PreferKosmicKrisp(IsAppleSiliconHost(), major, requested);
+	auto bundle = MacVulkan::FindBundle(base, prefer);
+	if (prefer && !bundle.kosmickrisp) {
+		if (requested == "kosmickrisp") {
+			EXIT("KosmicKrisp requested, but the bundled loader, driver or ICD manifest is missing\n");
+		}
+		LOGF("Vulkan backend: KosmicKrisp bundle incomplete; falling back to MoltenVK\n");
+	}
+	if (bundle.kosmickrisp) {
+		EXIT_IF(SDL_setenv_unsafe("VK_DRIVER_FILES", bundle.manifest.c_str(), 1) != 0);
+		EXIT_IF(SDL_setenv_unsafe("SDL_VULKAN_LIBRARY", bundle.loader.c_str(), 1) != 0);
+		if (SDL_Vulkan_LoadLibrary(bundle.loader.c_str())) {
+			LOGF("Vulkan backend: KosmicKrisp, macOS %u, loader=%s, ICD=%s\n",
+			     major, bundle.loader.c_str(), bundle.manifest.c_str());
+			return true;
+		}
+		LOGF("Vulkan backend: KosmicKrisp loader failed: %s\n", SDL_GetError());
+		if (requested == "kosmickrisp") EXIT("Could not load requested KosmicKrisp backend\n");
+		// These variables were created here; do not leave a failed auto-selection behind.
+		EXIT_IF(SDL_unsetenv_unsafe("VK_DRIVER_FILES") != 0);
+		EXIT_IF(SDL_unsetenv_unsafe("SDL_VULKAN_LIBRARY") != 0);
+		bundle = MacVulkan::FindBundle(base, false);
+	}
+	if (!bundle.loader.empty()) {
+		EXIT_IF(SDL_setenv_unsafe("SDL_VULKAN_LIBRARY", bundle.loader.c_str(), 0) != 0);
+		LOGF("Vulkan backend: MoltenVK, loader=%s\n", bundle.loader.c_str());
+	}
+	return false;
+}
+#endif
+
 static void WindowCreate(WindowContext& context) {
 	EXIT_IF(context.window != nullptr);
 	EXIT_IF(context.graphic_ctx.screen_width == 0);
@@ -879,22 +963,7 @@ static void WindowCreate(WindowContext& context) {
 
 	uint32_t window_flags = WindowContext::InitialWindowFlags(Config::FullscreenEnabled());
 #if defined(__APPLE__)
-	// SDL loads Vulkan while creating a Vulkan window, so select the bundled
-	// MoltenVK loader before calling SDL_CreateWindow. Keep an explicit user
-	// override, and fall back to SDL's normal loader search when no bundle is present.
-	if (std::getenv("SDL_VULKAN_LIBRARY") == nullptr) {
-		if (const char* base_path = SDL_GetBasePath(); base_path != nullptr) {
-			const std::string base_path_str = base_path;
-			std::string moltenvk_path = base_path_str + "libMoltenVK.dylib";
-			if (!Common::File::IsFileExisting(moltenvk_path)) {
-				moltenvk_path = base_path_str + "../Frameworks/libMoltenVK.dylib";
-			}
-			if (Common::File::IsFileExisting(moltenvk_path) &&
-			    SDL_setenv_unsafe("SDL_VULKAN_LIBRARY", moltenvk_path.c_str(), 0) == 0) {
-				LOGF("Vulkan loader: %s\n", moltenvk_path.c_str());
-			}
-		}
-	}
+	const bool loader_reference = ConfigureMacVulkanBackend();
 
 	// macOS 26 window chrome (CoreUI asset decode, SwiftUI titlebar) has been observed
 	// throwing NSExceptions under Rosetta during the first CATransaction commit. A
@@ -904,6 +973,9 @@ static void WindowCreate(WindowContext& context) {
 	}
 #endif
 	context.window = SDL_CreateWindow(KYTY_SDL_WINDOW_CAPTION, width, height, window_flags);
+#if defined(__APPLE__)
+	if (loader_reference) SDL_Vulkan_UnloadLibrary();
+#endif
 
 	if (context.window == nullptr) {
 		EXIT("%s\n", SDL_GetError());

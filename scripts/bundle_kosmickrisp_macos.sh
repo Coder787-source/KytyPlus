@@ -8,8 +8,8 @@ frameworks="$app/Contents/Frameworks"
 resources="$app/Contents/Resources"
 for lib in libvulkan.dylib libvulkan_kosmickrisp.dylib; do
   if [[ ! -s "$install_dir/$lib" ]] || ! lipo "$install_dir/$lib" -verify_arch x86_64; then
-    echo "::warning::KosmicKrisp backend unavailable for x86_64; keeping direct MoltenVK"
-    exit 0
+    echo "::error::KosmicKrisp backend required for v7.3 macOS packages; missing x86_64 library: $lib"
+    exit 1
   fi
 done
 test -s "$install_dir/libMoltenVK.dylib"

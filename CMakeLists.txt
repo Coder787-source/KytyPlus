@@ -3233,3 +3233,10 @@ endif()
 if(KYTY_CLANG_CL)
 	install(FILES "${KYTY_THIRD_PARTY_DIR}/winpthread/bin/libwinpthread-1.dll" DESTINATION .)
 endif()
+
+# Platform-independent tests for macOS host policy and packaged loader/ICD discovery.
+add_executable(macos_vulkan_backend_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/MacosVulkanBackendTests.cpp")
+target_include_directories(macos_vulkan_backend_tests PRIVATE "${KYTY_SOURCE_DIR}")
+if(NOT KYTY_CLANG_CL)
+	target_compile_options(macos_vulkan_backend_tests PRIVATE -fexceptions)
+endif()

@@ -85,8 +85,20 @@ Tested and recorded by **@CorpseSlayer**: full report and system specs in [KytyP
 
 ## Current status
 
+### v7.3: macOS focus
+
+Apple Silicon Macs on **macOS Tahoe 26 or newer** automatically select the bundled
+**KosmicKrisp** backend, including under Rosetta 2. Older macOS and Intel Macs retain
+MoltenVK. The macOS startup requirement for `fillModeNonSolid` is removed; unsupported
+non-solid polygon modes use filled rendering with a diagnostic. Explicit loader/ICD overrides
+are preserved. See the [v7.3 release notes](release-notes-v7.3.md) for backend overrides,
+fallback behavior, and remaining testing needs. The MoltenVK-linked FidelityFX provider
+is disabled with KosmicKrisp, so F9 frame generation is unavailable on that backend.
+
+
 Windows, macOS, and Linux builds are available. Vulkan 1.3 is required; macOS uses an
-x86-64 build under Rosetta 2 on Apple Silicon with bundled MoltenVK.
+x86-64 build under Rosetta 2 on Apple Silicon, with KosmicKrisp selected on macOS 26+
+and MoltenVK retained for older systems and explicit overrides.
 
 The current build uses the U59 int22 renderer with KytyPlus's AMD dense BDA page-table
 workaround and experimental presentation changes. Windows testing reached Astro Bot gameplay

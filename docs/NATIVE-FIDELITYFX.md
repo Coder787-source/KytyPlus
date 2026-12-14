@@ -17,3 +17,11 @@ The earlier v7.2 tag is unchanged. The current main uses the tested experimental
 ## CI fixes
 
 The v7.2 workflow requested build_flags_tests without enabling its x86-64-v3 option. The new generic Windows build no longer requests that conditional target. Unix compilation enables exceptions only in the existing diagnostic translation units, including compileWatch.cpp, which catches logging and thread-start errors.
+
+## v7.3 default on newer Apple Silicon Macs
+
+On Apple Silicon with macOS 26 or newer, KytyPlus now selects the bundled KosmicKrisp
+loader/ICD automatically. The native FidelityFX provider remains linked to MoltenVK and
+is deliberately disabled with KosmicKrisp to avoid mixing Vulkan objects across drivers.
+Use `KYTY_VULKAN_BACKEND=moltenvk` before launching if you need to test that provider.
+Explicit SDL or ICD environment overrides take precedence. See [v7.3 notes](../release-notes-v7.3.md).

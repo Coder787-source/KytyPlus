@@ -28,6 +28,7 @@
 #include <atomic>
 #include <chrono>
 #include <limits>
+#include <mutex>
 #include <span>
 #include <vector>
 
@@ -469,7 +470,17 @@ void CreatePipelineInternal(GraphicContext& graphics, PipelineCache::Pipeline& p
 	}
 	rasterizer.cullMode  = cull_mode;
 	rasterizer.frontFace = front_face;
-	rasterizer.polygonMode = static_params.polygon_mode;
+	// Never submit a non-solid mode when the device feature was not enabled.
+	// Metal drivers may support filled rendering without wireframe/point polygons.
+	rasterizer.polygonMode = graphics.fill_mode_non_solid_enabled
+	    ? static_params.polygon_mode : vk::PolygonMode::eFill;
+	if (!graphics.fill_mode_non_solid_enabled &&
+	    static_params.polygon_mode != vk::PolygonMode::eFill) {
+		static std::once_flag warning;
+		std::call_once(warning, [] {
+			LOGF("Pipeline: non-solid polygon mode unavailable; using filled rendering\n");
+		});
+	}
 	rasterizer.lineWidth = 1.0f;
 
 	vk::PipelineMultisampleStateCreateInfo multisampling {};

@@ -109,6 +109,7 @@ struct GraphicContext {
 	// subgroupSizeControl is enabled: the device has more than one subgroup size.
 	bool                               subgroup_size_control_enabled         = false;
 	bool                               sample_rate_shading_enabled           = false;
+	bool                               fill_mode_non_solid_enabled           = false;
 	// KYTY_EQAA_MIXED=1 (from usa-ratt/KytyPS5-GT7 18979e65b, df310f7a9): attachments with
 	// different sample counts in one draw (PS5 EQAA: depth at the coverage count, colour at the
 	// fragment count). AMD allows either side to be larger; NV only colour < depth, rasterizing at

@@ -12,7 +12,7 @@ env:
   KYTY_BUILD_REPOSITORY: ${{ github.repository }}
   # One-shot automatic release from main. Later versions require a new opt-in.
   # A pushed vN.M tag remains an explicit release request.
-  KYTY_PUBLISH_RELEASE: 'v7.2.1'
+  KYTY_PUBLISH_RELEASE: 'v7.3'
 
 jobs:
   metadata:
@@ -438,7 +438,7 @@ jobs:
             _Build/macos/install/kosmickrisp_mesa_icd.json
           codesign --force --sign - --timestamp=none _Build/macos/install/shadps4
           ls -la _Build/macos/install/shadps4
-      - name: Package optional KosmicKrisp Vulkan backend
+      - name: Package default macOS 26+ KosmicKrisp Vulkan backend
         shell: bash
         run: bash scripts/bundle_kosmickrisp_macos.sh _Build/macos/install
       - name: Prepare bundled FidelityFX shader headers
@@ -686,6 +686,11 @@ jobs:
       RELEASE_NAME: ${{ needs.metadata.outputs.asset_prefix }}
 
     steps:
+      - name: Checkout release notes
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
       - name: Download Windows build
         uses: actions/download-artifact@v4
         with:
@@ -745,6 +750,9 @@ jobs:
         run: |
           title="$RELEASE_TAG"
           notes="The Windows distribution is unsigned. Windows may display security warnings when launching it. Verify the release source before running."
+          if [[ "$RELEASE_TAG" == v7.3 ]]; then
+            notes="$(cat release-notes-v7.3.md)"$'\n\n'"$notes"
+          fi
           assets=()
           for artifact in \
             "$RELEASE_NAME-Windows-x64.zip" \
