@@ -40,12 +40,12 @@ If you have a legally obtained PS5 game dump:
 ## See it in action
 
 Video of **Dead Cells booting to the main menu** on KytyPlus v1.8 (i7-9700K, RTX 4060 Ti, external HDD).
-Tested and recorded by **@CorpseSlayer** — full report and system specs in [KytyPlus issue #3](https://github.com/Coder787-source/KytyPlus/issues/3).
+Tested and recorded by **@CorpseSlayer** : full report and system specs in [KytyPlus issue #3](https://github.com/Coder787-source/KytyPlus/issues/3).
 
-[▶ Watch on YouTube](https://www.youtube.com/watch?v=1vXa9zByq68) (CC-BY 4.0 — reuse with credit to @CorpseSlayer)
+[▶ Watch on YouTube](https://www.youtube.com/watch?v=1vXa9zByq68) (CC-BY 4.0 : reuse with credit to @CorpseSlayer)
 [▶ Watch on Google Drive](https://drive.google.com/file/d/1_7IoA9B2iV-H1VUGtYyxEGiN6PYI2vbu/view?pli=1)
 
-> Footage of a commercial game reaching menu — the project's first confirmed [boot-to-menu result](https://github.com/Coder787-source/KytyPlus/blob/v7.1/COMPATIBILITY.md). Past-menu state has not been tested.
+> Footage of a commercial game reaching menu : the project's first confirmed [boot-to-menu result](https://github.com/Coder787-source/KytyPlus/blob/v7.1/COMPATIBILITY.md). Past-menu state has not been tested.
 
 ---
 
@@ -135,7 +135,7 @@ next unimplemented feature. Always test with a **fresh build** and attach logs w
 > or [file a compatibility report](https://github.com/Coder787-source/KytyPlus/issues/new?template=compatibility.yml).
 > Browse existing results in the [historical compatibility list](https://github.com/Coder787-source/KytyPlus/blob/v7.1/COMPATIBILITY.md).
 >
-> **Have a question or need help (config, a game not booting)?** Open an issue —
+> **Have a question or need help (config, a game not booting)?** Open an issue :
 > it's not just for bug reports. I read every one and reply. Questions are welcome, even if it's
 > just "how do I map my controller" or "does this work on my GPU." Better to ask than guess.
 
@@ -150,37 +150,37 @@ not measurements of the current U59 build. Current Radeon 780M testing is descri
 
 ### First confirmed real-game run on an iGPU
 
-*Silent Hill 2 Remake* (PPSA08709, UE5, PS5-native) — AMD **Radeon 840M** iGPU (512 MB),
+*Silent Hill 2 Remake* (PPSA08709, UE5, PS5-native) : AMD **Radeon 840M** iGPU (512 MB),
 Ryzen AI 5 340, shared system memory (15.2 GB), 1280×800 display, windowed at 1166×656.
 Multi-minute session on a dev build (post-v3.4).
 
 **What was observed:**
 
 - **Rendering correctness:** the game's first interactive screen (content-warning / title flow)
-  draws with **no visible graphical glitches** — crisp text, correct layout, working QR code,
+  draws with **no visible graphical glitches** : crisp text, correct layout, working QR code,
   no corruption or garbling anywhere in the frame.
 - **Presentation:** the game allocates and renders native 3840×2160 buffers; the presenter scales
   them into the 1166×656 window with a single filtered blit. The present path is stable end-to-end.
 - **Stability:** 4,088 frames and ~149,000 GPU submits over a ~4-minute session with **zero GPU
-  hangs, zero device losses, zero crashes**, ending in a clean exit — no Windows driver reset
+  hangs, zero device losses, zero crashes**, ending in a clean exit : no Windows driver reset
   (TDR) was triggered at any point.
 - **Performance:** **~3.9 FPS.** Expected for an early HLE emulator driving a 2024 AAA UE5 title
-  on an entry-level iGPU — the title is not playable yet. This figure is from the warning screen;
+  on an entry-level iGPU : the title is not playable yet. This figure is from the warning screen;
   deeper gameplay is untested and likely heavier.
 - **Audio / controller input:** not evaluated in this session.
 - **Known visual limitation waiting ahead:** one UE5 volumetric (fog) compute pass is currently
-  skipped to contain a GPU hang on this APU — volumetric/fog effects will look wrong in gameplay
+  skipped to contain a GPU hang on this APU : volumetric/fog effects will look wrong in gameplay
   until that pass is implemented properly. A storage-image atomic feature guard is also active.
   Both are emulator-side workarounds; no game files are modified.
 
 This is a **correctness milestone, not a playability claim**: geometry, text, compute and the
 full present pipeline demonstrably work on shared-memory iGPU hardware; performance is the next
 frontier. The session was ended manually at the warning screen, so the title **could boot
-farther, but that is untested** — nothing in the observed run suggested a wall right behind
+farther, but that is untested** : nothing in the observed run suggested a wall right behind
 it. See [COMPATIBILITY.md](https://github.com/Coder787-source/KytyPlus/blob/v7.1/COMPATIBILITY.md).
 
 If you have an **iGPU system** (e.g. Radeon 780M, Intel Arc iGPU) **and legally obtained game dumps**,
-a boot/menu report with logs and a rig description is still extremely valuable — one data point
+a boot/menu report with logs and a rig description is still extremely valuable : one data point
 does not establish a pattern. Please share it in
 [discussions](https://github.com/Coder787-source/KytyPlus/discussions/2) or as a
 [compatibility report](https://github.com/Coder787-source/KytyPlus/issues/new?template=compatibility.yml).
@@ -189,16 +189,16 @@ does not establish a pattern. Please share it in
 
 ### KytyPlus
 
-- **GameGaz** (大人のためのゲーム講座, JP) — has tracked KytyPlus releases since v1.9:
-  - [GameGaz Daily 2026.8.16](https://gamegaz.com/2026081645948) — KytyPlus v2.7 (iGPU auto-detection, unified PS4/PS5 dispatch)
-  - [GameGaz Daily 2026.8.3](https://gamegaz.com/2026080345888/) — KytyPlus v2.0 (enhanced caching)
+- **GameGaz** (大人のためのゲーム講座, JP) : has tracked KytyPlus releases since v1.9:
+  - [GameGaz Daily 2026.8.16](https://gamegaz.com/2026081645948) : KytyPlus v2.7 (iGPU auto-detection, unified PS4/PS5 dispatch)
+  - [GameGaz Daily 2026.8.3](https://gamegaz.com/2026080345888/) : KytyPlus v2.0 (enhanced caching)
 
 ### Upstream KytyPS5
 
 These links cover the *upstream* KytyPS5 project (the lineage KytyPlus is derived from), not
 KytyPlus itself. Listed for context only.
 
-- [GameGaz Daily 2026.8.4](https://gamegaz.com/2026080445890/) — KytyPS5 2026-08-03-e8752ac
+- [GameGaz Daily 2026.8.4](https://gamegaz.com/2026080445890/) : KytyPS5 2026-08-03-e8752ac
 
 > Coverage links are external and not affiliated with this project. They are listed for community
 > reference only.
@@ -213,7 +213,7 @@ not playability or a verified result for the current renderer.
 Historical boot progression on an **AMD Radeon 840M** (512 MB, shared memory), using HLE.
 An earlier upstream boot failure is documented in
 [KytyPS5 #210](https://github.com/KytyPS5/KytyPS5/issues/210).
-Game:Konami Digital Entertainment / Bloober Team — shown here for interoperability
+Game:Konami Digital Entertainment / Bloober Team : shown here for interoperability
 documentation only.
 
 <table align="center">
@@ -266,7 +266,7 @@ documentation only.
 
 ## Install options
 
-### Option A — Download a Release build (testers)
+### Option A : Download a Release build (testers)
 
 1. Open the repository **Releases** page.
 2. Download the complete release archive for your operating system, including its runtime libraries and data.
@@ -277,7 +277,7 @@ documentation only.
 > Under GPL-2.0, redistributed binaries must be paired with corresponding source availability.
 > Prefer official project Releases that point at a git tag/commit.
 
-### Option B — Build from source
+### Option B : Build from source
 
 #### Windows
 
@@ -293,7 +293,7 @@ documentation only.
 | Vulkan SDK / glslang | Provides `glslangValidator` or `glslang` at configure time |
 | Python 3 | Required by bundled SPIRV-Tools during configuration |
 
-`cl.exe` alone is **not** supported — use **`clang-cl`**.
+`cl.exe` alone is **not** supported : use **`clang-cl`**.
 
 ##### Configure and build
 
@@ -541,22 +541,22 @@ KytyPS5 codebase and incorporates work from the upstream projects and forks list
 
 ### Upstream projects and integrated forks
 
-- [Jetsku/KytyPS5](https://github.com/Jetsku/KytyPS5) — U59/int22 renderer and performance work underlying the current experimental KytyPlus renderer.
+- [Jetsku/KytyPS5](https://github.com/Jetsku/KytyPS5) : U59/int22 renderer and performance work underlying the current experimental KytyPlus renderer.
 
-- [KytyPS5/KytyPS5](https://github.com/KytyPS5/KytyPS5) — primary upstream and foundation of
+- [KytyPS5/KytyPS5](https://github.com/KytyPS5/KytyPS5) : primary upstream and foundation of
   KytyPlus. Multiple upstream updates have been merged into this repository, including shader,
   buffer-atomic, filesystem, RenderDoc, and platform-build improvements.
-- [BryanKAdams/BryKytyPS5](https://github.com/BryanKAdams/BryKytyPS5) — fork based on KytyPS5.
+- [BryanKAdams/BryKytyPS5](https://github.com/BryanKAdams/BryKytyPS5) : fork based on KytyPS5.
   KytyPlus incorporates its Astro Bot / Astro's Playroom compatibility work, including wave32,
   shader, mesh-dispatch, SSE4a, DCC fast-clear, texture-streaming, and synchronization fixes.
   See the [KytyPlus integration commit](https://github.com/Coder787-source/KytyPlus/commit/8a5f041ef1de52c12c939fa483fe43c9813c4f5e).
-- [InoriRus/Kyty](https://github.com/InoriRus/Kyty) — original Kyty project and an upstream
+- [InoriRus/Kyty](https://github.com/InoriRus/Kyty) : original Kyty project and an upstream
   ancestor of the emulator; its MIT license is preserved in
   [`LICENSES/Kyty-MIT.txt`](LICENSES/Kyty-MIT.txt).
 
 ### Individual contributions
 
-- [SamuelH98](https://github.com/SamuelH98) — NAPS decoding improvements, merged in
+- [SamuelH98](https://github.com/SamuelH98) : NAPS decoding improvements, merged in
   [KytyPlus PR #22](https://github.com/Coder787-source/KytyPlus/pull/22).
 
 ### Testers and compatibility reports
@@ -577,7 +577,7 @@ Thanks to the people who tested games and builds, shared diagnostic logs or foot
 | [@pknetworksolutions](https://github.com/pknetworksolutions) | Reported and retested *Gran Turismo 7* package extraction failures, sharing NAPS logs across builds. | [Issue #20](https://github.com/Coder787-source/KytyPlus/issues/20) |
 | [@SamuelH98](https://github.com/SamuelH98) | Reproduced the *Gran Turismo 7* package decode failure and tested the NAPS decoder correction. | [Issue #20 test](https://github.com/Coder787-source/KytyPlus/issues/20#issuecomment-6757509493), [PR #22](https://github.com/Coder787-source/KytyPlus/pull/22) |
 | [@Shooter-24](https://github.com/Shooter-24) | Tested *Astro’s Playroom* launching and reported problems loading a patch and locating the game log. | [Issue #13](https://github.com/Coder787-source/KytyPlus/issues/13) |
-| [@Tarek2013](https://github.com/Tarek2013) | Community tester. | — |
+| [@Tarek2013](https://github.com/Tarek2013) | Community tester. | : |
 | [@Tanaka-zi](https://github.com/Tanaka-zi) | Retested *Demon’s Souls* on Linux across builds and documented crashes in the intro and character creator. | [Issue #17](https://github.com/Coder787-source/KytyPlus/issues/17) |
 | [@testa9401-jpg](https://github.com/testa9401-jpg) | Shared a comparative KytyPS5 run that reached the menu before a Vulkan device-loss crash on a Radeon RX 6700 XT. | [Discussion #15 comment](https://github.com/Coder787-source/KytyPlus/discussions/15#discussioncomment-20053175) |
 | [@XBIT-ST](https://github.com/XBIT-ST) | Tested the launcher and reported invisible menu buttons that still responded to clicks. | [Issue #11](https://github.com/Coder787-source/KytyPlus/issues/11) |
@@ -587,7 +587,7 @@ The v3.9 entries for *Klonoa Phantasy Reverie Series* and *Smurfs Kart* refer to
 
 ### Related reference project
 
-- [shadps4-emu/shadPS4](https://github.com/shadps4-emu/shadPS4) — consulted as a reference for
+- [shadps4-emu/shadPS4](https://github.com/shadps4-emu/shadPS4) : consulted as a reference for
   memory-model understanding and AVPlayer-related work. It is credited here as a reference
   project, not as a fork merged into KytyPlus.
 
@@ -602,8 +602,8 @@ When publishing binaries, comply with GPL-2.0: provide Corresponding Source for 
 
 ### Native FidelityFX provider credits
 
-- [JonathanDC64/Soulbrandt](https://github.com/JonathanDC64/Soulbrandt) — MIT-licensed Linux and macOS Vulkan FSR 3 provider build and portability tooling.
-- [AMD GPUOpen](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) — FidelityFX SDK and the selected MIT-licensed provider sources. Third-party notices accompany the packages.
+- [JonathanDC64/Soulbrandt](https://github.com/JonathanDC64/Soulbrandt) : MIT-licensed Linux and macOS Vulkan FSR 3 provider build and portability tooling.
+- [AMD GPUOpen](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) : FidelityFX SDK and the selected MIT-licensed provider sources. Third-party notices accompany the packages.
 
 ---
 
