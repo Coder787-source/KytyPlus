@@ -47,10 +47,12 @@ Info Parse(const QByteArray& data, const QString& platform_suffix) {
 		return info;
 	}
 
-	const auto asset_name = info.tag + platform_suffix;
+	const auto asset_name = QStringLiteral("KytyPlus-") + info.tag + platform_suffix;
+	const auto legacy_asset_name = info.tag + platform_suffix;
 	for (const auto& value: root.value(QStringLiteral("assets")).toArray()) {
 		const auto asset = value.toObject();
-		if (asset.value(QStringLiteral("name")).toString() != asset_name) {
+		const auto name = asset.value(QStringLiteral("name")).toString();
+		if (name != asset_name && name != legacy_asset_name) {
 			continue;
 		}
 		const auto                      digest = asset.value(QStringLiteral("digest")).toString();
@@ -61,7 +63,7 @@ Info Parse(const QByteArray& data, const QString& platform_suffix) {
 			info.error = QObject::tr("The update package size or SHA-256 checksum is invalid.");
 			return info;
 		}
-		const auto encoded_asset = QString::fromLatin1(QUrl::toPercentEncoding(asset_name));
+		const auto encoded_asset = QString::fromLatin1(QUrl::toPercentEncoding(name));
 		info.download_url        = QUrl(DOWNLOAD_URL.arg(encoded_tag, encoded_asset));
 		info.sha256              = QByteArray::fromHex(digest.mid(7).toLatin1());
 		info.size                = size;

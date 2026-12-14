@@ -89,12 +89,12 @@ result is claimed.
 - [Current release: what is new, launch and build guide](docs/EXPERIMENTAL.md)
 
 This fork retains sanitized development history and upstream attribution.
-The badges and general project description below refer to upstream. Packaged
+The build badges refer to KytyPlus; upstream project credits and references are retained. Packaged
 Windows builds are available under Releases.
 
-[![Build KytyPS5 (Windows)](https://img.shields.io/github/check-runs/KytyPS5/KytyPS5/main?nameFilter=Build%20KytyPS5%20%28Windows%29&label=Build%20KytyPS5%20%28Windows%29)](https://github.com/KytyPS5/KytyPS5/actions/workflows/build.yml)
-[![Build KytyPS5 (Linux)](https://img.shields.io/github/check-runs/KytyPS5/KytyPS5/main?nameFilter=Build%20KytyPS5%20%28Linux%29&label=Build%20KytyPS5%20%28Linux%29)](https://github.com/KytyPS5/KytyPS5/actions/workflows/build.yml)
-[![Build KytyPS5 (macOS)](https://img.shields.io/github/check-runs/KytyPS5/KytyPS5/main?nameFilter=Build%20KytyPS5%20%28macOS%29&label=Build%20KytyPS5%20%28macOS%29)](https://github.com/KytyPS5/KytyPS5/actions/workflows/build.yml)
+[![Build KytyPlus (Windows)](https://img.shields.io/github/check-runs/Coder787-source/KytyPlus/main?nameFilter=Build%20KytyPlus%20%28Windows%29&label=Build%20KytyPlus%20%28Windows%29)](https://github.com/Coder787-source/KytyPlus/actions/workflows/build.yml)
+[![Build KytyPlus (Linux)](https://img.shields.io/github/check-runs/Coder787-source/KytyPlus/main?nameFilter=Build%20KytyPlus%20%28Linux%29&label=Build%20KytyPlus%20%28Linux%29)](https://github.com/Coder787-source/KytyPlus/actions/workflows/build.yml)
+[![Build KytyPlus (macOS)](https://img.shields.io/github/check-runs/Coder787-source/KytyPlus/main?nameFilter=Build%20KytyPlus%20%28macOS%29&label=Build%20KytyPlus%20%28macOS%29)](https://github.com/Coder787-source/KytyPlus/actions/workflows/build.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Linux%20x64%20%7C%20macOS%20x86__64-0078D4.svg)](#system-requirements)
 [![Status](https://img.shields.io/badge/status-active%20development-orange.svg)](#current-status)
 [![License](https://img.shields.io/badge/license-GPL--2.0-blue.svg)](LICENSE)

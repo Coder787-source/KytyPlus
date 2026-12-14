@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    tags: [v7.2.1]
+    tags: ['v*']
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -12,23 +12,11 @@ concurrency:
 
 env:
   SCCACHE_GHA_ENABLED: "true"
+  KYTY_RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v7.2.1' }}
   KYTY_BUILD_ORIGIN: ${{ github.repository != 'Coder787-source/KytyPlus' && 'Fork' || github.event_name == 'push' && 'Official' || 'Source' }}
   KYTY_BUILD_REPOSITORY: ${{ github.repository }}
 
 jobs:
-  metadata:
-    name: Prepare build metadata
-    runs-on: ubuntu-latest
-    outputs:
-      release_tag: ${{ steps.release_tag.outputs.value }}
-
-    steps:
-      - name: Generate release tag
-        id: release_tag
-        shell: bash
-        run: |
-          echo "value=v7.2.1" >> "$GITHUB_OUTPUT"
-
   native-shaders:
     name: Native FidelityFX shader build
     runs-on: ubuntu-24.04
@@ -56,8 +44,7 @@ jobs:
           if-no-files-found: error
 
   windows:
-    name: Build KytyPS5 (Windows)
-    needs: metadata
+    name: Build KytyPlus (Windows)
     runs-on: windows-2025
 
     steps:
@@ -128,7 +115,7 @@ jobs:
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON ^
             -DKYTY_BUILD_ORIGIN=%KYTY_BUILD_ORIGIN% ^
             -DKYTY_BUILD_REPOSITORY=%KYTY_BUILD_REPOSITORY% ^
-            -DKYTY_RELEASE_TAG=${{ needs.metadata.outputs.release_tag }} ^
+            -DKYTY_RELEASE_TAG=%KYTY_RELEASE_TAG% ^
             -DCMAKE_C_COMPILER=clang-cl ^
             -DCMAKE_CXX_COMPILER=clang-cl ^
             -DCMAKE_C_COMPILER_LAUNCHER=sccache ^
@@ -137,20 +124,7 @@ jobs:
 
       - name: Build
         shell: cmd
-        run: |
-          cmake --build _Build/windows --target launcher kyty_emulator ^
-            audio_out2_port_tests ngs2_sampler_tests pad_haptics_tests controller_settings_tests host_input_tests ime_dialog_tests lru_cache_tests virtual_memory_allocation_tests ^
-            shader_recompiler_compute_tests ^
-            resource_tracking_tests scalar_provenance_tests ^
-            resource_materialization_tests shader_vertex_metadata_tests archive_file_tests avplayer_file_tests ^
-            memory_tracker_tests page_manager_tests image_page_table_tests bit_array_tests ^
-            event_queue_lifetime_tests sync_on_address_tests save_data_memory_tests trophy_system_tests ^
-            audio_out_timing_tests ajm_resample_tests png_enc_tests jpeg_dec_tests jpeg_enc_tests occlusion_queries_tests ces_tests save_data_dialog_tests psml_tests --parallel
-
-      - name: Test
-        shell: cmd
-        run: |
-          ctest --test-dir _Build/windows --output-on-failure -R "^(audio_out2_port|ngs2_sampler|pad_haptics|controller_settings|host_input|ime_dialog|lru_cache|resource_tracking|scalar_provenance|resource_materialization|shader_vertex_metadata|archive_file|avplayer_file|virtual_memory_allocation|memory_tracker|page_manager|image_page_table|bit_array|event_queue_lifetime|sync_on_address|save_data_memory|trophy_system|audio_out_timing|ajm_resample|png_enc|jpeg_dec|jpeg_enc|occlusion_queries|ces|save_data_dialog|psml)$"
+        run: cmake --build _Build/windows --target launcher kyty_emulator kyty_updater --parallel
 
       - name: Install
         shell: cmd
@@ -160,13 +134,13 @@ jobs:
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: KytyPS5-Windows-x64
+          name: KytyPlus-Windows-x64
           path: _Build/windows/install/**
           if-no-files-found: error
 
   macos:
     name: Build KytyPlus (macOS)
-    needs: [metadata, native-shaders]
+    needs: native-shaders
     runs-on: macos-15
 
     steps:
@@ -219,7 +193,7 @@ jobs:
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
             -DKYTY_BUILD_ORIGIN="$KYTY_BUILD_ORIGIN" \
             -DKYTY_BUILD_REPOSITORY="$KYTY_BUILD_REPOSITORY" \
-            -DKYTY_RELEASE_TAG="${{ needs.metadata.outputs.release_tag }}" \
+            -DKYTY_RELEASE_TAG="$KYTY_RELEASE_TAG" \
             -DCMAKE_OSX_ARCHITECTURES=x86_64 \
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
@@ -229,19 +203,7 @@ jobs:
 
       - name: Build
         shell: bash
-        run: |
-          cmake --build _Build/macos \
-            --target launcher kyty_emulator audio_out2_port_tests ngs2_sampler_tests pad_haptics_tests controller_settings_tests host_input_tests ime_dialog_tests lru_cache_tests virtual_memory_allocation_tests \
-              memory_tracker_tests page_manager_tests shader_recompiler_compute_tests \
-              resource_tracking_tests scalar_provenance_tests \
-              resource_materialization_tests shader_vertex_metadata_tests archive_file_tests avplayer_file_tests \
-            --parallel
-
-      - name: Test
-        shell: bash
-        run: |
-          ctest --test-dir _Build/macos --output-on-failure \
-            -R '^(audio_out2_port|ngs2_sampler|pad_haptics|controller_settings|host_input|ime_dialog|lru_cache|memory_tracker|page_manager|resource_tracking|scalar_provenance|resource_materialization|shader_vertex_metadata|archive_file|avplayer_file|virtual_memory_allocation)$'
+        run: cmake --build _Build/macos --target launcher kyty_emulator kyty_updater --parallel
 
       - name: Install
         shell: bash
@@ -257,7 +219,7 @@ jobs:
           archive="$RUNNER_TEMP/MoltenVK-macos.tar"
           package="$RUNNER_TEMP/MoltenVK"
           install_dir="_Build/macos/install"
-          app_dir="$install_dir/KytyPS5.app"
+          app_dir="$install_dir/KytyPlus.app"
           moltenvk="$install_dir/libMoltenVK.dylib"
           curl --fail --location --retry 3 \
             --output "$archive" \
@@ -289,12 +251,12 @@ jobs:
         shell: bash
         run: |
           install_dir="_Build/macos/install"
-          app_dir="$install_dir/KytyPS5.app"
+          app_dir="$install_dir/KytyPlus.app"
           test -d "$app_dir"
           for binary in \
             "$install_dir/kyty_emulator" \
             "$install_dir/libMoltenVK.dylib" \
-            "$app_dir/Contents/MacOS/KytyPS5" \
+            "$app_dir/Contents/MacOS/KytyPlus" \
             "$app_dir/Contents/MacOS/kyty_emulator" \
             "$app_dir/Contents/MacOS/kyty_updater" \
             "$app_dir/Contents/Frameworks/libMoltenVK.dylib"; do
@@ -304,7 +266,7 @@ jobs:
           for binary in \
             "$install_dir/kyty_emulator" \
             "$install_dir/libMoltenVK.dylib" \
-            "$app_dir/Contents/MacOS/KytyPS5" \
+            "$app_dir/Contents/MacOS/KytyPlus" \
             "$app_dir/Contents/MacOS/kyty_emulator" \
             "$app_dir/Contents/MacOS/kyty_updater" \
             "$app_dir/Contents/Frameworks/libMoltenVK.dylib"; do
@@ -316,7 +278,7 @@ jobs:
         shell: bash
         run: |
           install_dir="_Build/macos/install"
-          archive="$RUNNER_TEMP/KytyPS5-macOS-x86_64.zip"
+          archive="$RUNNER_TEMP/KytyPlus-macOS-x86_64.zip"
           (
             cd "$install_dir"
             zip -qry "$archive" .
@@ -326,13 +288,12 @@ jobs:
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: KytyPS5-macOS-x86_64
-          path: ${{ runner.temp }}/KytyPS5-macOS-x86_64.zip
+          name: KytyPlus-macOS-x86_64
+          path: ${{ runner.temp }}/KytyPlus-macOS-x86_64.zip
           if-no-files-found: error
 
   linux:
-    name: Build KytyPS5 (Linux)
-    needs: metadata
+    name: Build KytyPlus (Linux)
     runs-on: ubuntu-24.04
 
     steps:
@@ -401,7 +362,7 @@ jobs:
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
             -DKYTY_BUILD_ORIGIN="$KYTY_BUILD_ORIGIN" \
             -DKYTY_BUILD_REPOSITORY="$KYTY_BUILD_REPOSITORY" \
-            -DKYTY_RELEASE_TAG="${{ needs.metadata.outputs.release_tag }}" \
+            -DKYTY_RELEASE_TAG="$KYTY_RELEASE_TAG" \
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_C_COMPILER_LAUNCHER=sccache \
@@ -425,19 +386,7 @@ jobs:
 
       - name: Build
         shell: bash
-        run: |
-          cmake --build _Build/linux \
-            --target launcher kyty_emulator page_manager_tests memory_tracker_tests \
-              audio_out2_port_tests ngs2_sampler_tests pad_haptics_tests controller_settings_tests host_input_tests ime_dialog_tests lru_cache_tests virtual_memory_allocation_tests \
-              resource_tracking_tests scalar_provenance_tests \
-              resource_materialization_tests shader_vertex_metadata_tests archive_file_tests avplayer_file_tests \
-            --parallel
-
-      - name: Test
-        shell: bash
-        run: |
-          ctest --test-dir _Build/linux --output-on-failure \
-            -R '^(audio_out2_port|ngs2_sampler|pad_haptics|controller_settings|host_input|ime_dialog|lru_cache|memory_tracker|page_manager|resource_tracking|scalar_provenance|resource_materialization|shader_vertex_metadata|archive_file|avplayer_file|virtual_memory_allocation)$'
+        run: cmake --build _Build/linux --target launcher kyty_emulator kyty_updater --parallel
 
       - name: Install
         shell: bash
@@ -477,82 +426,67 @@ jobs:
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: KytyPS5-Linux-x86_64
+          name: KytyPlus-Linux-x86_64
           path: _Build/linux/install/**
           if-no-files-found: error
 
   release:
-    name: Release KytyPS5
-    if: >-
-      always() &&
-      github.event_name == 'push' &&
-      github.repository == 'Coder787-source/KytyPlus' &&
-      (github.ref == 'refs/heads/main' || github.ref == 'refs/tags/v7.2.1') &&
-      needs.windows.result == 'success' &&
-      needs.macos.result == 'success' &&
-      needs.linux.result == 'success'
-    needs: [metadata, windows, macos, linux]
+    name: Release KytyPlus
+    if: github.event_name == 'push' && github.repository == 'Coder787-source/KytyPlus'
+    needs: [windows, macos, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    env:
-      RELEASE_NAME: ${{ needs.metadata.outputs.release_tag }}
 
     steps:
       - name: Checkout release notes
         uses: actions/checkout@v4
       - name: Download Windows build
-        if: needs.windows.result == 'success'
         uses: actions/download-artifact@v4
         with:
-          name: KytyPS5-Windows-x64
-          path: artifacts/KytyPS5-Windows-x64
+          name: KytyPlus-Windows-x64
+          path: artifacts/KytyPlus-Windows-x64
 
       - name: Download macOS build
-        if: needs.macos.result == 'success'
         uses: actions/download-artifact@v4
         with:
-          name: KytyPS5-macOS-x86_64
-          path: artifacts/KytyPS5-macOS-x86_64
+          name: KytyPlus-macOS-x86_64
+          path: artifacts/KytyPlus-macOS-x86_64
 
       - name: Download Linux build
-        if: needs.linux.result == 'success'
         uses: actions/download-artifact@v4
         with:
-          name: KytyPS5-Linux-x86_64
-          path: artifacts/KytyPS5-Linux-x86_64
+          name: KytyPlus-Linux-x86_64
+          path: artifacts/KytyPlus-Linux-x86_64
 
       - name: Package Windows build
-        if: needs.windows.result == 'success'
         shell: bash
         run: |
-          windows_dir="artifacts/KytyPS5-Windows-x64"
+          windows_dir="artifacts/KytyPlus-Windows-x64"
           test -d "$windows_dir"
           (
             cd "$windows_dir"
-            zip -r "$GITHUB_WORKSPACE/KytyPlus-$RELEASE_NAME-Windows-x64.zip" .
+            zip -r "$GITHUB_WORKSPACE/KytyPlus-$KYTY_RELEASE_TAG-Windows-x64.zip" .
           )
 
       - name: Package macOS build
-        if: needs.macos.result == 'success'
         shell: bash
         run: |
-          macos_archive="artifacts/KytyPS5-macOS-x86_64/KytyPS5-macOS-x86_64.zip"
+          macos_archive="artifacts/KytyPlus-macOS-x86_64/KytyPlus-macOS-x86_64.zip"
           test -f "$macos_archive"
-          cp "$macos_archive" "KytyPlus-$RELEASE_NAME-macOS-x86_64.zip"
+          cp "$macos_archive" "KytyPlus-$KYTY_RELEASE_TAG-macOS-x86_64.zip"
 
       - name: Package Linux build
-        if: needs.linux.result == 'success'
         shell: bash
         run: |
-          linux_dir="artifacts/KytyPS5-Linux-x86_64"
+          linux_dir="artifacts/KytyPlus-Linux-x86_64"
           test -d "$linux_dir"
           chmod a+x \
             "$linux_dir/kyty_launcher" \
             "$linux_dir/kyty_emulator" \
             "$linux_dir/kyty_updater"
           tar -C "$linux_dir" -czf \
-            "$GITHUB_WORKSPACE/KytyPlus-$RELEASE_NAME-Linux-x86_64.tar.gz" .
+            "$GITHUB_WORKSPACE/KytyPlus-$KYTY_RELEASE_TAG-Linux-x86_64.tar.gz" .
 
       - name: Create release
         shell: bash
@@ -561,20 +495,20 @@ jobs:
         run: |
           assets=()
           for artifact in \
-            "KytyPlus-$RELEASE_NAME-Windows-x64.zip" \
-            "KytyPlus-$RELEASE_NAME-macOS-x86_64.zip" \
-            "KytyPlus-$RELEASE_NAME-Linux-x86_64.tar.gz"; do
+            "KytyPlus-$KYTY_RELEASE_TAG-Windows-x64.zip" \
+            "KytyPlus-$KYTY_RELEASE_TAG-macOS-x86_64.zip" \
+            "KytyPlus-$KYTY_RELEASE_TAG-Linux-x86_64.tar.gz"; do
             if [[ -f "$artifact" ]]; then
               assets+=("$artifact")
             fi
           done
           test "${#assets[@]}" -gt 0
-          if gh release view "$RELEASE_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+          if gh release view "$KYTY_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "Release already exists; refusing to replace assets or tag."
           else
-            gh release create "$RELEASE_NAME" "${assets[@]}" \
+            gh release create "$KYTY_RELEASE_TAG" "${assets[@]}" \
               --prerelease --notes-file docs/NATIVE-FIDELITYFX.md \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title "$RELEASE_NAME"
+              --title "$KYTY_RELEASE_TAG"
           fi

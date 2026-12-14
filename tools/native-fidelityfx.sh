@@ -34,7 +34,7 @@ case "$mode" in
         gen="$(cd "$3" && pwd)"
         install_dir="$(cd "$4" && pwd)"
         moltenvk="$install_dir/libMoltenVK.dylib"
-        app="$install_dir/KytyPS5.app"
+        app="$install_dir/KytyPlus.app"
         test -f "$moltenvk"
         test -d "$app/Contents/MacOS"
         lipo "$moltenvk" -verify_arch x86_64
