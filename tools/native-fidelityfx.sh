@@ -41,16 +41,18 @@ case "$mode" in
             if [[ "$backend" == moltenvk ]]; then
                 loader="$install_dir/libMoltenVK.dylib"
                 name=libamd_fidelityfx_framegeneration_vk.dylib
+                deployment_target=13.3
             else
                 loader="$install_dir/libvulkan.dylib"
                 name=libamd_fidelityfx_framegeneration_kosmickrisp_vk.dylib
+                deployment_target=26.0
             fi
             test -f "$loader"
             lipo "$loader" -verify_arch x86_64
             build="$work/build-$backend"
             cmake -S "$work/community/tools/ffx" -B "$build" -G Ninja \
               -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 \
-              -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET="$deployment_target" \
               -DVulkan_INCLUDE_DIR="$root/3rdparty/Vulkan-Headers/include" \
               -DVulkan_LIBRARY="$loader" -DFFX_FG_SWAPCHAIN=OFF \
               -DFFX_KIT="$work/sdk/Kits/FidelityFX" -DFFX_GEN_DIR="$gen"
@@ -58,14 +60,25 @@ case "$mode" in
             lib="$build/libamd_fidelityfx_framegeneration_vk.dylib"
             lipo "$lib" -verify_arch x86_64
             loader_name="$(basename "$loader")"
-            old="$(otool -L "$lib" | awk -v name="$loader_name" 'index($1,name){print $1;exit}')"
+            # The file may be named libvulkan.dylib while its LC_ID_DYLIB is
+            # @rpath/libvulkan.1.dylib. Use the linked library's actual install ID.
+            old="$(otool -arch x86_64 -D "$loader" | sed -n '2p' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
             test -n "$old"
+            linked="$(otool -arch x86_64 -L "$lib")"
+            if ! grep -Fq -- "$old (compatibility version " <<< "$linked"; then
+                echo "::error::Provider does not reference the selected loader install ID: $old" >&2
+                exit 1
+            fi
             if [[ "$old" != "@rpath/$loader_name" ]]; then
                 install_name_tool -change "$old" "@rpath/$loader_name" "$lib"
             fi
             install_name_tool -id "@rpath/$name" "$lib"
             # Each provider must depend on its selected implementation alone.
-            deps="$(otool -L "$lib" | tail -n +2)"
+            deps="$(otool -arch x86_64 -L "$lib" | tail -n +2)"
+            if ! grep -Fq -- "@rpath/$loader_name (compatibility version " <<< "$deps"; then
+                echo "::error::Provider loader dependency was not normalized to @rpath/$loader_name" >&2
+                exit 1
+            fi
             if [[ "$backend" == kosmickrisp ]] && grep -q 'libMoltenVK[.]dylib' <<< "$deps"; then
                 echo "::error::KosmicKrisp provider unexpectedly links MoltenVK" >&2
                 exit 1
