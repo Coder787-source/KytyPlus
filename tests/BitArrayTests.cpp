@@ -284,6 +284,19 @@ void TestTrackerSizedRandomizedDifferential() {
             "tracker-sized randomized bit state diverged");
     }
 
+    TrackerBits excluded;
+    excluded.SetRange(63, 66);
+    excluded.SetRange(511, 768);
+    TrackerBits merged(bits);
+    const auto delta = merged.SetRangeExcept(first, last, excluded);
+    for (size_t i = 0; i < reference.size(); ++i) {
+      const bool add = first <= i && i < last && !reference[i] && !excluded.Get(i);
+      Check(delta.Get(i) == add && merged.Get(i) == (reference[i] || add),
+            "masked set corrupted state or reported the wrong transitions");
+    }
+    Check(merged.SetRangeExcept(first, last, excluded).None(),
+          "duplicate masked set reported new transitions");
+
     // Page-run queries as the region manager makes them (IsModified, IsGpuModifiedRelaxed).
     for (int query = 0; query < 4; query++) {
       const auto start = static_cast<size_t>(next_random() % reference.size());

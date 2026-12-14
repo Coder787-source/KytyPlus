@@ -87,6 +87,22 @@ public:
 		});
 	}
 
+	// The caller serializes writers. Only visit words in the requested span, returning
+	// the zero-to-one transitions so a second consumer can update exactly those bits.
+	[[nodiscard]] BitArray SetRangeExcept(size_t start, size_t end, const BitArray& excluded) {
+		BitArray added;
+		ForEachWord(start, end, [&](size_t word, uint64_t mask) {
+			const auto old   = Load(word);
+			const auto delta = mask & ~(old | excluded.Load(word));
+			if (delta != 0) {
+				Store(word, old | delta);
+				added.Store(word, delta);
+			}
+			return false;
+		});
+		return added;
+	}
+
 	void UnsetRange(size_t start, size_t end) {
 		ForEachWord(start, end, [this](size_t word, uint64_t mask) {
 			Store(word, Load(word) & ~mask);

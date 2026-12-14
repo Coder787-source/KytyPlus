@@ -160,6 +160,53 @@ void TestLoadTitle() {
 	std::filesystem::remove_all(root, ec);
 }
 
+void TestAstroPresets() {
+	const auto root = std::filesystem::temp_directory_path() /
+	                  ("kyty_astro_tests_" + std::to_string(KYTY_TEST_PID));
+	const auto source = std::filesystem::path(KYTY_U59_PRESET_DIR);
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+	const auto unset = [](const std::string&) { return false; };
+	for (const auto& exe: {root / "flat", root / "KytyPlus.app" / "Contents" / "MacOS"}) {
+		const auto dir = exe.filename() == "flat" ? exe / "presets" : exe.parent_path() / "Resources" / "presets";
+		std::filesystem::create_directories(exe, ec);
+		Check(!ec, "executable test path");
+		std::filesystem::create_directories(dir, ec);
+		Check(!ec, "packaged preset test path");
+		for (const char* name: {"astro-performance.json", "u59-preset.PPSA21564.json",
+		                        "u59-preset.PPSA21567.json", "u59-preset.PPSA01325.json"}) {
+			std::filesystem::copy_file(source / name, dir / name, ec);
+			Check(!ec, "install Astro preset");
+		}
+		for (std::string_view id: {"PPSA21564", "PPSA21567", "PPSA01325"}) {
+			const auto result = LoadGamePreset(exe, id, unset);
+			auto env = EnvFrom(result.entries);
+			Check(result.status == Status::Loaded && StartupWarnings(env.Lookup()).empty(),
+			      "both layouts load the full set of Astro performance markers");
+			Check(env.values["KYTY_SUBMISSION_MODE"] == "queued" &&
+			          env.values["KYTY_SUBMISSION_COALESCE"] == "1" &&
+			          env.values["KYTY_SMALL_CPU_RULE"] == "1" &&
+			          !env.values.contains("KYTY_PIPELINE_SKIP"), "ordered submission without draw skipping");
+			if (id != "PPSA01325") {
+				Check(env.values["KYTY_FAULT_AHEAD_ADAPT"] == "auto", "automatic fault window");
+			}
+			const auto custom = LoadGamePreset(exe, id, [](const std::string& key) {
+				return key == "KYTY_CP_RECORDER" || key == "KYTY_SMALL_CPU_RULE";
+			});
+			const auto filtered = EnvFrom(custom.entries);
+			Check(!filtered.values.contains("KYTY_CP_RECORDER") &&
+			          !filtered.values.contains("KYTY_SMALL_CPU_RULE"), "explicit settings retained");
+		}
+		Check(LoadGamePreset(exe, "PPSA01342", unset).status == Status::Missing, "unrelated title");
+		WriteFile(exe / TitleFileName("PPSA21567"), R"({"KYTY_CP_RECORDER":"0"})");
+		const auto local = LoadGamePreset(exe, "PPSA21567", unset);
+		Check(local.entries.size() == 1 && local.entries.front().value == "0", "local preset wins");
+		WriteFile(exe / TitleFileName("PPSA21567"), "{");
+		Check(LoadGamePreset(exe, "PPSA21567", unset).status == Status::Invalid, "invalid override fails closed");
+	}
+	std::filesystem::remove_all(root, ec);
+}
+
 // The emulator's own load of the title preset when the launcher did not apply it.
 void TestEmulatorTitleFallback() {
 	Check(TitleIdFromParamJson(R"({"titleId": "PPSA01474", "contentId": "UP9000-PPSA01474_00-RATCHETPS5000000"})") ==
@@ -301,6 +348,7 @@ int main() {
 	TestLoadTitle();
 	TestEmulatorTitleFallback();
 	TestShippedPreset();
+	TestAstroPresets();
 	TestTextureSparseResidency();
 	TestStartupWarnings();
 	TestCodegenDefaults();

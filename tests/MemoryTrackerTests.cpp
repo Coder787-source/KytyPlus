@@ -1105,6 +1105,44 @@ void TestFaultAheadWindow() {
   Release(memory);
 }
 
+// A two-page write spans two aligned windows. Neither the fault itself nor
+// previously opened or GPU-owned neighbors may be reported as newly opened.
+void TestCrossWindowWriteFault() {
+  MemoryTracker::FaultPolicy policy;
+  policy.ahead_pages = 64;
+  PolicyHarness harness(policy);
+  auto &tracker = harness.tracker;
+  constexpr auto page = TRACKER_PAGE_SIZE;
+  constexpr auto size = 128 * page;
+  auto *memory = AllocateFixedGuestRange(size, 0);
+  const auto base = reinterpret_cast<uint64_t>(memory);
+  UploadAll(tracker, base, size);
+  tracker.MarkRegionAsCpuModified(base + 61 * page, 1);
+  tracker.ForEachUploadRange(base + 67 * page, page, true,
+                             [](uint64_t, uint64_t) noexcept {}, []() noexcept {});
+  using Runs = std::vector<std::pair<uint64_t, uint64_t>>;
+  Runs runs;
+  const auto fault = [&] {
+    tracker.InvalidateRegionOnWriteFault(
+        base + 64 * page - 1, 2, [] { Check(false, "unexpected GPU flush"); },
+        [&](uint64_t address, uint64_t bytes) noexcept {
+          runs.emplace_back((address - base) / page, bytes / page);
+        });
+  };
+  fault();
+  Check(runs == Runs{{0, 61}, {62, 1}, {65, 2}, {68, 60}},
+        "cross-window fault reported incorrect neighbor runs");
+  runs.clear();
+  fault();
+  Check(runs.empty(), "duplicate fault retired neighbors twice");
+  Check(Protection(memory + 67 * page) == PAGE_NOACCESS &&
+            tracker.IsRegionGpuModified(base + 67 * page, page),
+        "cross-window fault exposed a GPU-owned neighbor");
+  tracker.UnmarkRegionAsGpuModified(base + 67 * page, page);
+  tracker.UntrackMemory(base, size);
+  Release(memory);
+}
+
 // KYTY_FAULT_AHEAD_SEQUENTIAL (FaultPolicy::sequential_ahead): an isolated write fault opens only
 // its own page; a fault whose page below is CPU-dirty already opens the window forward from it.
 void TestSequentialFaultAhead() {
@@ -3080,6 +3118,7 @@ int main(int argc, char **argv) {
   TestCleanVerdictTrackerTransitionsBump();
   TestCleanVerdictCrossThreadInvalidation();
   TestFaultAheadWindow();
+  TestCrossWindowWriteFault();
   TestSequentialFaultAhead();
   TestMirrorsAcrossWords();
   TestHotPagePromotionAndUpload();

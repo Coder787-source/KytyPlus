@@ -97,6 +97,38 @@ LoadResult LoadTitle(const std::vector<std::filesystem::path>& dirs, std::string
 	return LoadNamed(dirs, TitleFileName(title_id));
 }
 
+LoadResult LoadGamePreset(const std::filesystem::path& executable_dir, std::string_view title_id,
+                          const std::function<bool(const std::string&)>& is_set) {
+	if (executable_dir.empty()) {
+		return {};
+	}
+	const auto parent = executable_dir.parent_path();
+	auto result = LoadTitle({executable_dir, parent}, title_id);
+	if (result.status != Status::Missing ||
+	    (title_id != "PPSA01325" && title_id != "PPSA21564" && title_id != "PPSA21567")) {
+		return result;
+	}
+	const auto root = executable_dir.filename() == "MacOS" && parent.filename() == "Contents"
+	                      ? parent / "Resources" / "presets"
+	                      : executable_dir / "presets";
+	result = LoadTitle({root}, title_id);
+	if (result.status != Status::Loaded) {
+		return result;
+	}
+	auto shared = LoadNamed({root}, "astro-performance.json");
+	if (shared.status != Status::Loaded) {
+		return shared;
+	}
+	for (auto& entry: shared.entries) {
+		if (std::none_of(result.entries.begin(), result.entries.end(),
+		                 [&](const Entry& value) { return value.key == entry.key; })) {
+			result.entries.push_back(std::move(entry));
+		}
+	}
+	std::erase_if(result.entries, [&](const Entry& entry) { return is_set(entry.key); });
+	return result;
+}
+
 std::string TitleIdFromParamJson(std::string_view text) {
 	const auto document = nlohmann::json::parse(text.begin(), text.end(), nullptr, false);
 	if (document.is_discarded() || !document.is_object()) {

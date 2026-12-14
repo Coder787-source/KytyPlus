@@ -56,6 +56,12 @@ struct LoadResult {
 [[nodiscard]] LoadResult LoadTitle(const std::vector<std::filesystem::path>& dirs,
                                    std::string_view                           title_id);
 
+// Prefer a local title override. Otherwise look for packaged Astro defaults
+// relative to the executable, retaining explicit environment choices.
+[[nodiscard]] LoadResult LoadGamePreset(const std::filesystem::path& executable_dir,
+                                        std::string_view title_id,
+                                        const std::function<bool(const std::string&)>& is_set);
+
 // The title id of a game's sce_sys/param.json text: "titleId", else the nine characters of a
 // "contentId" (XX0000-PPSA01474_00-...); empty when neither is there or the text is not JSON.
 [[nodiscard]] std::string TitleIdFromParamJson(std::string_view text);

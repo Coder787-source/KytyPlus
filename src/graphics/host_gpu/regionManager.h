@@ -283,37 +283,33 @@ public:
 		BumpDirtied();
 		// Only pages this tracker protected fault through it; already CPU-dirty pages fault for
 		// another watcher (an image) and are not part of a fault/reprotect cycle.
-		const RegionBits already_dirty(m_cpu_dirty, start, end);
-		result.already_dirty = already_dirty.Any();
-		// The pages that become CPU-dirty here, for the protection update (79a04b9a1).
-		RegionBits changed(~m_cpu_dirty, start, end);
-		const bool sequential = start > 0 && m_cpu_dirty.Get(start - 1);
-		m_cpu_dirty.SetRange(start, end);
-		// The pages whose CPU-dirty bits may change: the faulting ones and the fault-ahead window.
+		result.already_dirty = m_cpu_dirty.AnyInRange(start, end);
 		size_t changed_begin = start;
 		size_t changed_end   = end;
-		if (policy.ahead_pages > 1 && (!policy.sequential_ahead || sequential)) {
-			const size_t window_begin = policy.sequential_ahead
-			                                ? start
-			                                : start / policy.ahead_pages * policy.ahead_pages;
-			const size_t window_end =
-			    policy.sequential_ahead
-			        ? std::min<size_t>(std::max<size_t>(start + policy.ahead_pages, end), TRACKER_REGION_PAGES)
-			        : std::min<size_t>((end + policy.ahead_pages - 1) / policy.ahead_pages *
-			                               policy.ahead_pages,
-			                           TRACKER_REGION_PAGES);
-			changed_begin           = std::min(changed_begin, window_begin);
-			changed_end             = std::max(changed_end, window_end);
-			RegionBits all;
-			all.Fill();
-			const RegionBits window =
-			    RegionBits(all, window_begin, window_end) & ~m_gpu_dirty & ~m_cpu_dirty;
-			result.ahead_pages = window.Count();
-			m_cpu_dirty |= window;
-			changed |= window;
-			for (const auto [first, last]: window) {
-				on_ahead(m_cpu_addr + first * TRACKER_PAGE_SIZE,
-				         (last - first) * TRACKER_PAGE_SIZE);
+		if (policy.ahead_pages > 1) {
+			const size_t pages = policy.ahead_pages;
+			if (!policy.sequential_ahead) {
+				changed_begin = start / pages * pages;
+				changed_end   = std::min((end + pages - 1) / pages * pages, TRACKER_REGION_PAGES);
+			} else if (start > 0 && m_cpu_dirty.Get(start - 1)) {
+				changed_end = std::min(std::max(start + pages, end), TRACKER_REGION_PAGES);
+			}
+		}
+		// The fault itself is GPU-clean (checked above). Fold it into the same masked
+		// transition as its neighbors, without complementing and combining entire regions.
+		auto changed = m_cpu_dirty.SetRangeExcept(changed_begin, changed_end, m_gpu_dirty);
+		if (changed_begin != start || changed_end != end) {
+			const auto report = [&](size_t first, size_t last) {
+				if (first < last) {
+					result.ahead_pages += last - first;
+					on_ahead(m_cpu_addr + first * TRACKER_PAGE_SIZE, (last - first) * TRACKER_PAGE_SIZE);
+				}
+			};
+			// A single changed run may straddle the fault. Its actual bytes were
+			// invalidated by the caller, and only its neighbors count as fault-ahead.
+			for (const auto [first, last]: changed) {
+				report(first, std::min(last, start));
+				report(std::max(first, end), last);
 			}
 		}
 		// Published before the pages become writable: a guest write can only land after it.
@@ -330,7 +326,7 @@ public:
 		for (size_t page = start; page < end; page++) {
 			auto& streak = m_history->streak[page];
 			auto& last   = m_history->frame[page];
-			if (already_dirty.Get(page) || (streak != 0 && last == current)) {
+			if (!changed.Get(page) || (streak != 0 && last == current)) {
 				continue;
 			}
 			streak = (streak != 0 && last == previous && streak != UINT8_MAX)
@@ -361,6 +357,17 @@ public:
 	uint32_t CollectUpload(uint64_t vaddr, uint64_t size, bool keep_hot, uint32_t frame,
 	                       std::atomic_uint32_t& hot_count, Func&& func) {
 		const auto [start, end] = GetPageRange(vaddr, size);
+		// Hot pages are a subset of CPU-dirty pages. For ordinary uploads use the
+		// same protected clear as the download walker, without building hot masks.
+		if (!m_cpu_dirty.AnyInRange(start, end)) {
+			return 0;
+		}
+		if (!m_hot.AnyInRange(start, end)) {
+			ForEachModifiedRange<DirtySource::Cpu, true>(vaddr, size, [&](uint64_t address, uint64_t bytes) {
+				func(address, bytes, false);
+			});
+			return 0;
+		}
 		RegionBits hot(m_hot, start, end);
 		uint32_t   demoted = 0;
 		// Hot pages stay as they are (keep_hot) or return to normal tracking; CPU-dirty pages that

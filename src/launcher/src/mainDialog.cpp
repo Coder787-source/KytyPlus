@@ -559,13 +559,15 @@ static QString CmdCommand(const QString& interpreter, const QStringList& args,
 static void ApplyTitlePreset(QProcess* process, const QString& title_id) {
 	// The launcher reuses its QProcess: every launch starts from the system environment, so a
 	// previous title's preset never carries over (also when this title has no valid preset).
-	process->setProcessEnvironment(QProcessEnvironment::systemEnvironment());
-	const QDir                         app_dir(QApplication::applicationDirPath());
-	std::vector<std::filesystem::path> dirs {std::filesystem::path(app_dir.absolutePath().toStdU16String())};
-	if (QDir parent = app_dir; parent.cdUp()) {
-		dirs.emplace_back(parent.absolutePath().toStdU16String());
+	auto environment = QProcessEnvironment::systemEnvironment();
+	process->setProcessEnvironment(environment);
+	if (environment.value(QStringLiteral("KYTY_TITLE_PRESET")) == QStringLiteral("none")) {
+		return;
 	}
-	const auto result = Common::U59Preset::LoadTitle(dirs, title_id.toStdString());
+	const std::filesystem::path dir(QApplication::applicationDirPath().toStdU16String());
+	const auto result = Common::U59Preset::LoadGamePreset(dir, title_id.toStdString(), [&](const std::string& key) {
+		return environment.contains(QString::fromStdString(key));
+	});
 	if (result.status == Common::U59Preset::Status::Missing) {
 		return;
 	}
@@ -574,7 +576,6 @@ static void ApplyTitlePreset(QProcess* process, const QString& title_id) {
 		                     << "was not applied:" << QString::fromStdString(result.error);
 		return;
 	}
-	auto environment = QProcessEnvironment::systemEnvironment();
 	for (const auto& entry: result.entries) {
 		environment.insert(QString::fromStdString(entry.key), QString::fromStdString(entry.value));
 	}

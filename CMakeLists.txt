@@ -3133,6 +3133,21 @@ add_custom_target(kyty_trophy_sound
 	VERBATIM)
 add_dependencies(kyty_emulator kyty_trophy_sound)
 install(FILES "${KYTY_TROPHY_UNLOCK_SOUND}" DESTINATION assets/sounds)
+# Ship title-specific defaults separately from editable overrides. Do not activate
+# the global experimental preset (or pipeline skipping) for every title.
+set(KYTY_ASTRO_PRESETS
+	"${CMAKE_CURRENT_SOURCE_DIR}/tools/astro-performance.json"
+	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA01325.json"
+	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA21564.json"
+	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA21567.json")
+install(FILES ${KYTY_ASTRO_PRESETS} DESTINATION presets)
+add_custom_target(kyty_astro_presets
+	COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:kyty_emulator>/presets"
+	COMMAND ${CMAKE_COMMAND} -E copy_if_different ${KYTY_ASTRO_PRESETS}
+		"$<TARGET_FILE_DIR:kyty_emulator>/presets"
+	VERBATIM)
+add_dependencies(kyty_emulator kyty_astro_presets)
+
 # Shader lists shipped with the release (KYTY_PIPELINE_LIST, docs/EXPERIMENTAL.md): the
 # emulator and the launcher's Precompile button look for PipelineLists/<title>.kyplst next to the
 # emulator. Keys and hashes only, no game code (kyty_pipeline_list verify).
@@ -3240,3 +3255,6 @@ target_include_directories(macos_vulkan_backend_tests PRIVATE "${KYTY_SOURCE_DIR
 if(NOT KYTY_CLANG_CL)
 	target_compile_options(macos_vulkan_backend_tests PRIVATE -fexceptions)
 endif()
+
+add_executable(hidden_benchmark_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HiddenBenchmarkTests.cpp")
+target_include_directories(hidden_benchmark_tests PRIVATE "${KYTY_SOURCE_DIR}")

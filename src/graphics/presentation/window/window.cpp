@@ -18,6 +18,7 @@
 #include "graphics/presentation/fsr31FrameGeneration.h"
 #include "graphics/presentation/renderDoc.h"
 #include "graphics/presentation/systemOverlay.h"
+#include "graphics/presentation/window/hiddenBenchmark.h"
 #include "graphics/presentation/window/hostInput.h"
 #include "graphics/presentation/window/windowInternal.h"
 #include "kytyGitVersion.h"
@@ -193,6 +194,14 @@ static void RefreshDisplayLuminance(SDL_Window* /*window*/) {}
 #endif
 
 constexpr const char* KYTY_SDL_WINDOW_CAPTION = "Game";
+
+static bool HiddenBenchmarkEnabled() {
+	static const bool enabled = [] {
+		const auto* value = std::getenv("KYTY_BENCHMARK_HIDDEN");
+		return value != nullptr && std::strcmp(value, "1") == 0;
+	}();
+	return enabled;
+}
 
 static void GameEventQuit(WindowLoopState& game) {
 	LOGF("Event: quit\n");
@@ -432,7 +441,8 @@ void WindowContext::RefreshSizeFromWindow() {
 }
 
 /// Dispatches a single SDL window event and keeps `minimized` up to date.
-/// Sets `minimized = true` on HIDDEN/MINIMIZED or non-positive sizes;
+/// Treats an intentionally hidden benchmark as drawable. Actual minimization
+/// and zero-sized surfaces still suspend presentation.
 /// clears it on RESTORED/MAXIMIZED, positive PIXEL_SIZE_CHANGED, SHOWN, or EXPOSED.
 void WindowContext::ProcessWindowEvent(const SDL_WindowEvent& event) {
 	const auto& window_event = event;
@@ -445,6 +455,10 @@ void WindowContext::ProcessWindowEvent(const SDL_WindowEvent& event) {
 
 		case SDL_EVENT_WINDOW_HIDDEN: {
 			LOGF("Window %" PRIu32 " hidden\n", window_event.windowID);
+			if (HiddenBenchmarkEnabled()) {
+				RefreshSizeFromWindow();
+				break;
+			}
 			minimized.store(true, std::memory_order_release);
 			break;
 		}
@@ -837,6 +851,11 @@ void WindowContext::Run() {
 	auto title_native = loop.native_main_frames.load(std::memory_order_relaxed);
 	auto title_generated = loop.generated_frames.load(std::memory_order_relaxed);
 
+	HiddenBenchmark benchmark(title_time);
+	const bool hidden = HiddenBenchmarkEnabled();
+	if (hidden) {
+		Log::WriteToConsoleAndLog("Hidden Vulkan benchmark, 30 s warmup and 60 s measurement after first native frame.\n");
+	}
 	while (!loop.need_exit) {
 		// Refresh the title on the main thread without making presentation wait for it.
 		const auto now     = SDL_GetTicks();
@@ -845,7 +864,31 @@ void WindowContext::Run() {
 			const auto frames = loop.presented_frames.load(std::memory_order_relaxed);
 			const auto native = loop.native_main_frames.load(std::memory_order_relaxed);
 			const auto generated = loop.generated_frames.load(std::memory_order_relaxed);
-			if (frames != 0) {
+			if (hidden) {
+				using Phase = HiddenBenchmark::Phase;
+				const auto phase = benchmark.Observe({now, frames, native, generated});
+				Log::WriteToConsoleAndLog(fmt::format(
+				    "Benchmark interval_ms={} presented={} native={} generated={}\n",
+				    elapsed, frames - title_frames, native - title_native, generated - title_generated));
+				if (phase == Phase::Complete) {
+					const auto result = benchmark.Result();
+					const auto scale = 1000.0 / static_cast<double>(result.ms);
+					Log::WriteToConsoleAndLog(fmt::format(
+					    "Benchmark result elapsed_ms={} native_frames={} native_fps={:.2f} "
+					    "presented_fps={:.2f} generated_fps={:.2f}\n",
+					    result.ms, result.native, result.native * scale, result.presented * scale,
+					    result.generated * scale));
+					GameEventQuit(loop);
+					break;
+				}
+				if (phase == Phase::Timeout || phase == Phase::NoFrames) {
+					Log::WriteToConsoleAndLog(phase == Phase::Timeout
+					    ? "Benchmark failed, no native frame within 120 s.\n"
+					    : "Benchmark failed, no native frames during measurement.\n");
+					GameEventQuit(loop);
+					break;
+				}
+			} else if (frames != 0) {
 				const auto scale = 1000.0 / static_cast<double>(elapsed);
 				UpdateTitle(frames, (frames - title_frames) * scale,
 				            (native - title_native) * scale, (generated - title_generated) * scale);
@@ -961,7 +1004,11 @@ static void WindowCreate(WindowContext& context) {
 
 	LOGF("WindowCreate(): width = %d, height = %d\n", width, height);
 
-	uint32_t window_flags = WindowContext::InitialWindowFlags(Config::FullscreenEnabled());
+	const bool hidden = HiddenBenchmarkEnabled();
+	uint32_t window_flags = WindowContext::InitialWindowFlags(!hidden && Config::FullscreenEnabled());
+	if (hidden) {
+		window_flags |= static_cast<uint32_t>(SDL_WINDOW_HIDDEN);
+	}
 #if defined(__APPLE__)
 	const bool loader_reference = ConfigureMacVulkanBackend();
 

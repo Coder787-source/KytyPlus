@@ -1,6 +1,7 @@
 #include "common/archive.h"
 #include "common/common.h"
 #include "common/file.h"
+#include "common/liveSwitch.h"
 #include "common/processHeap.h"
 #include "common/stringUtils.h"
 #include "common/threads.h"
@@ -33,6 +34,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
 #endif
 
 #if defined(KYTY_PGO_GENERATE)
@@ -950,6 +953,19 @@ static std::filesystem::path EmulatorDirectory() {
 		return {};
 	}
 	return std::filesystem::path(std::wstring(path.data(), length)).parent_path();
+#elif defined(__APPLE__)
+	uint32_t size = 0;
+	_NSGetExecutablePath(nullptr, &size);
+	if (size == 0) {
+		return {};
+	}
+	std::vector<char> path(size);
+	if (_NSGetExecutablePath(path.data(), &size) != 0) {
+		return {};
+	}
+	std::error_code ec;
+	const auto exe = std::filesystem::canonical(path.data(), ec);
+	return ec ? std::filesystem::path {} : exe.parent_path();
 #else
 	std::error_code ec;
 	auto            exe = std::filesystem::read_symlink("/proc/self/exe", ec);
@@ -1004,7 +1020,9 @@ static void ApplyTitlePresetFallback(int argc, char* argv[]) {
 	if (title_id.empty() || dir.empty()) {
 		return;
 	}
-	const auto result = U59Preset::LoadTitle({dir, dir.parent_path()}, title_id);
+	const auto result = U59Preset::LoadGamePreset(dir, title_id, [](const std::string& key) {
+		return std::getenv(key.c_str()) != nullptr;
+	});
 	if (result.status == U59Preset::Status::Missing) {
 		return;
 	}
@@ -1022,6 +1040,8 @@ static void ApplyTitlePresetFallback(int argc, char* argv[]) {
 	};
 	for (const auto& entry: result.entries) {
 		set(entry.key, entry.value);
+		// File-based defaults arrive after global Live::Switch constructors.
+		(void)Live::ReloadFromEnvironment(entry.key.c_str());
 	}
 	// Emulator::Run prints "Per-title preset applied: <file>" into the log.
 	set("KYTY_TITLE_PRESET", PathToString(result.path));
@@ -1050,6 +1070,7 @@ static int Main(int argc, char* argv[]) {
 		setenv("RADV_PERFTEST", "transfer_queue", 0);
 	}
 #endif
+	ApplyTitlePresetFallback(argc, argv);
 	// KYTY_SMALL_CPU_RULE (common/topologyRule.h): before the CPU placement reads its switches.
 	Common::TopologyRule::ApplyAtStartup();
 	InitializeThreads();
@@ -1065,8 +1086,6 @@ static int Main(int argc, char* argv[]) {
 		PrintUsage();
 		return 0;
 	}
-
-	ApplyTitlePresetFallback(argc, argv);
 
 	if (!ParseArgs(argc, argv, options, show_help)) {
 		PrintUsage();
