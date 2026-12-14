@@ -234,7 +234,7 @@ jobs:
 
   macos:
     name: Build KytyPlus (macOS)
-    needs: [metadata, linux]
+    needs: metadata
     runs-on: macos-15
 
     steps:
@@ -441,11 +441,13 @@ jobs:
       - name: Package optional KosmicKrisp Vulkan backend
         shell: bash
         run: bash scripts/bundle_kosmickrisp_macos.sh _Build/macos/install
-      - name: Download native FidelityFX shader headers
-        uses: actions/download-artifact@v4
-        with:
-          name: native-ffx-headers
-          path: ${{ runner.temp }}/native-ffx-gen
+      - name: Prepare bundled FidelityFX shader headers
+        shell: bash
+        run: |
+          archive="3rdparty/fidelityfx-2.4.0-api/native-ffx-headers.zip"
+          echo "87dce13f3edb4c7bc74846066cc1652818300b01addb225e071778f0bd26e56b  $archive" | shasum -a 256 --check
+          mkdir -p "$RUNNER_TEMP/native-ffx-gen"
+          unzip -q "$archive" -d "$RUNNER_TEMP/native-ffx-gen"
 
       - name: Build and bundle native macOS FidelityFX
         shell: bash
@@ -528,27 +530,6 @@ jobs:
             libvulkan-dev \
             vulkan-validationlayers \
             zlib1g-dev
-
-      - name: Install pinned shader tools
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq spirv-cross
-          mkdir -p "$RUNNER_TEMP/dxc"
-          gh release download v1.9.2609 --repo microsoft/DirectXShaderCompiler --pattern linux_dxc_2026_09_28.x86_x64.tar.gz --dir "$RUNNER_TEMP"
-          tar -xzf "$RUNNER_TEMP/linux_dxc_2026_09_28.x86_x64.tar.gz" -C "$RUNNER_TEMP/dxc"
-          echo "$RUNNER_TEMP/dxc/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/dxc/lib" >> "$GITHUB_ENV"
-
-      - name: Generate pinned native provider shader headers
-        run: bash tools/native-fidelityfx.sh shaders "$RUNNER_TEMP/native-ffx"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: native-ffx-headers
-          path: ${{ runner.temp }}/native-ffx/ffx-out/gen
-          if-no-files-found: error
 
       - name: Install Qt 6.10.3
         uses: jurplel/install-qt-action@v4
