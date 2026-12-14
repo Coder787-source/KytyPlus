@@ -37,6 +37,9 @@
 #include <windows.h>
 #else
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <pthread.h>
+#endif
 #endif
 
 namespace HangTrace {
@@ -527,6 +530,12 @@ uint64_t NowMs() {
 uint64_t OsThreadId() {
 #ifdef _WIN32
 	return GetCurrentThreadId();
+#elif defined(__APPLE__)
+	uint64_t tid = 0;
+	if (pthread_threadid_np(nullptr, &tid) != 0) {
+		return static_cast<uint64_t>(pthread_mach_thread_np(pthread_self()));
+	}
+	return tid;
 #else
 	return static_cast<uint64_t>(gettid());
 #endif
