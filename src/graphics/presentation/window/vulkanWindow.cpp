@@ -1417,8 +1417,17 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 	// KYTY_BDA_PAGETABLE_SPARSE=1 (default off): the BDA page table (BufferCache, 512 MiB for the
 	// 40-bit guest address space, almost all of it zero) becomes a sparse residency buffer with
 	// memory only behind the entries of registered buffers. Needs unbound ranges to read as zero.
+	// KytyPlus: retain int22's sparse path on other GPUs and titles. Astro Bot's
+	// AMD-specific preset requests the dense page table, equivalent to the
+	// verified KYTY_BDA_PAGETABLE_SPARSE=0 test on Radeon 780M.
+	const auto* dense_amd = std::getenv("KYTY_AMD_DENSE_BDA");
+	const bool force_dense_amd = physical_device.getProperties().vendorID == 0x1002 &&
+	                             dense_amd != nullptr && std::strcmp(dense_amd, "1") == 0;
+	if (force_dense_amd) {
+		Log::WriteToConsoleAndLog("KytyPlus: AMD dense BDA page-table workaround active (512 MiB + 64 KiB).\n");
+	}
 	if (const auto* sparse = std::getenv("KYTY_BDA_PAGETABLE_SPARSE");
-	    sparse != nullptr && std::strcmp(sparse, "1") == 0) {
+	    !force_dense_amd && sparse != nullptr && std::strcmp(sparse, "1") == 0) {
 		uint32_t count = 0;
 		physical_device.getQueueFamilyProperties(&count, nullptr);
 		std::vector<vk::QueueFamilyProperties> families(count);

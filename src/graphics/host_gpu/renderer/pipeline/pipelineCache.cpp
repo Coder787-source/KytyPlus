@@ -94,6 +94,7 @@
 #include <shared_mutex>
 #include <span>
 #include <spirv-tools/libspirv.hpp>
+#include <spirv-tools/optimizer.hpp>
 #include <stop_token>
 #include <string_view>
 #include <system_error>
@@ -2305,7 +2306,85 @@ std::string SpirvTryFlags(uint64_t hash) {
 	return flags;
 }
 
+// Local experiment: two compute permutations with 48 KiB storage-backed LDS.
+// The offline generator verifies every LDS pointer use and routes the first
+// 16 KiB into Workgroup memory, keeping the original SSBO, bounds, and both
+// memory domains in the original barrier. No other shader is replaced.
+// This operates at module creation so disk program-cache identity stays intact.
+std::vector<uint32_t> LoadHybridLds(std::span<const uint32_t> code, uint64_t hash,
+                                    bool maintenance8) {
+	const auto* dir = std::getenv("KYTY_HYBRID_LDS_DIR");
+	if (dir == nullptr || *dir == '\0') return {};
+	const char* stem = nullptr;
+	switch (hash) {
+		case 0x173677e49330bd65ull: stem = "173677e49330bd65"; break;
+		case 0x7db3d8515f263f0full: stem = "7db3d8515f263f0f"; break;
+		default: return {};
+	}
+	const auto read = [](const std::filesystem::path& path) -> std::vector<uint32_t> {
+		std::error_code error;
+		const auto bytes = std::filesystem::file_size(path, error);
+		if (error || bytes < 20 || bytes % 4 != 0 || bytes > 4u * 1024u * 1024u) return {};
+		std::ifstream stream(path, std::ios::binary);
+		if (!stream) return {};
+		std::vector<uint32_t> words(static_cast<size_t>(bytes / 4));
+		if (!stream.read(reinterpret_cast<char*>(words.data()),
+		                 static_cast<std::streamsize>(bytes))) return {};
+		return words;
+	};
+	const auto base = std::filesystem::path(dir) / stem;
+	const auto original = read(base.string() + ".original.spv");
+	if (original.size() != code.size() ||
+	    !std::equal(original.begin(), original.end(), code.begin())) return {};
+	auto hybrid = read(base.string() + ".hybrid.spv");
+	if (hybrid.empty()) return {};
+	spvtools::ValidatorOptions validation;
+	validation.SetAllowOffsetTextureOperand(maintenance8);
+	validation.SetUniformBufferStandardLayout(
+	    ShaderRecompiler::Spirv::GetHostBufferRobustness().uniform_dword_loads_return_zero);
+	spvtools::SpirvTools validator(SPV_ENV_VULKAN_1_3);
+	if (!validator.Validate(hybrid.data(), hybrid.size(), validation)) {
+		Log::WriteToConsoleAndLog(fmt::format(
+		    "KytyPlus hybrid LDS: {:016x} rejected, original retained\n", hash));
+		return {};
+	}
+	Log::WriteToConsoleAndLog(fmt::format(
+	    "KytyPlus hybrid LDS: 0x{:016x} matched, 16 KiB workgroup + original device spill\n", hash));
+	return hybrid;
+}
+
 // Edits a copy of `code` per `flags`; empty when nothing changed.
+// KYTY_SPIRV_TRY=r@<hashes>: validated local redundancy elimination and
+// instruction simplification at the driver boundary, preserving the original
+// translated program cache and descriptor layout. Use r alone.
+std::vector<uint32_t> OptimizeSelectedSpirv(std::span<const uint32_t> code,
+                                           uint64_t hash, bool maintenance8) {
+	spvtools::ValidatorOptions validation;
+	validation.SetAllowOffsetTextureOperand(maintenance8);
+	validation.SetUniformBufferStandardLayout(
+	    ShaderRecompiler::Spirv::GetHostBufferRobustness().uniform_dword_loads_return_zero);
+	spvtools::Optimizer optimizer(SPV_ENV_VULKAN_1_3);
+	spvtools::OptimizerOptions options;
+	options.set_run_validator(true);
+	options.set_validator_options(validation);
+	options.set_preserve_bindings(true);
+	options.set_preserve_spec_constants(true);
+	optimizer.RegisterPass(spvtools::CreateLocalRedundancyEliminationPass());
+	optimizer.RegisterPass(spvtools::CreateSimplificationPass());
+	optimizer.RegisterPass(spvtools::CreateLocalRedundancyEliminationPass());
+	std::vector<uint32_t> result;
+	spvtools::SpirvTools validator(SPV_ENV_VULKAN_1_3);
+	if (!optimizer.Run(code.data(), code.size(), &result, options) ||
+	    result.size() >= code.size() ||
+	    !validator.Validate(result.data(), result.size(), validation)) {
+		return {};
+	}
+	Log::WriteToConsoleAndLog(fmt::format(
+	    "KytyPlus targeted SPIR-V: 0x{:016x} {} -> {} words (validated)\n",
+	    hash, code.size(), result.size()));
+	return result;
+}
+
 std::vector<uint32_t> ApplySpirvTry(std::span<const uint32_t> code, const std::string& flags,
                                     uint64_t hash) {
 	if (flags.empty() || code.size() < 5) return {};
@@ -3522,7 +3601,17 @@ struct PipelineCache::ProgramCache {
 		vk::ShaderModule module       = nullptr;
 		// KYTY_SPIRV_TRY: the driver gets an edited copy of the listed shaders' modules.
 		const auto try_flags = SpirvTryFlags(options.shader_hash);
-		auto       tried     = ApplySpirvTry(emitted.spirv, try_flags, options.shader_hash);
+		auto       tried     = try_flags == "r"
+		                        ? OptimizeSelectedSpirv(emitted.spirv, options.shader_hash,
+		                                                options.maintenance8_enabled)
+		                        : ApplySpirvTry(emitted.spirv, try_flags, options.shader_hash);
+		// Hybrid mode is independent of the redundancy experiment. Exact source
+		// matching is done on the original emitted permutation, not a changed copy.
+		if (options.stage == ShaderType::Compute && try_flags.empty()) {
+			auto hybrid = LoadHybridLds(emitted.spirv, options.shader_hash,
+			                            options.maintenance8_enabled);
+			if (!hybrid.empty()) tried = std::move(hybrid);
+		}
 		const auto& driver_spirv = tried.empty() ? emitted.spirv : tried;
 		{
 			KYTY_PROFILER_BLOCK("Shader::CreateModule");
@@ -3603,7 +3692,10 @@ struct PipelineCache::ProgramCache {
 					     options.dump_label, options.shader_hash);
 				}
 			}
-			auto        plain_tried  = ApplySpirvTry(emitted.spirv_plain, try_flags, options.shader_hash);
+			auto        plain_tried  = try_flags == "r"
+			                            ? OptimizeSelectedSpirv(emitted.spirv_plain, options.shader_hash,
+			                                                    options.maintenance8_enabled)
+			                            : ApplySpirvTry(emitted.spirv_plain, try_flags, options.shader_hash);
 			const auto& plain_driver = plain_tried.empty() ? emitted.spirv_plain : plain_tried;
 			const auto  plain_module = CompileSPV(plain_driver, device);
 			EXIT_IF(plain_module == nullptr);

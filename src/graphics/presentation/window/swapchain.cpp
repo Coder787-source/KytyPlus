@@ -17,6 +17,7 @@
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/presentation/openxrHeadset.h"
 #include "graphics/presentation/performanceOverlay.h"
+#include "graphics/presentation/fsr31FrameGeneration.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/videoOut.h"
@@ -48,6 +49,7 @@ struct Presenter::Frame {
 	bool          busy         = false;
 	bool          hdr          = false;
 	bool          blank        = false;
+	bool          headset      = false;
 
 	void Configure(GraphicContext& graphics, vk::Extent2D extent, vk::Format format);
 	void Transit(vk::CommandBuffer command, vk::ImageLayout layout, vk::AccessFlags2 access);
@@ -242,7 +244,7 @@ void Presenter::Frame::Clear(CommandBuffer& command_buffer, const vk::ClearColor
 
 class Swapchain final {
 public:
-	enum class Status : uint8_t { Success, Recreate, SurfaceLost, Minimized };
+	enum class Status : uint8_t { Success, Recreate, SurfaceLost, Minimized, Busy };
 
 	explicit Swapchain(WindowContext& window): m_window(window) {}
 	~Swapchain();
@@ -254,7 +256,7 @@ public:
 	void                 Recreate(bool surface_lost = false);
 	/// Returns true when the swapchain must be recreated before the next present.
 	[[nodiscard]] bool   NeedsResize() const;
-	[[nodiscard]] Status AcquireNextImage(CommandScheduler& scheduler);
+	[[nodiscard]] Status AcquireNextImage(CommandScheduler& scheduler, bool optional_frame = false);
 	[[nodiscard]] bool   PrepareSystemOverlay();
 	void     RecordPresentCommands(CommandBuffer& command, Presenter::Frame* source,
 	                               const Presenter::Layer& overlay, bool draw_system_overlay);
@@ -320,7 +322,26 @@ struct Presenter::Impl {
 		frames.Initialize(image_count, swapchain.Format());
 	}
 
+	~Impl() {
+		if (generation_tick) present_scheduler.Wait(generation_tick);
+		if (generated.present_tick) present_scheduler.Wait(generated.present_tick);
+		ReleaseGeneration();
+	}
+
+	// Only call after GPU retirement (or during teardown, after the waits).
+	void ReleaseGeneration() {
+		frame_generation.reset();
+		if (generated.view) {
+			window.graphic_ctx.device.destroyImageView(generated.view, nullptr);
+			generated.view = nullptr;
+		}
+		if (generated.image.image) window.graphic_ctx.DeleteImage(generated.image);
+		generation_tick = 0;
+		generated.present_tick = 0;
+	}
+
 	void RecoverSwapchain(Swapchain::Status status) {
+		if (frame_generation) frame_generation->Invalidate();
 		LOGF("Recovering Vulkan swapchain%s\n",
 		     status == Swapchain::Status::SurfaceLost ? " and surface" : "");
 		Common::DebugCounters::Add(Common::DebugCounters::Counter::SwapchainRecreations);
@@ -350,13 +371,17 @@ struct Presenter::Impl {
 		cache.UpdateImage(image_id);
 		return image;
 	}
-	void Present();
+	bool Present(bool optional_frame = false);
+	bool GenerateAndPresent();
 
 	RenderContext&        renderer;
 	WindowContext&        window;
 	Swapchain             swapchain;
 	CommandScheduler      present_scheduler;
 	FramePool             frames;
+	std::unique_ptr<Fsr31FrameGeneration> frame_generation;
+	Frame                 generated;
+	uint64_t              generation_tick = 0;
 	Common::Mutex         present_mutex;
 	std::array<Layer, 2>  layers {};
 	std::atomic<uint64_t> presented_overlay_revision {0};
@@ -687,12 +712,16 @@ bool Swapchain::NeedsResize() const {
 	       m_window_extent.height != m_window.graphic_ctx.screen_height;
 }
 
-Swapchain::Status Swapchain::AcquireNextImage(CommandScheduler& scheduler) {
+Swapchain::Status Swapchain::AcquireNextImage(CommandScheduler& scheduler, bool optional_frame) {
 	if (m_minimized || m_handle == nullptr) {
 		return Status::Minimized;
 	}
 	if (m_frame_index < m_frame_ticks.size() && m_frame_ticks[m_frame_index] != 0) {
-		scheduler.Wait(m_frame_ticks[m_frame_index]);
+		if (optional_frame) {
+			if (!scheduler.IsFree(m_frame_ticks[m_frame_index])) return Status::Busy;
+		} else {
+			scheduler.Wait(m_frame_ticks[m_frame_index]);
+		}
 		m_frame_ticks[m_frame_index] = 0;
 	}
 	vk::Result result;
@@ -702,10 +731,14 @@ Swapchain::Status Swapchain::AcquireNextImage(CommandScheduler& scheduler) {
 		                            reinterpret_cast<uint64_t>(static_cast<VkSwapchainKHR>(m_handle)),
 		                            m_frame_index);
 		result = m_window.graphic_ctx.device.acquireNextImageKHR(
-		    m_handle, std::numeric_limits<uint64_t>::max(), m_image_acquired[m_frame_index], nullptr,
+		    m_handle, optional_frame ? 0u : std::numeric_limits<uint64_t>::max(), m_image_acquired[m_frame_index], nullptr,
 		    &m_image_index);
 	}
 	switch (result) {
+		case vk::Result::eNotReady:
+		case vk::Result::eTimeout:
+			if (optional_frame) return Status::Busy;
+			EXIT("Unexpected blocking swapchain acquire timeout\n");
 		case vk::Result::eSuccess: break;
 		case vk::Result::eSuboptimalKHR:
 			LOGF("vkAcquireNextImageKHR returned vk::Result::eSuboptimalKHR\n");
@@ -1445,6 +1478,7 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 	auto* frame = m_impl->frames.Acquire({info.extent.width, info.extent.height}, frame_format);
 	frame->hdr   = hdr;
 	frame->blank = false;
+	frame->headset = headset;
 	RenderLockGuard   render_lock(m_impl->renderer.GetMutex());
 	auto&             image = m_impl->ResolveSurface(info);
 	if (image.backing.format == vk::Format::eUndefined) {
@@ -1470,6 +1504,7 @@ Presenter::Frame& Presenter::PrepareBlankFrame(uint32_t width, uint32_t height, 
 	auto*             frame  = m_impl->frames.Acquire({width, height}, format);
 	frame->hdr   = false;
 	frame->blank = true;
+	frame->headset = false;
 	// Into the GPU thread's command buffer (its flip) under the renderer's lock; the present
 	// thread's blank frame (no producer) uses only the presenter's scheduler and frame.
 	std::optional<RenderLockGuard> render_lock;
@@ -1520,6 +1555,7 @@ void Presenter::Present(Frame& frame) {
 
 void Presenter::Present(std::span<const Layer> layers) {
 	Common::LockGuard lock(m_impl->present_mutex);
+	bool new_main = false;
 	for (const auto& layer: layers) {
 		EXIT_IF(layer.bus < 0 || layer.bus >= static_cast<int>(m_impl->layers.size()));
 		auto& previous = m_impl->layers[layer.bus];
@@ -1532,8 +1568,28 @@ void Presenter::Present(std::span<const Layer> layers) {
 			m_impl->frames.Release(previous.frame);
 		}
 		previous = layer;
+		if (layer.bus == 0 && layer.frame && !layer.frame->blank)
+			new_main = true;
 	}
-	m_impl->Present();
+	// FG disabled: no SDK object, extra overlay query, timeline query or submission.
+	if (FrameGenerationRequested() && new_main) {
+		if (m_impl->GenerateAndPresent()) {
+			m_impl->window.loop.native_main_frames.fetch_add(1, std::memory_order_relaxed);
+			return;
+		}
+	} else if (m_impl->frame_generation) {
+		if (!FrameGenerationRequested()) {
+			const auto tick = std::max(m_impl->generation_tick, m_impl->generated.present_tick);
+			if (!tick || m_impl->present_scheduler.IsFree(tick)) {
+				RenderLockGuard lock(m_impl->renderer.GetMutex());
+				m_impl->ReleaseGeneration();
+			}
+		} else if (m_impl->layers[0].frame && m_impl->layers[0].frame->blank) {
+			m_impl->frame_generation->Invalidate();
+		}
+	}
+	if (m_impl->Present() && new_main)
+		m_impl->window.loop.native_main_frames.fetch_add(1, std::memory_order_relaxed);
 }
 
 void Presenter::ClearLayer(int bus) {
@@ -1546,9 +1602,96 @@ void Presenter::ClearLayer(int bus) {
 		m_impl->frames.Release(layer.frame);
 		layer = {};
 	}
+	if (bus == 0 && m_impl->frame_generation) m_impl->frame_generation->Invalidate();
 }
 
-void Presenter::Impl::Present() {
+bool Presenter::Impl::GenerateAndPresent() {
+	auto* native = layers[0].frame;
+	const auto overlay = GetSystemOverlayVisualState();
+	if (window.graphic_ctx.GetPhysicalDeviceProperties().vendorID != 0x1002 ||
+	    !native || native->blank || native->hdr || native->headset ||
+	    layers[1].frame || overlay.active || swapchain.IsMinimized() ||
+	    swapchain.NeedsResize() || swapchain.SetHdr(false)) {
+		if (frame_generation) frame_generation->Invalidate();
+		return false;
+	}
+	if (!frame_generation) frame_generation = std::make_unique<Fsr31FrameGeneration>();
+	if (!frame_generation->ShouldProcessFrame()) return false;
+	// Never stall a native frame to recycle optional interpolation resources.
+	const auto retirement = std::max(generation_tick, generated.present_tick);
+	if (retirement && !present_scheduler.IsFree(retirement)) {
+		frame_generation->Invalidate();
+		return false;
+	}
+	const auto source = native->image.extent;
+	if (!source.width || !source.height) {
+		frame_generation->Invalidate();
+		return false;
+	}
+	// Cap only synthetic-frame work, not guest or native presentation resolution.
+	const bool low_cadence = FrameGenerationLowCadence();
+	const double max_width = low_cadence ? 960.0 : 1280.0;
+	const double max_height = low_cadence ? 540.0 : 720.0;
+	const double scale = std::min({1.0, max_width / source.width, max_height / source.height});
+	const vk::Extent2D extent {
+	    std::max(1u, static_cast<uint32_t>(source.width * scale)),
+	    std::max(1u, static_cast<uint32_t>(source.height * scale))};
+	// Acquire before doing expensive optional work. If no slot is ready, the
+	// normal presentation path owns the next acquire. Never wait here.
+	const auto acquired = swapchain.AcquireNextImage(present_scheduler, true);
+	if (acquired != Swapchain::Status::Success) {
+		frame_generation->Invalidate();
+		return false;
+	}
+	// A successful acquire must be consumed even if priming or dispatch fails.
+	// Generate and blit in ONE command buffer, avoiding a separate submit,
+	// completion boundary and second optional acquire on every generated frame.
+	bool synthetic = false;
+	{
+		std::optional<RenderLockGuard> lock;
+		if (!PresentUnlocked() || !generated.image.image ||
+		    generated.image.extent.width != extent.width ||
+		    generated.image.extent.height != extent.height) {
+			lock.emplace(renderer.GetMutex());
+		}
+		if (generated.view && (generated.image.extent.width != extent.width ||
+		                       generated.image.extent.height != extent.height)) {
+			window.graphic_ctx.device.destroyImageView(generated.view, nullptr);
+			generated.view = nullptr;
+		}
+		auto& command = present_scheduler.BeginCommand();
+		const auto result = frame_generation->Generate(command, native->image, generated.image, extent);
+		present_scheduler.GetDynamicState().Invalidate();
+		synthetic = result == Fsr31FrameGeneration::Result::Generated;
+		generated.hdr = false;
+		generated.blank = false;
+		generated.headset = false;
+		const bool draw_overlay = (overlay.active || PerformanceOverlayEnabled()) &&
+		                          swapchain.PrepareSystemOverlay();
+		swapchain.RecordPresentCommands(command, synthetic ? &generated : native, layers[1],
+		                                draw_overlay);
+		generation_tick = swapchain.Submit(present_scheduler);
+		// Even failed/priming dispatches may read native and write SDK resources.
+		native->present_tick = std::max(native->present_tick, generation_tick);
+		if (synthetic) generated.present_tick = generation_tick;
+	}
+	const auto status = swapchain.Present();
+	if (status != Swapchain::Status::Success) {
+		frame_generation->Invalidate();
+		// Native Present will perform recovery; a failed present may have left
+		// the swapchain out of date, so recreate it before attempting reuse.
+		if (status != Swapchain::Status::Minimized) RecoverSwapchain(status);
+		return false;
+	}
+	presented_overlay_revision.store(overlay.revision, std::memory_order_release);
+	window.loop.presented_frames.fetch_add(1, std::memory_order_relaxed);
+	if (synthetic) window.loop.generated_frames.fetch_add(1, std::memory_order_relaxed);
+	// If priming/failure consumed the acquired image with a native frame, the
+	// caller must not present that frame a second time.
+	return !synthetic;
+}
+
+bool Presenter::Impl::Present(bool optional_frame) {
 	KYTY_PROFILER_FUNCTION();
 	using Common::DebugCounters::Counter;
 	using Common::DebugCounters::ScopedTimer;
@@ -1561,23 +1704,25 @@ void Presenter::Impl::Present() {
 	                         swapchain.SetHdr(main_frame->hdr);
 	// Some window systems keep presenting an old swapchain after a resize.
 	if (hdr_changed || swapchain.NeedsResize()) {
+		if (optional_frame) return false;
 		RecoverSwapchain(Swapchain::Status::Recreate);
 	}
 	if (swapchain.IsMinimized()) {
-		return;
+		return false;
 	}
 	for (uint32_t attempt = 0; attempt < 2; attempt++) {
 		auto status = [&] {
 			ScopedTimer acquire_time(Counter::PresentAcquireNs);
-			return swapchain.AcquireNextImage(present_scheduler);
+			return swapchain.AcquireNextImage(present_scheduler, optional_frame);
 		}();
-		if (status == Swapchain::Status::Minimized) {
-			return;
+		if (status == Swapchain::Status::Minimized || status == Swapchain::Status::Busy) {
+			return false;
 		}
 		if (status != Swapchain::Status::Success) {
 			RecoverSwapchain(status);
+			if (optional_frame) return false;
 			if (swapchain.IsMinimized()) {
-				return;
+				return false;
 			}
 			continue;
 		}
@@ -1603,22 +1748,24 @@ void Presenter::Impl::Present() {
 		}
 		status = swapchain.Present();
 		if (status == Swapchain::Status::Minimized) {
-			return;
+			return false;
 		}
 		if (status != Swapchain::Status::Success) {
 			RecoverSwapchain(status);
+			if (optional_frame) return false;
 			if (swapchain.IsMinimized()) {
-				return;
+				return false;
 			}
 			continue;
 		}
 
 		presented_overlay_revision.store(overlay_visual.revision, std::memory_order_release);
 		window.loop.presented_frames.fetch_add(1, std::memory_order_relaxed);
-		return;
+		return true;
 	}
 	LOGF("Vulkan presentation retry exhausted; dropping frame\n");
 	Common::DebugCounters::Add(Common::DebugCounters::Counter::DroppedPresents);
+	return false;
 }
 
 void Presenter::Discard(Frame& frame) {

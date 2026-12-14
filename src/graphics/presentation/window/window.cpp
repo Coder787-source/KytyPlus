@@ -1,4 +1,4 @@
-﻿#include "graphics/presentation/window.h"
+#include "graphics/presentation/window.h"
 
 #include "common/assert.h"
 #include "common/common.h"
@@ -15,6 +15,7 @@
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/presentation/performanceOverlay.h"
+#include "graphics/presentation/fsr31FrameGeneration.h"
 #include "graphics/presentation/renderDoc.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/window/hostInput.h"
@@ -559,6 +560,9 @@ void WindowContext::ProcessEvent(double time_s) {
 					Controller::CycleKeyboardPlayer();
 				}
 				return;
+			case SDLK_F9:
+				if (pressed) ToggleFrameGeneration();
+				return;
 #if defined(__APPLE__)
 			case SDLK_P:
 				if ((event->key.mod & SDL_KMOD_GUI) == 0) {
@@ -824,6 +828,8 @@ void WindowContext::Run() {
 	constexpr uint64_t title_interval_ms = 1000;
 	auto               title_time        = SDL_GetTicks();
 	auto               title_frames      = loop.presented_frames.load(std::memory_order_relaxed);
+	auto title_native = loop.native_main_frames.load(std::memory_order_relaxed);
+	auto title_generated = loop.generated_frames.load(std::memory_order_relaxed);
 
 	while (!loop.need_exit) {
 		// Refresh the title on the main thread without making presentation wait for it.
@@ -831,12 +837,17 @@ void WindowContext::Run() {
 		const auto elapsed = now - title_time;
 		if (elapsed >= title_interval_ms) {
 			const auto frames = loop.presented_frames.load(std::memory_order_relaxed);
+			const auto native = loop.native_main_frames.load(std::memory_order_relaxed);
+			const auto generated = loop.generated_frames.load(std::memory_order_relaxed);
 			if (frames != 0) {
-				UpdateTitle(frames, static_cast<double>(frames - title_frames) * 1000.0 /
-				                        static_cast<double>(elapsed));
+				const auto scale = 1000.0 / static_cast<double>(elapsed);
+				UpdateTitle(frames, (frames - title_frames) * scale,
+				            (native - title_native) * scale, (generated - title_generated) * scale);
 			}
-			title_time   = now;
+			title_time = now;
 			title_frames = frames;
+			title_native = native;
+			title_generated = generated;
 		}
 		const auto wait_ms = static_cast<int>(title_interval_ms - (now - title_time));
 		if (!HostInputWaitEvent(&loop.event, wait_ms)) {
@@ -1026,7 +1037,7 @@ void WindowContext::UpdateIcon() {
 	}
 }
 
-void WindowContext::UpdateTitle(uint64_t frame_num, double current_fps) {
+void WindowContext::UpdateTitle(uint64_t frame_num, double current_fps, double native_fps, double generated_fps) {
 	static char title[128];
 	static char title_id[12];
 	static char app_ver[12];
@@ -1046,6 +1057,8 @@ void WindowContext::UpdateTitle(uint64_t frame_num, double current_fps) {
 	    (has_title_id ? ", " : ""), (has_app_ver ? app_ver : ""), (has_app_ver ? " " : ""),
 	    device_name, processor_name, frame_num, current_fps);
 
+	text += fmt::format(" | Native: {:.1f}/s | FG: {} ({:.1f}/s)", native_fps,
+	                    FrameGenerationRequested() ? "On" : "Off", generated_fps);
 	SDL_SetWindowTitle(window, text.c_str());
 }
 

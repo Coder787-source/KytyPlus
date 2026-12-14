@@ -31,5 +31,7 @@
   "KYTY_F32_FLUSH_HOST": "nvidia",
   "KYTY_LDS_SLOTS": "nvidia",
   "KYTY_VS_FULL_WAVE": "nvidia",
-  "KYTY_PIPELINE_LIST_CROSS": "1"
+  "KYTY_PIPELINE_LIST_CROSS": "1",
+  "KYTY_AMD_DENSE_BDA": "1",
+  "KYTY_FSR3_FG_LOW_CADENCE": "1"
 }
