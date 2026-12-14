@@ -5109,8 +5109,8 @@ void TextureCache::NoteDepthOverlap(ImageId cached_id) {
 		lookup.rebind[lookup.rebind_count]         = cached_id;
 		lookup.rebind_applied[lookup.rebind_count] = m_depth_rebind_applied;
 		lookup.rebind_count++;
-		lookup.span_first = std::min(lookup.span_first, inner.first);
-		lookup.span_last  = std::max(lookup.span_last, inner.last_exclusive);
+		lookup.span_first = std::min<uint64_t>(lookup.span_first, inner.first);
+		lookup.span_last  = std::max<uint64_t>(lookup.span_last, inner.last_exclusive);
 		return;
 	}
 	NoteOverlapImpure(OverlapLookup::WhyDepth);
