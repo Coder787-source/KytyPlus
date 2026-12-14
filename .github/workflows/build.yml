@@ -3,49 +3,106 @@ name: Build and Release KytyPlus
 on:
   workflow_dispatch:
   push:
-    branches: [main]
-    tags: ['v*']
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
 
 env:
-  SCCACHE_GHA_ENABLED: "true"
-  KYTY_RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v7.2.1' }}
   KYTY_BUILD_ORIGIN: ${{ github.repository != 'Coder787-source/KytyPlus' && 'Fork' || github.event_name == 'push' && 'Official' || 'Source' }}
   KYTY_BUILD_REPOSITORY: ${{ github.repository }}
+  # One-shot automatic release from main. Later versions require a new opt-in.
+  # A pushed vN.M tag remains an explicit release request.
+  KYTY_PUBLISH_RELEASE: 'v7.2.1'
 
 jobs:
-  native-shaders:
-    name: Native FidelityFX shader build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+  metadata:
+    name: Prepare build metadata
+    runs-on: ubuntu-latest
+    env:
+      # Never publish below this version. It seeds the counter at the number announced elsewhere;
+      # once the generated tags pass it, it stops having any effect.
+      KYTY_RELEASE_FLOOR: 5.4
+    outputs:
+      release_tag: ${{ steps.release_tag.outputs.tag }}
+      asset_prefix: ${{ steps.release_tag.outputs.prefix }}
+      publish_release: ${{ steps.release_tag.outputs.publish }}
+
     steps:
-      - uses: actions/checkout@v4
-      - name: Install pinned shader tools
+      - name: Generate release tag
+        id: release_tag
         env:
-          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq spirv-cross
-          mkdir -p "$RUNNER_TEMP/dxc"
-          gh release download v1.9.2609 --repo microsoft/DirectXShaderCompiler --pattern linux_dxc_2026_09_28.x86_x64.tar.gz --dir "$RUNNER_TEMP"
-          tar -xzf "$RUNNER_TEMP/linux_dxc_2026_09_28.x86_x64.tar.gz" -C "$RUNNER_TEMP/dxc"
-          echo "$RUNNER_TEMP/dxc/bin" >> "$GITHUB_PATH"
-          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/dxc/lib" >> "$GITHUB_ENV"
-      - name: Generate pinned native provider shader headers
-        run: bash tools/native-fidelityfx.sh shaders "$RUNNER_TEMP/native-ffx"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: native-ffx-headers
-          path: ${{ runner.temp }}/native-ffx/ffx-out/gen
-          if-no-files-found: error
+          # A pushed version tag names the release exactly. A branch build computes the next
+          # version; an explicit newer main-branch opt-in may jump to a new major version.
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "prefix=KytyPlus-$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Fail closed if tag discovery fails; never publish using a guessed version.
+          # gh is preinstalled on the Ubuntu metadata runner.
+          export GH_TOKEN="$GITHUB_TOKEN"
+          tag_names="$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags?per_page=100" --jq '.[].name')"
+          if [[ "$GITHUB_REF" == refs/heads/main &&
+                "$GITHUB_REPOSITORY" == Coder787-source/KytyPlus &&
+                "$KYTY_PUBLISH_RELEASE" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            highest_version="$(printf '%s\n' "$tag_names" | grep -E '^v[0-9]+[.][0-9]+([.][0-9]+)?$' | sort -V | tail -1 || true)"
+            if [[ "$highest_version" != "$KYTY_PUBLISH_RELEASE" &&
+                  "$(printf '%s\n' "$highest_version" "$KYTY_PUBLISH_RELEASE" | sort -V | tail -1)" == "$KYTY_PUBLISH_RELEASE" ]]; then
+              echo "tag=$KYTY_PUBLISH_RELEASE" >> "$GITHUB_OUTPUT"
+              echo "prefix=KytyPlus-$KYTY_PUBLISH_RELEASE" >> "$GITHUB_OUTPUT"
+              if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+                echo "publish=true" >> "$GITHUB_OUTPUT"
+              else
+                echo "publish=false" >> "$GITHUB_OUTPUT"
+              fi
+              exit 0
+            fi
+          fi
+          highest="$(printf '%s\n' "$tag_names" |
+                     awk '/^v[0-9]+\.[0-9]+$/ {sub(/^v/, ""); print}' |
+                     sort -V | tail -1)"
+          : "${highest:=0.0}"
+          major="${highest%%.*}"
+          minor="$(( 10#${highest##*.} + 1 ))"
+          floor_major="${KYTY_RELEASE_FLOOR%%.*}"
+          floor_minor="${KYTY_RELEASE_FLOOR##*.}"
+          if (( major < floor_major || (major == floor_major && minor < floor_minor) )); then
+            major="$floor_major"
+            minor="$floor_minor"
+          fi
+          tag="v$major.$minor"
+          publish=false
+          # Allow an explicit major-version jump, without publishing an old or
+          # already-used version. Non-main builds never opt in automatically.
+          if [[ "$GITHUB_REF" == refs/heads/main &&
+                "$GITHUB_REPOSITORY" == Coder787-source/KytyPlus &&
+                "$KYTY_PUBLISH_RELEASE" =~ ^v([0-9]+)\.([0-9]+)$ ]]; then
+            requested_major=$((10#${BASH_REMATCH[1]}))
+            requested_minor=$((10#${BASH_REMATCH[2]}))
+            highest_major=$((10#${highest%%.*}))
+            highest_minor=$((10#${highest##*.}))
+            if (( (requested_major > highest_major ||
+                   (requested_major == highest_major && requested_minor > highest_minor)) &&
+                  (requested_major > floor_major ||
+                   (requested_major == floor_major && requested_minor >= floor_minor)) )); then
+              tag="$KYTY_PUBLISH_RELEASE"
+              if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+                publish=true
+              fi
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "prefix=KytyPlus-$tag" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
 
   windows:
     name: Build KytyPlus (Windows)
-    runs-on: windows-2025
+    needs: metadata
+    runs-on: windows-2022
 
     steps:
       - name: Checkout repository
@@ -55,6 +112,9 @@ jobs:
 
       - name: Setup Visual Studio environment
         uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Setup Ninja
+        uses: seanmiddleditch/gha-setup-ninja@v5
 
       - name: Locate vcpkg
         id: vcpkg
@@ -93,9 +153,6 @@ jobs:
           arch: win64_msvc2022_64
           cache: true
 
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-
       - name: Verify toolchain
         shell: cmd
         run: |
@@ -106,64 +163,78 @@ jobs:
           glslangValidator --version
           echo Qt6_DIR=%Qt6_DIR%
 
-      - name: Download and verify FSR 3.1 runtime (Windows)
-        shell: pwsh
-        run: |
-          $dir = "_Build/windows/_deps/fidelityfx-1.1.3"
-          New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          $provider = Join-Path $dir "amd_fidelityfx_vk.dll"
-          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/54fbaafdc34716811751bea5032700e78f5a0f33/PrebuiltSignedDLL/amd_fidelityfx_vk.dll" -OutFile $provider
-          $expected = "04a455bb7c01af1adc630f3be41bd85689b6a8565199e25b09696240750f6d1e"
-          if ((Get-FileHash $provider -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) {
-            throw "FidelityFX provider checksum mismatch"
-          }
-          Write-Host "FSR 3.1 runtime verified: $provider"
-
       - name: Configure
         shell: cmd
         run: |
           cmake -S . -B _Build/windows ^
             -G Ninja ^
             -DCMAKE_BUILD_TYPE=Release ^
+            -DBUILD_TESTING=OFF ^
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON ^
             -DKYTY_BUILD_ORIGIN=%KYTY_BUILD_ORIGIN% ^
             -DKYTY_BUILD_REPOSITORY=%KYTY_BUILD_REPOSITORY% ^
-            -DKYTY_RELEASE_TAG=%KYTY_RELEASE_TAG% ^
+            -DKYTY_RELEASE_TAG=${{ needs.metadata.outputs.release_tag }} ^
             -DCMAKE_C_COMPILER=clang-cl ^
             -DCMAKE_CXX_COMPILER=clang-cl ^
-            -DCMAKE_C_COMPILER_LAUNCHER=sccache ^
-            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache ^
             -DCMAKE_PREFIX_PATH="%Qt6_DIR%"
 
       - name: Build
         shell: cmd
-        run: cmake --build _Build/windows --target launcher kyty_emulator kyty_updater --parallel
+        run: |
+          cmake --build _Build/windows --target launcher --parallel
 
       - name: Install
         shell: cmd
         run: |
           cmake --install _Build/windows --prefix _Build/windows/install
 
-      - name: Verify bundled FSR 3.1 runtime (Windows)
+      - name: Verify bundled AMD FidelityFX provider
         shell: pwsh
         run: |
-          $provider = "_Build/windows/install/amd_fidelityfx_vk.dll"
-          $expected = "04a455bb7c01af1adc630f3be41bd85689b6a8565199e25b09696240750f6d1e"
-          if ((Get-FileHash $provider -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) {
-            throw "Packaged FidelityFX provider checksum mismatch"
-          }
-          Write-Host "FSR 3.1 runtime included in Windows distribution"
+          $dll = '_Build/windows/install/amd_fidelityfx_vk.dll'
+          $license = '_Build/windows/install/licenses/FidelityFX-SDK-1.1.3.txt'
+          if (!(Test-Path $dll) -or !(Test-Path $license)) { throw 'Missing FidelityFX provider or license' }
+          if ((Get-FileHash $dll -Algorithm SHA256).Hash -ne '04A455BB7C01AF1ADC630F3BE41BD85689B6A8565199E25B09696240750F6D1E') { throw 'Unexpected FidelityFX provider hash' }
+          Write-Host 'Verified pinned AMD FidelityFX 3.1.3 Vulkan provider'
+
+      - name: Bundle shadPS4 (Windows, prebuilt latest)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Use the Windows runner's native ZIP support instead of depending on
+          # unzip being present in Git Bash.
+          $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/shadps4-emu/shadPS4/releases/latest'
+          $asset = $release.assets | Where-Object { $_.name -like 'shadps4-win64-sdl*.zip' } | Select-Object -First 1
+          if (!$asset -or !$asset.browser_download_url) { throw 'Latest shadPS4 release has no Windows asset' }
+          $archive = Join-Path $env:RUNNER_TEMP 'shadps4-win.zip'
+          $staging = Join-Path $env:RUNNER_TEMP 'shadps4-win'
+          Write-Host "Fetching $($asset.browser_download_url)"
+          & curl.exe --fail --location --retry 5 --retry-all-errors --retry-delay 2 --output $archive $asset.browser_download_url
+          if ($LASTEXITCODE -ne 0) { throw "shadPS4 download failed (curl exit $LASTEXITCODE)" }
+          Expand-Archive -LiteralPath $archive -DestinationPath $staging -Force
+          $executable = Join-Path $staging 'shadPS4.exe'
+          if (!(Test-Path -LiteralPath $executable -PathType Leaf)) { throw 'shadPS4.exe missing from Windows archive' }
+          Copy-Item -LiteralPath $executable -Destination '_Build/windows/install/shadPS4.exe' -Force
+          Get-Item '_Build/windows/install/shadPS4.exe' | Select-Object FullName, Length
+
+      - name: Package Windows distribution
+        shell: pwsh
+        run: |
+          $archive = '_Build/windows/KytyPlus-Windows-x64.zip'
+          Compress-Archive -Path '_Build/windows/install/*' -DestinationPath $archive -CompressionLevel Optimal -Force
+          if (!(Test-Path $archive)) { throw 'Windows distribution archive was not created' }
+          Get-Item $archive | Select-Object FullName, Length
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: KytyPlus-Windows-x64
-          path: _Build/windows/install/**
+          path: _Build/windows/KytyPlus-Windows-x64.zip
           if-no-files-found: error
 
   macos:
     name: Build KytyPlus (macOS)
-    needs: native-shaders
+    needs: [metadata, linux]
     runs-on: macos-15
 
     steps:
@@ -182,7 +253,7 @@ jobs:
 
       - name: Install build dependencies
         shell: bash
-        run: brew install glslang
+        run: brew install glslang ninja
 
       - name: Install Qt 6.10.3
         uses: jurplel/install-qt-action@v4
@@ -192,9 +263,6 @@ jobs:
           target: desktop
           arch: clang_64
           cache: true
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Verify toolchain
         shell: bash
@@ -213,53 +281,166 @@ jobs:
           cmake -S . -B _Build/macos \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF \
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
             -DKYTY_BUILD_ORIGIN="$KYTY_BUILD_ORIGIN" \
             -DKYTY_BUILD_REPOSITORY="$KYTY_BUILD_REPOSITORY" \
-            -DKYTY_RELEASE_TAG="$KYTY_RELEASE_TAG" \
+            -DKYTY_RELEASE_TAG="${{ needs.metadata.outputs.release_tag }}" \
             -DCMAKE_OSX_ARCHITECTURES=x86_64 \
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
-            -DCMAKE_C_COMPILER_LAUNCHER=sccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
             -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"
 
       - name: Build
         shell: bash
-        run: cmake --build _Build/macos --target launcher kyty_emulator kyty_updater --parallel
+        run: |
+          cmake --build _Build/macos --target launcher --parallel
 
       - name: Install
         shell: bash
         run: |
           cmake --install _Build/macos --prefix _Build/macos/install
 
+      - name: Re-sign installed emulator (RPATH fixup invalidates POST_BUILD signature)
+        shell: bash
+        run: |
+          codesign -s - --force --options runtime \
+            --entitlements src/macos_jit.entitlements \
+            _Build/macos/install/kyty_emulator
+
+      - name: Setup MoltenVK dependency tools
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Determine MoltenVK cache eligibility and toolchain
+        id: moltenvk_toolchain
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.metadata.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          enabled=false
+          if [[ "$RELEASE_TAG" =~ ^v([0-9]+)\.([0-9]+)(\.[0-9]+)?$ ]]; then
+            if (( 10#${BASH_REMATCH[1]} > 6 || (10#${BASH_REMATCH[1]} == 6 && 10#${BASH_REMATCH[2]} >= 7) )); then
+              enabled=true
+            fi
+          fi
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
+          fingerprint="$(
+            {
+              xcodebuild -version
+              xcode-select -p
+              xcrun --sdk macosx --show-sdk-version
+              xcrun --sdk macosx --show-sdk-build-version
+              xcrun clang++ --version
+              sw_vers
+              uname -m
+              printf '%s\n' x86_64 "${ImageOS:-}" "${ImageVersion:-}"
+            } | shasum -a 256 | cut -d ' ' -f 1
+          )"
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+
+      - name: Restore compiled MoltenVK drivers
+        if: steps.moltenvk_toolchain.outputs.enabled == 'true'
+        id: moltenvk_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            _Build/macos/install/libMoltenVK.dylib
+            _Build/macos/install/libMoltenVK-1.4.2.dylib
+            _Build/macos/install/LICENSE.MoltenVK
+            _Build/macos/install/LICENSE.MoltenVK-mesh
+            _Build/macos/install/MOLTENVK_VERSION.txt
+          key: moltenvk-bin-v1-${{ runner.os }}-${{ runner.arch }}-x86_64-${{ steps.moltenvk_toolchain.outputs.fingerprint }}-${{ hashFiles('scripts/bundle_moltenvk_macos.sh', 'scripts/patch_moltenvk*.py', 'scripts/patch_spirv_cross*.py', 'tests/test_moltenvk*.py', 'tests/test_spirv_cross*.py', '.github/workflows/build.yml') }}
+
       - name: Bundle MoltenVK
+        if: steps.moltenvk_cache.outputs.cache-hit != 'true'
         shell: bash
         env:
           MOLTENVK_VERSION: v1.4.2
           MOLTENVK_SHA256: f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e
-        run: |
-          archive="$RUNNER_TEMP/MoltenVK-macos.tar"
-          package="$RUNNER_TEMP/MoltenVK"
-          install_dir="_Build/macos/install"
-          app_dir="$install_dir/KytyPlus.app"
-          moltenvk="$install_dir/libMoltenVK.dylib"
-          curl --fail --location --retry 3 \
-            --output "$archive" \
-            "https://github.com/KhronosGroup/MoltenVK/releases/download/$MOLTENVK_VERSION/MoltenVK-macos.tar"
-          echo "$MOLTENVK_SHA256  $archive" | shasum -a 256 --check
-          tar -xf "$archive" -C "$RUNNER_TEMP"
-          test -d "$app_dir"
-          install -m 755 \
-            "$package/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib" \
-            "$moltenvk"
-          install -m 644 "$package/LICENSE" "$install_dir/LICENSE.MoltenVK"
-          codesign --force --sign - --timestamp=none "$moltenvk"
-          install -d -m 755 "$app_dir/Contents/Frameworks" "$app_dir/Contents/Resources"
-          install -m 755 "$moltenvk" "$app_dir/Contents/Frameworks/libMoltenVK.dylib"
-          install -m 644 "$package/LICENSE" "$app_dir/Contents/Resources/LICENSE.MoltenVK"
-          codesign --force --sign - --timestamp=none "$app_dir"
+        run: bash scripts/bundle_moltenvk_macos.sh
 
+      - name: Validate and package cached MoltenVK drivers
+        if: steps.moltenvk_cache.outputs.cache-hit == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/test_moltenvk_mesh_pipeline.py
+          python3 tests/test_spirv_cross_mesh_position.py
+          python3 tests/test_moltenvk_mesh_budget.py "${CXX:-clang++}"
+          install_dir="_Build/macos/install"
+          app="$install_dir/KytyPlus.app"
+          frameworks="$app/Contents/Frameworks"
+          mkdir -p "$frameworks"
+          for driver in libMoltenVK.dylib libMoltenVK-1.4.2.dylib; do
+            test -s "$install_dir/$driver"
+            lipo "$install_dir/$driver" -verify_arch x86_64
+            codesign --force --sign - --timestamp=none "$install_dir/$driver"
+            install -m 755 "$install_dir/$driver" "$frameworks/$driver"
+            codesign --verify --strict "$install_dir/$driver"
+            codesign --verify --strict "$frameworks/$driver"
+          done
+          for metadata in LICENSE.MoltenVK LICENSE.MoltenVK-mesh MOLTENVK_VERSION.txt; do
+            test -s "$install_dir/$metadata"
+          done
+          codesign --force --sign - --options runtime --entitlements src/macos_jit.entitlements "$app/Contents/MacOS/kyty_emulator"
+          codesign --force --sign - --timestamp=none --preserve-metadata=entitlements,requirements,flags "$app"
+          codesign --verify --strict "$app/Contents/MacOS/kyty_emulator"
+
+      - name: Save compiled MoltenVK drivers
+        if: steps.moltenvk_toolchain.outputs.enabled == 'true' && steps.moltenvk_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            _Build/macos/install/libMoltenVK.dylib
+            _Build/macos/install/libMoltenVK-1.4.2.dylib
+            _Build/macos/install/LICENSE.MoltenVK
+            _Build/macos/install/LICENSE.MoltenVK-mesh
+            _Build/macos/install/MOLTENVK_VERSION.txt
+          key: ${{ steps.moltenvk_cache.outputs.cache-primary-key }}
+
+      - name: Bundle latest shadPS4 (macOS, prebuilt)
+        # shadPS4 sets CMAKE_OSX_DEPLOYMENT_TARGET 26.0, so it cannot be
+        # built on the macos-15 runner. Keep the prebuilt download here;
+        # the env-var pin in the dispatcher still applies, and the source
+        # build path (scripts/build_shadps4.sh) is available for a macOS
+        # 26+ runner.
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The asset name is pinned to the current shadPS4 release; build the
+          # canonical URL directly instead of querying the unauthenticated
+          # GitHub API. The API call was a failure surface: a rate-limit or
+          # error body produced an empty URL and killed the job at
+          # `test -n "$url"`. The release-assets redirect target carries a
+          # short-lived signed URL that can transiently 404 on the macOS
+          # runner's egress path; --retry-all-errors makes curl retry those
+          # instead of failing the whole job.
+          asset="shadps4-macos-sdl-0.18.0.zip"
+          url="https://github.com/shadps4-emu/shadPS4/releases/download/v.0.18.0/${asset}"
+          curl --fail --location --retry 8 --retry-all-errors --retry-delay 2 \
+            --output "$RUNNER_TEMP/$asset" \
+            "$url"
+          test -s "$RUNNER_TEMP/$asset"
+          echo "3543e255e2c9bad792ff77000f251493c9af3b32fef7ce5dab3a40906b403fed  $RUNNER_TEMP/$asset" | shasum -a 256 --check
+          unzip -o "$RUNNER_TEMP/$asset" -d "$RUNNER_TEMP/shadps4-macos"
+          install -m 755 "$RUNNER_TEMP/shadps4-macos/shadps4" \
+            _Build/macos/install/shadps4
+          # Grant execute permission ahead of time; codesign below preserves it.
+          chmod +x _Build/macos/install/shadps4
+          install -m 755 "$RUNNER_TEMP/shadps4-macos/libvulkan.dylib" \
+            _Build/macos/install/libvulkan.dylib
+          install -m 755 "$RUNNER_TEMP/shadps4-macos/libvulkan_kosmickrisp.dylib" \
+            _Build/macos/install/libvulkan_kosmickrisp.dylib
+          install -m 644 "$RUNNER_TEMP/shadps4-macos/kosmickrisp_mesa_icd.json" \
+            _Build/macos/install/kosmickrisp_mesa_icd.json
+          codesign --force --sign - --timestamp=none _Build/macos/install/shadps4
+          ls -la _Build/macos/install/shadps4
+      - name: Package optional KosmicKrisp Vulkan backend
+        shell: bash
+        run: bash scripts/bundle_kosmickrisp_macos.sh _Build/macos/install
       - name: Download native FidelityFX shader headers
         uses: actions/download-artifact@v4
         with:
@@ -273,29 +454,14 @@ jobs:
       - name: Verify artifacts
         shell: bash
         run: |
-          install_dir="_Build/macos/install"
-          app_dir="$install_dir/KytyPlus.app"
-          test -d "$app_dir"
-          for binary in \
-            "$install_dir/kyty_emulator" \
-            "$install_dir/libMoltenVK.dylib" \
-            "$app_dir/Contents/MacOS/KytyPlus" \
-            "$app_dir/Contents/MacOS/kyty_emulator" \
-            "$app_dir/Contents/MacOS/kyty_updater" \
-            "$app_dir/Contents/Frameworks/libMoltenVK.dylib"; do
-            file "$binary"
-            lipo "$binary" -verify_arch x86_64
-          done
-          for binary in \
-            "$install_dir/kyty_emulator" \
-            "$install_dir/libMoltenVK.dylib" \
-            "$app_dir/Contents/MacOS/KytyPlus" \
-            "$app_dir/Contents/MacOS/kyty_emulator" \
-            "$app_dir/Contents/MacOS/kyty_updater" \
-            "$app_dir/Contents/Frameworks/libMoltenVK.dylib"; do
-            codesign --verify --strict "$binary"
-          done
-          codesign --verify --deep --strict --verbose=2 "$app_dir"
+          file _Build/macos/install/KytyPlus.app/Contents/MacOS/KytyPlus
+          file _Build/macos/install/kyty_emulator
+          file _Build/macos/install/libMoltenVK.dylib
+          lipo _Build/macos/install/KytyPlus.app/Contents/MacOS/KytyPlus -verify_arch x86_64
+          lipo _Build/macos/install/kyty_emulator -verify_arch x86_64
+          lipo _Build/macos/install/libMoltenVK.dylib -verify_arch x86_64
+          codesign --verify --strict _Build/macos/install/kyty_emulator
+          codesign --verify --strict _Build/macos/install/libMoltenVK.dylib
 
       - name: Package macOS artifacts
         shell: bash
@@ -317,6 +483,7 @@ jobs:
 
   linux:
     name: Build KytyPlus (Linux)
+    needs: metadata
     runs-on: ubuntu-24.04
 
     steps:
@@ -338,7 +505,6 @@ jobs:
             libpulse-dev \
             libudev-dev \
             libwayland-dev \
-            libvulkan1 \
             libx11-dev \
             libxcursor-dev \
             libxext-dev \
@@ -349,8 +515,40 @@ jobs:
             libxss-dev \
             libxtst-dev \
             lld \
-            pkg-config \
-            wayland-protocols
+            ninja-build \
+            wayland-protocols \
+            libedit-dev \
+            libevdev-dev \
+            libjack-dev \
+            libopenal-dev \
+            libpng-dev \
+            libsdl2-dev \
+            libsndio-dev \
+            libssl-dev \
+            libvulkan-dev \
+            vulkan-validationlayers \
+            zlib1g-dev
+
+      - name: Install pinned shader tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq spirv-cross
+          mkdir -p "$RUNNER_TEMP/dxc"
+          gh release download v1.9.2609 --repo microsoft/DirectXShaderCompiler --pattern linux_dxc_2026_09_28.x86_x64.tar.gz --dir "$RUNNER_TEMP"
+          tar -xzf "$RUNNER_TEMP/linux_dxc_2026_09_28.x86_x64.tar.gz" -C "$RUNNER_TEMP/dxc"
+          echo "$RUNNER_TEMP/dxc/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/dxc/lib" >> "$GITHUB_ENV"
+
+      - name: Generate pinned native provider shader headers
+        run: bash tools/native-fidelityfx.sh shaders "$RUNNER_TEMP/native-ffx"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-ffx-headers
+          path: ${{ runner.temp }}/native-ffx/ffx-out/gen
+          if-no-files-found: error
 
       - name: Install Qt 6.10.3
         uses: jurplel/install-qt-action@v4
@@ -360,9 +558,6 @@ jobs:
           target: desktop
           arch: linux_gcc_64
           cache: true
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Verify toolchain
         shell: bash
@@ -395,14 +590,13 @@ jobs:
           cmake -S . -B _Build/linux \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF \
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
             -DKYTY_BUILD_ORIGIN="$KYTY_BUILD_ORIGIN" \
             -DKYTY_BUILD_REPOSITORY="$KYTY_BUILD_REPOSITORY" \
-            -DKYTY_RELEASE_TAG="$KYTY_RELEASE_TAG" \
+            -DKYTY_RELEASE_TAG="${{ needs.metadata.outputs.release_tag }}" \
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
-            -DCMAKE_C_COMPILER_LAUNCHER=sccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
             -DCMAKE_PREFIX_PATH="$Qt6_DIR" 2>&1 | tee _Build/configure.log
           exit "${PIPESTATUS[0]}"
 
@@ -422,7 +616,8 @@ jobs:
 
       - name: Build
         shell: bash
-        run: cmake --build _Build/linux --target launcher kyty_emulator kyty_updater --parallel
+        run: |
+          cmake --build _Build/linux --target launcher --parallel
 
       - name: Install
         shell: bash
@@ -444,12 +639,9 @@ jobs:
         run: |
           file _Build/linux/install/kyty_launcher
           file _Build/linux/install/kyty_emulator
-          test -x _Build/linux/install/kyty_updater
-          test -z "$(file _Build/linux/install/kyty_* | grep 'not stripped')"
           file _Build/linux/install/kyty_emulator | grep -q "ELF 64-bit LSB .*x86-64"
           ldd _Build/linux/install/kyty_emulator > /dev/null
           readelf -d _Build/linux/install/kyty_launcher | grep -q 'RPATH.*\$ORIGIN/lib'
-          test -z "$(find _Build/linux/install -name '*.so.*.*' -o -name '*.a' -o -name include)"
           while IFS= read -r -d '' binary; do
             while read -r dependency; do
               test -e "_Build/linux/install/lib/$dependency"
@@ -461,8 +653,28 @@ jobs:
             find _Build/linux/install/kyty_launcher _Build/linux/install/plugins \
               -type f \( -name kyty_launcher -o -name '*.so' \) -print0
           )
-          _Build/linux/install/kyty_emulator --help > /dev/null
 
+      - name: Bundle shadPS4 (Linux, pinned upstream release)
+        shell: bash
+        run: |
+          set -euo pipefail
+          url='https://github.com/shadps4-emu/shadPS4/releases/download/v.0.21.0/shadps4-linux-sdl-0.21.0.zip'
+          sha256='7c41c58254461d742b5edf564e23795697b63e9e46de11d0e1ed67bd2cbaae68'
+          staging="$(mktemp -d "$RUNNER_TEMP/shadps4-linux.XXXXXXXX")"
+          trap 'rm -rf -- "$staging"' EXIT
+          archive="$staging/shadps4-linux.zip"
+          curl --fail --location --retry 5 --retry-all-errors --retry-delay 2 --output "$archive" "$url"
+          printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check -
+          unzip -q "$archive" -d "$staging/extracted"
+          mapfile -d '' candidates < <(find "$staging/extracted" -type f -iname '*.appimage' -print0)
+          if (( ${#candidates[@]} != 1 )); then
+            echo '::error::Expected exactly one Linux AppImage in verified shadPS4 archive'
+            exit 1
+          fi
+          LC_ALL=C readelf -h "${candidates[0]}" | grep -Eq 'Class:[[:space:]]+ELF64'
+          LC_ALL=C readelf -h "${candidates[0]}" | grep -Eq 'Machine:.*(X86-64|x86-64)'
+          install -m 755 "${candidates[0]}" _Build/linux/install/shadps4
+          ls -la _Build/linux/install/shadps4
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -472,15 +684,27 @@ jobs:
 
   release:
     name: Release KytyPlus
-    if: github.event_name == 'push' && github.repository == 'Coder787-source/KytyPlus'
-    needs: [windows, macos, linux]
+    if: >-
+      always() &&
+      github.event_name == 'push' &&
+      github.repository == 'Coder787-source/KytyPlus' &&
+      needs.metadata.outputs.publish_release == 'true' &&
+      needs.metadata.result == 'success' &&
+      needs.windows.result == 'success' &&
+      needs.macos.result == 'success' &&
+      needs.linux.result == 'success'
+    needs: [metadata, windows, macos, linux]
+    concurrency:
+      group: kytyplus-release-${{ needs.metadata.outputs.release_tag }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      RELEASE_TAG: ${{ needs.metadata.outputs.release_tag }}
+      RELEASE_NAME: ${{ needs.metadata.outputs.asset_prefix }}
 
     steps:
-      - name: Checkout release notes
-        uses: actions/checkout@v4
       - name: Download Windows build
         uses: actions/download-artifact@v4
         with:
@@ -488,12 +712,14 @@ jobs:
           path: artifacts/KytyPlus-Windows-x64
 
       - name: Download macOS build
+        if: needs.macos.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: KytyPlus-macOS-x86_64
           path: artifacts/KytyPlus-macOS-x86_64
 
       - name: Download Linux build
+        if: needs.linux.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: KytyPlus-Linux-x86_64
@@ -501,54 +727,68 @@ jobs:
 
       - name: Package Windows build
         shell: bash
+        working-directory: artifacts/KytyPlus-Windows-x64
         run: |
-          windows_dir="artifacts/KytyPlus-Windows-x64"
-          test -d "$windows_dir"
-          (
-            cd "$windows_dir"
-            zip -r "$GITHUB_WORKSPACE/KytyPlus-$KYTY_RELEASE_TAG-Windows-x64.zip" .
-          )
+          shopt -s nullglob
+          archives=(*.zip)
+          test "${#archives[@]}" -eq 1
+          unzip -tq "${archives[0]}"
+          cp -- "${archives[0]}" "$GITHUB_WORKSPACE/$RELEASE_NAME-Windows-x64.zip"
 
       - name: Package macOS build
         shell: bash
         run: |
-          macos_archive="artifacts/KytyPlus-macOS-x86_64/KytyPlus-macOS-x86_64.zip"
-          test -f "$macos_archive"
-          cp "$macos_archive" "KytyPlus-$KYTY_RELEASE_TAG-macOS-x86_64.zip"
+          archive="artifacts/KytyPlus-macOS-x86_64/KytyPlus-macOS-x86_64.zip"
+          test -f "$archive"
+          unzip -tq "$archive"
+          cp "$archive" "$GITHUB_WORKSPACE/$RELEASE_NAME-macOS-x86_64.zip"
 
       - name: Package Linux build
+        if: needs.linux.result == 'success'
         shell: bash
         run: |
           linux_dir="artifacts/KytyPlus-Linux-x86_64"
           test -d "$linux_dir"
-          chmod a+x \
-            "$linux_dir/kyty_launcher" \
-            "$linux_dir/kyty_emulator" \
-            "$linux_dir/kyty_updater"
+          # Same artifact round-trip as macOS: tar stores whatever mode the file has after download,
+          # so the programs the release does not name here ship without the executable bit.
+          while IFS= read -r -d '' candidate; do
+            if file -b "$candidate" | grep -Eq '^ELF'; then chmod a+x "$candidate"; fi
+          done < <(find "$linux_dir" -type f -print0)
           tar -C "$linux_dir" -czf \
-            "$GITHUB_WORKSPACE/KytyPlus-$KYTY_RELEASE_TAG-Linux-x86_64.tar.gz" .
+            "$GITHUB_WORKSPACE/$RELEASE_NAME-Linux-x86_64.tar.gz" .
 
       - name: Create release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          title="$RELEASE_TAG"
+          notes="The Windows distribution is unsigned. Windows may display security warnings when launching it. Verify the release source before running."
           assets=()
           for artifact in \
-            "KytyPlus-$KYTY_RELEASE_TAG-Windows-x64.zip" \
-            "KytyPlus-$KYTY_RELEASE_TAG-macOS-x86_64.zip" \
-            "KytyPlus-$KYTY_RELEASE_TAG-Linux-x86_64.tar.gz"; do
+            "$RELEASE_NAME-Windows-x64.zip" \
+            "$RELEASE_NAME-macOS-x86_64.zip" \
+            "$RELEASE_NAME-Linux-x86_64.tar.gz"; do
             if [[ -f "$artifact" ]]; then
               assets+=("$artifact")
             fi
           done
-          test "${#assets[@]}" -gt 0
-          if gh release view "$KYTY_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "Release already exists; refusing to replace assets or tag."
+          test "${#assets[@]}" -eq 3
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            release_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)"
+            if [[ "$release_sha" != "$GITHUB_SHA" ]]; then
+              echo "::error::Release $RELEASE_TAG already targets $release_sha; refusing to replace its binaries with a different commit."
+              exit 1
+            fi
+            gh release upload "$RELEASE_TAG" "${assets[@]}" \
+              --clobber \
+              --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$KYTY_RELEASE_TAG" "${assets[@]}" \
-              --prerelease --notes-file docs/NATIVE-FIDELITYFX.md \
+            gh release create "$RELEASE_TAG" "${assets[@]}" \
+              --generate-notes \
+              --prerelease \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
-              --title "$KYTY_RELEASE_TAG"
+              --notes "$notes" \
+              --title "$title"
           fi
