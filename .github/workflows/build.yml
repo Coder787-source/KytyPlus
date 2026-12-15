@@ -12,7 +12,7 @@ env:
   KYTY_BUILD_REPOSITORY: ${{ github.repository }}
   # One-shot automatic release from main. Later versions require a new opt-in.
   # A pushed vN.M tag remains an explicit release request.
-  KYTY_PUBLISH_RELEASE: 'v7.3.1'
+  KYTY_PUBLISH_RELEASE: 'v7.4'
 
 jobs:
   metadata:
@@ -759,6 +759,11 @@ jobs:
           if [[ "$RELEASE_TAG" == v7.3 || "$RELEASE_TAG" == v7.3.1 ]]; then
             notes="$(cat "release-notes-$RELEASE_TAG.md")"$'\n\n'"$notes"
           fi
+          note_args=(--generate-notes)
+          if [[ "$RELEASE_TAG" == v7.4 ]]; then
+            notes=""
+            note_args=()
+          fi
           assets=()
           for artifact in \
             "$RELEASE_NAME-Windows-x64.zip" \
@@ -779,8 +784,7 @@ jobs:
               --clobber \
               --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$RELEASE_TAG" "${assets[@]}" \
-              --generate-notes \
+            gh release create "$RELEASE_TAG" "${assets[@]}" "${note_args[@]}" \
               --prerelease \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \

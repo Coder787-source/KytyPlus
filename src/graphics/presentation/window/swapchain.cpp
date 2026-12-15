@@ -1,6 +1,7 @@
 #include "common/assert.h"
 #include "common/common.h"
 #include "common/hangWatchdog.h"
+#include "common/kytyEvents.h"
 #include "common/debugCounters.h"
 #include "common/emulatorConfig.h"
 #include "common/logging/log.h"
@@ -28,6 +29,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <optional>
@@ -41,6 +43,29 @@
 // IWYU pragma: no_include <intrin.h>
 
 namespace Libs::Graphics {
+
+namespace {
+// Called under the present mutex, only after successful main-bus presentation.
+// Use the guest log's time origin; generated frames are counted independently.
+void RecordNativeMainPresent(const WindowLoopState& loop) {
+	static FILE* const output = []() -> FILE* {
+		const auto* path = std::getenv("KYTY_NATIVE_PRESENT_CSV");
+		if (path == nullptr || *path == '\0') return nullptr;
+		auto* file = std::fopen(path, "w");
+		if (file != nullptr) {
+			std::fputs("guest_seconds,native_total,generated_total,fg_requested\n", file);
+		}
+		return file;
+	}();
+	if (output == nullptr) return;
+	const auto native = loop.native_main_frames.load(std::memory_order_relaxed);
+	std::fprintf(output, "%.3f,%llu,%llu,%d\n", KytyEvents::Seconds(),
+	             static_cast<unsigned long long>(native),
+	             static_cast<unsigned long long>(loop.generated_frames.load(std::memory_order_relaxed)),
+	             FrameGenerationRequested() ? 1 : 0);
+	if ((native & 31u) == 0) std::fflush(output);
+}
+} // namespace
 
 struct Presenter::Frame {
 	VulkanImage   image;
@@ -1575,6 +1600,7 @@ void Presenter::Present(std::span<const Layer> layers) {
 	if (FrameGenerationRequested() && new_main) {
 		if (m_impl->GenerateAndPresent()) {
 			m_impl->window.loop.native_main_frames.fetch_add(1, std::memory_order_relaxed);
+			RecordNativeMainPresent(m_impl->window.loop);
 			return;
 		}
 	} else if (m_impl->frame_generation) {
@@ -1588,8 +1614,10 @@ void Presenter::Present(std::span<const Layer> layers) {
 			m_impl->frame_generation->Invalidate();
 		}
 	}
-	if (m_impl->Present() && new_main)
+	if (m_impl->Present() && new_main) {
 		m_impl->window.loop.native_main_frames.fetch_add(1, std::memory_order_relaxed);
+		RecordNativeMainPresent(m_impl->window.loop);
+	}
 }
 
 void Presenter::ClearLayer(int bus) {
