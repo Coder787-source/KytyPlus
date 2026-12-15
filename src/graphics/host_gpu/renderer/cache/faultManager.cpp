@@ -54,9 +54,9 @@ uint32_t FaultScanWords() {
 
 // KYTY_FAULT_SCAN_MAPPED=1 (live, default 0): fault_buffer_process.comp scans only the bitmap words of
 // pages inside guest GPU mappings (RenderContext's mapped ranges), one vkCmdDispatchBase per run of
-// 64-invocation groups (8192 pages, 128 MiB each) that holds mapped memory, instead of the whole
+// 64-invocation groups (8192 or 32768 pages) that holds mapped memory, instead of the whole
 // 1 TiB bitmap. Faults are taken only inside mappings (FindBuffer of the page); bits of unmapped
-// pages stay set and are scanned once the range is mapped. Only with KYTY_FAULT_SCAN_WORDS=4.
+// pages stay set and are scanned once the range is mapped. Supports both scan widths.
 Live::Switch g_fault_scan_mapped("KYTY_FAULT_SCAN_MAPPED", Live::ParseDefaultOff);
 
 } // namespace
@@ -170,8 +170,8 @@ void FaultManager::ProcessFaultBuffer(const std::vector<std::pair<uint64_t, uint
 	const auto num_workgroups = (num_threads + 63) / 64;
 	// KYTY_FAULT_SCAN_MAPPED: runs of groups over the mapped pages (one group: 64 x 128 pages).
 	std::vector<std::pair<uint32_t, uint32_t>> runs;
-	if (g_fault_scan_mapped.Get() != 0 && FaultScanWords() == 4 && !mappings.empty()) {
-		constexpr uint64_t GroupPages = 64u * 128u;
+	if (g_fault_scan_mapped.Get() != 0 && !mappings.empty()) {
+		const uint64_t GroupPages = 64ull * 32u * FaultScanWords();
 		for (const auto& [begin, end]: mappings) {
 			if (end <= begin) continue;
 			const uint64_t first = (begin >> BufferCache::CACHING_PAGEBITS) / GroupPages;
@@ -179,13 +179,19 @@ void FaultManager::ProcessFaultBuffer(const std::vector<std::pair<uint64_t, uint
 			const auto     g0    = static_cast<uint32_t>(std::min<uint64_t>(first, num_workgroups));
 			const auto     g1    = static_cast<uint32_t>(std::min<uint64_t>(last, num_workgroups));
 			if (g1 <= g0) continue;
-			if (!runs.empty() && g0 <= runs.back().second) {
-				runs.back().second = std::max(runs.back().second, g1);
+			runs.emplace_back(g0, g1);
+		}
+		// Sort before merging, even when mappings are supplied out of order.
+		std::sort(runs.begin(), runs.end());
+		size_t merged = 0;
+		for (const auto run: runs) {
+			if (merged != 0 && run.first <= runs[merged - 1].second) {
+				runs[merged - 1].second = std::max(runs[merged - 1].second, run.second);
 			} else {
-				runs.emplace_back(g0, g1);
+				runs[merged++] = run;
 			}
 		}
-		std::sort(runs.begin(), runs.end());
+		runs.resize(merged);
 		if (m_fault_process_pipeline_base == nullptr && !runs.empty()) {
 			const uint32_t                   scan_words = FaultScanWords();
 			const vk::SpecializationMapEntry scan_entry {0, 0, sizeof(uint32_t)};

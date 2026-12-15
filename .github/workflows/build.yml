@@ -12,7 +12,7 @@ env:
   KYTY_BUILD_REPOSITORY: ${{ github.repository }}
   # One-shot automatic release from main. Later versions require a new opt-in.
   # A pushed vN.M tag remains an explicit release request.
-  KYTY_PUBLISH_RELEASE: 'v7.2.1'
+  KYTY_PUBLISH_RELEASE: ''
 
 jobs:
   metadata:
@@ -670,6 +670,7 @@ jobs:
       github.event_name == 'push' &&
       github.repository == 'Coder787-source/KytyPlus' &&
       needs.metadata.outputs.publish_release == 'true' &&
+      github.ref != 'refs/tags/v7.4' &&
       needs.metadata.result == 'success' &&
       needs.windows.result == 'success' &&
       needs.macos.result == 'success' &&

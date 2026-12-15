@@ -3133,6 +3133,8 @@ add_custom_target(kyty_trophy_sound
 	VERBATIM)
 add_dependencies(kyty_emulator kyty_trophy_sound)
 install(FILES "${KYTY_TROPHY_UNLOCK_SOUND}" DESTINATION assets/sounds)
+file(GLOB KYTY_WORKING_PRESETS "${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset*.json")
+install(FILES ${KYTY_WORKING_PRESETS} DESTINATION .)
 # Shader lists shipped with the release (KYTY_PIPELINE_LIST, docs/EXPERIMENTAL.md): the
 # emulator and the launcher's Precompile button look for PipelineLists/<title>.kyplst next to the
 # emulator. Keys and hashes only, no game code (kyty_pipeline_list verify).

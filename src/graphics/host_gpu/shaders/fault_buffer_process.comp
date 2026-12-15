@@ -23,11 +23,11 @@ layout(std430, binding = 1) buffer output_buf32 {
     uint download_buffer32[];
 };
 
-// KYTY_FAULT_SCAN_WORDS=16: four uvec4s per invocation.
+// KYTY_FAULT_SCAN_WORDS=16: four uvec4s per invocation, contiguous by workgroup; dispatchBase uses the absolute workgroup ID.
 void ScanSixteen() {
-    const uint invocations = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    const uint vectors_per_group = gl_WorkGroupSize.x * (WORDS_PER_INVOCATION / 4u);
     for (uint pass = 0u; pass < WORDS_PER_INVOCATION / 4u; ++pass) {
-        const uint  vec   = pass * invocations + gl_GlobalInvocationID.x;
+        const uint vec = gl_WorkGroupID.x * vectors_per_group + pass * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
         const uvec4 words = fault_buffer[vec];
         if (all(equal(words, uvec4(0u)))) {
             continue;
