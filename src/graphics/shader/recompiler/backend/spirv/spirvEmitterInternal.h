@@ -30,6 +30,15 @@
 
 namespace Libs::Graphics::ShaderRecompiler::Spirv::Emitter {
 
+// Split only independent bitwise updates whose old value is dead. These are atomic per
+// dword, not as a pair. A racing reader of the entire qword can observe an intermediate value.
+inline bool SplitBufferAtomic64(const IR::Inst& inst) {
+	using Op = IR::ValueOpcode;
+	const auto op = inst.GetOpcode();
+	return !GetHostBufferInt64Atomics() && !inst.HasUses() &&
+	       (op == Op::BufferAtomicAnd64 || op == Op::BufferAtomicOr64 || op == Op::BufferAtomicXor64);
+}
+
 struct InputBinding : IR::StageInput {
 	uint32_t variable_id = 0;
 };

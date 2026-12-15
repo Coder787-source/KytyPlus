@@ -19,6 +19,9 @@
 #include "graphics/presentation/openxrHeadset.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/fsr31FrameGeneration.h"
+#include "graphics/presentation/fsr31InputCapture.h"
+#include "graphics/presentation/fsrUpscaler.h"
+#include <string_view>
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/videoOut.h"
@@ -45,6 +48,19 @@
 namespace Libs::Graphics {
 
 namespace {
+enum class Upscaling { Off, Spatial, Temporal };
+
+Upscaling RequestedUpscaling() {
+	static const auto method = [] {
+		const char* value = std::getenv("KYTY_UPSCALER");
+		if (!value) return Upscaling::Off;
+		if (std::string_view(value) == "fsr31") return Upscaling::Temporal;
+		if (std::string_view(value) == "fsr1") return Upscaling::Spatial;
+		return Upscaling::Off;
+	}();
+	return method;
+}
+
 // Called under the present mutex, only after successful main-bus presentation.
 // Use the guest log's time origin; generated frames are counted independently.
 void RecordNativeMainPresent(const WindowLoopState& loop) {
@@ -75,6 +91,7 @@ struct Presenter::Frame {
 	bool          hdr          = false;
 	bool          blank        = false;
 	bool          headset      = false;
+	bool          temporal     = false;
 
 	void Configure(GraphicContext& graphics, vk::Extent2D extent, vk::Format format);
 	void Transit(vk::CommandBuffer command, vk::ImageLayout layout, vk::AccessFlags2 access);
@@ -326,6 +343,10 @@ private:
 	std::vector<vk::ImageView>     m_image_views;
 	std::vector<vk::Semaphore>     m_image_acquired;
 	std::vector<vk::Semaphore>     m_render_complete;
+	// One instance per retired acquire slot, so descriptors and uniform buffers are never
+	// updated while a previously submitted frame can still read them.
+	std::vector<std::unique_ptr<FsrUpscaler>> m_spatial;
+	std::vector<bool> m_spatial_failed;
 	std::vector<uint64_t>          m_frame_ticks;
 	std::unique_ptr<SystemOverlay> m_system_overlay;
 	vk::DescriptorSetLayout        m_overlay_descriptors = nullptr;
@@ -404,6 +425,8 @@ struct Presenter::Impl {
 	Swapchain             swapchain;
 	CommandScheduler      present_scheduler;
 	FramePool             frames;
+	Fsr31InputCapture temporal_capture;
+	Fsr31Upscaler temporal_upscaler;
 	std::unique_ptr<Fsr31FrameGeneration> frame_generation;
 	Frame                 generated;
 	uint64_t              generation_tick = 0;
@@ -603,6 +626,8 @@ void Swapchain::Create() {
 	m_image_acquired.resize(m_images.size());
 	m_render_complete.resize(m_images.size());
 	m_frame_ticks.assign(m_images.size(), 0);
+	m_spatial.resize(m_images.size());
+	m_spatial_failed.assign(m_images.size(), false);
 	for (size_t i = 0; i < m_images.size(); i++) {
 		RequireVulkanSuccess(
 		    graphics.device.createSemaphore(&semaphore_info, nullptr, &m_image_acquired[i]),
@@ -645,6 +670,8 @@ void Swapchain::Destroy() {
 	m_overlay_descriptors = nullptr;
 	m_overlay_sampler     = nullptr;
 	m_filter.Release(graphics.device);
+	m_spatial.clear();
+	m_spatial_failed.clear();
 
 	for (const auto semaphore: m_image_acquired) {
 		if (semaphore != nullptr) {
@@ -1225,10 +1252,40 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame* 
 			                           &after_clear);
 		}
 	}
+	bool spatial = false;
+	if (!filtered && source && !source->hdr && !source->blank && !source->headset &&
+	    !source->temporal && !m_hdr_active && RequestedUpscaling() != Upscaling::Off &&
+	    game_rect.extent == m_extent && source_extent.width <= m_extent.width &&
+	    source_extent.height <= m_extent.height && source_extent != m_extent &&
+	    !m_spatial_failed[m_frame_index]) {
+		auto& fsr = m_spatial[m_frame_index];
+		if (!fsr) {
+			fsr = std::make_unique<FsrUpscaler>();
+			if (!fsr->Create(m_window.graphic_ctx)) fsr.reset();
+		}
+		if (fsr && !source->view) {
+			vk::ImageViewCreateInfo view {};
+			view.image = source->image.image;
+			view.viewType = vk::ImageViewType::e2D;
+			view.format = source->image.format;
+			view.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+			if (m_window.graphic_ctx.device.createImageView(&view, nullptr, &source->view) !=
+			    vk::Result::eSuccess) source->view = nullptr;
+		}
+		spatial = fsr && source->view && fsr->Dispatch(
+		    vk_command, source->image, source->view, m_images[m_image_index], m_format,
+		    source_extent.width, source_extent.height, m_extent.width, m_extent.height,
+		    m_extent.width, m_extent.height, 0.2f);
+		if (!spatial) {
+			fsr.reset();
+			m_spatial_failed[m_frame_index] = true;
+			Log::WriteToConsoleAndLog("FSR spatial pass unavailable, using normal presentation.\n");
+		}
+	}
 	if (filtered) {
 		m_filter.Record(m_window.graphic_ctx.device, vk_command, source->view, 0, source_extent,
 		                m_image_views[m_image_index], m_format, m_extent, pq_to_sdr);
-	} else if (source != nullptr) {
+	} else if (source != nullptr && !spatial) {
 		vk::ImageBlit region {};
 		region.srcSubresource.aspectMask     = vk::ImageAspectFlagBits::eColor;
 		region.srcSubresource.mipLevel       = 0;
@@ -1505,7 +1562,64 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 	frame->blank = false;
 	frame->headset = headset;
 	RenderLockGuard   render_lock(m_impl->renderer.GetMutex());
-	auto&             image = m_impl->ResolveSurface(info);
+	frame->temporal = false;
+	if (RequestedUpscaling() == Upscaling::Temporal && !hdr && !headset) {
+		auto& capture = m_impl->temporal_capture;
+		auto& upscaler = m_impl->temporal_upscaler;
+		auto temporal = capture.Enabled() && upscaler.CanAttempt()
+		                    ? capture.Capture(buffer, m_impl->renderer.GetTextureCache(), info)
+		                    : std::nullopt;
+		const auto result = temporal ? upscaler.Dispatch(buffer, *temporal, 0.2f)
+		                             : Fsr31Upscaler::Result::Unavailable;
+		if (result == Fsr31Upscaler::Result::DispatchError) capture.Disable();
+		if (result == Fsr31Upscaler::Result::Success) {
+			auto& output = *temporal->output;
+			frame->temporal = true;
+			frame->Configure(m_impl->window.graphic_ctx, {output.extent.width, output.extent.height}, output.format);
+			auto command = buffer.Handle();
+			frame->Transit(command, vk::ImageLayout::eTransferDstOptimal, vk::AccessFlagBits2::eTransferWrite);
+			vk::ImageMemoryBarrier2 barrier {};
+			barrier.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands;
+			barrier.srcAccessMask = vk::AccessFlagBits2::eMemoryWrite;
+			barrier.dstStageMask = vk::PipelineStageFlagBits2::eTransfer;
+			barrier.dstAccessMask = vk::AccessFlagBits2::eTransferRead;
+			barrier.oldLayout = vk::ImageLayout::eGeneral;
+			barrier.newLayout = vk::ImageLayout::eTransferSrcOptimal;
+			barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			barrier.image = output.image;
+			barrier.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+			vk::DependencyInfo dependency {};
+			dependency.imageMemoryBarrierCount = 1;
+			dependency.pImageMemoryBarriers = &barrier;
+			command.pipelineBarrier2(dependency);
+			vk::ImageCopy copy {};
+			copy.srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+			copy.dstSubresource = copy.srcSubresource;
+			copy.extent = output.extent;
+			command.copyImage(output.image, vk::ImageLayout::eTransferSrcOptimal, frame->image.image,
+			                  vk::ImageLayout::eTransferDstOptimal, copy);
+			barrier.srcStageMask = vk::PipelineStageFlagBits2::eTransfer;
+			barrier.srcAccessMask = vk::AccessFlagBits2::eTransferRead;
+			barrier.dstStageMask = vk::PipelineStageFlagBits2::eAllCommands;
+			barrier.dstAccessMask = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite;
+			barrier.oldLayout = vk::ImageLayout::eTransferSrcOptimal;
+			barrier.newLayout = vk::ImageLayout::eGeneral;
+			command.pipelineBarrier2(dependency);
+			output.state = {barrier.dstStageMask, barrier.dstAccessMask, barrier.newLayout};
+			FrameDump(m_impl->renderer, buffer, *frame);
+			static std::atomic_flag logged = ATOMIC_FLAG_INIT;
+			if (!logged.test_and_set()) Log::WriteToConsoleAndLog("FSR 3.1 temporal dispatch active.\n");
+			return *frame;
+		}
+		upscaler.InvalidateHistory();
+		static std::atomic_flag warned = ATOMIC_FLAG_INIT;
+		if (!warned.test_and_set()) {
+			Log::WriteToConsoleAndLog("FSR 3.1 temporal inputs or provider unavailable. "
+			                          "Using spatial scaling for eligible SDR upscales, otherwise normal presentation.\n");
+		}
+	}
+	auto& image = m_impl->ResolveSurface(info);
 	if (image.backing.format == vk::Format::eUndefined) {
 		EXIT("unsupported presentation source, image=%p\n", static_cast<const void*>(&image));
 	}
@@ -1642,6 +1756,12 @@ bool Presenter::Impl::GenerateAndPresent() {
 #else
 	const bool supported_vendor = vendor == 0x1002;
 #endif
+	if (!supported_vendor) {
+		static std::atomic_flag warned = ATOMIC_FLAG_INIT;
+		if (!warned.test_and_set()) {
+			Log::WriteToConsoleAndLog("FSR frame generation unavailable on this GPU. Upscaling is independent.\n");
+		}
+	}
 	if (!supported_vendor ||
 	    !native || native->blank || native->hdr || native->headset ||
 	    layers[1].frame || overlay.active || swapchain.IsMinimized() ||

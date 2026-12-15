@@ -54,6 +54,9 @@ bool SrtUniformEnabled();
 // guest qword at binding byte 8i. Off: DWORDX2 pairs through bound V#s keep the dword path (pairs
 // through BDA check the host address itself). The device layer sets this once.
 void SetHostBufferPairAtomics(bool supported);
+// Independent of the descriptor alignment required by the optional DWORDX2 optimization.
+void SetHostBufferInt64Atomics(bool supported);
+bool GetHostBufferInt64Atomics();
 bool GetHostBufferPairAtomics();
 // KYTY_MESH_LAYER=drop|amd (default keep; GT7 fork 67d59fe29, issue 21 there): AMD's Windows driver
 // crashed making every pipeline whose mesh shader writes the per-primitive Layer output (RX 6950 XT,

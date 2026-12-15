@@ -602,6 +602,14 @@ static QStringList SetupEmulatorProcess(QProcess* process, const QString& interp
 	{
 		auto environment = process->processEnvironment();
 		info.ApplyFastGpuSync(environment);
+		if (info.upscaler_method != Configuration::UpscalerMethod::Off) {
+			environment.insert(QStringLiteral("KYTY_UPSCALER"),
+			                   info.upscaler_method == Configuration::UpscalerMethod::Fsr31
+			                       ? QStringLiteral("fsr31") : QStringLiteral("fsr1"));
+		}
+		if (info.fsr_frame_generation) {
+			environment.insert(QStringLiteral("KYTY_FSR3_FG"), QStringLiteral("1"));
+		}
 		process->setProcessEnvironment(environment);
 	}
 	// The per-game "smooth frametime fix" checkbox (Immediate mode only) turns the absolute

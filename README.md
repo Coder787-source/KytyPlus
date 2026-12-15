@@ -121,9 +121,16 @@ been established in the current renderer.
 - **AMD iGPU compatibility:** a dense BDA page-table workaround for Astro Bot
   PPSA21564/PPSA21567, locally tested in Sky Garden on Radeon 780M. It retains about 512 MiB;
   a consistent native FPS increase has not been established.
-- **Experimental FSR 3 frame generation:** press **F9** to request optical-flow frame
-  generation. It currently uses synthetic depth and zero motion vectors rather than verified
-  guest temporal inputs. It does not lower the game's native resolution, and sustained FPS
+- **FSR upscaling** is independent of PS5 Pro mode and frame generation. Select
+  **Off**, **FSR 1 (spatial)** or **FSR 3.1 (temporal)** in the launcher. Temporal
+  upscaling needs a matching 3.1.3 provider and a guest integration supplying verified
+  color, depth, motion and jitter through `KYTY_FSR31_MAILBOX`. A custom upscaler
+  provider can be selected with an absolute path in `KYTY_FSR31_UPSCALER_LIBRARY`.
+  Without those inputs, eligible SDR window upscales use FSR 1. Other frames use
+  ordinary presentation. These settings leave the guest resolution unchanged.
+- **Experimental FSR 3.1 frame generation** can be requested in the launcher or
+  toggled during play with **F9**. It uses optical flow, synthetic depth and zero
+  motion vectors. It does not lower the game's native resolution, and sustained FPS
   gains have not been established. Unsupported or failed configurations retain ordinary presentation.
 - **Platform-specific FidelityFX providers:** Windows x64 uses AMD's signed FSR 3.1.3 Vulkan
   provider. Linux x86-64 retrieves a pinned, SHA-256-verified Soulbrandt FSR 3 provider.
@@ -136,11 +143,14 @@ been established in the current renderer.
   LDS experiment. These require exact shader matching and are not general compatibility fixes.
   See the [v7.2 experiment instructions](release-notes-v7.2.md); for current native-provider
   availability, use the newer [provider documentation](docs/NATIVE-FIDELITYFX.md).
-- **Earlier graphics features:** previous KytyPlus releases documented PS5 Pro console-mode
-  reporting, temporal-upscaling work, and optional manually supplied DLSS. Their
-  [FSR guide](https://github.com/Coder787-source/KytyPlus/blob/v7.1/docs/FSR31.md) and
-  [DLSS guide](https://github.com/Coder787-source/KytyPlus/blob/v7.1/docs/DLSS.md)
-  describe that earlier renderer, not a guarantee of feature parity in this build.
+- **DLSS** uses the selected NVIDIA model folder for supported PS5 Pro titles.
+  If Vulkan rejects extra NGX extensions, KytyPlus logs the error and retries
+  startup without those extensions. Linear PSSR scaling remains available.
+- **macOS** probes image view minimum LOD and 64-bit buffer atomics at startup.
+  Without the LOD feature, views omit the clamp and retain all accessible mip levels.
+  Without 64-bit buffer atomics, unused-result 64-bit buffer AND, OR and XOR operations
+  use two 32-bit atomics. Only each half is atomic. Shaders that consume the old
+  value or require other 64-bit atomic operations may still fail.
 
 Compatibility is still **early**. A title that no longer hits one known crash will often hit the
 next unimplemented feature. Always test with a **fresh build** and attach logs when reporting.

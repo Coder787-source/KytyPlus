@@ -6,7 +6,11 @@
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/shader/shaderBindings.h"
 
+#include "loader/systemContent.h"
+
+#include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_loadso.h>
+#include <filesystem>
 #include <algorithm>
 #include <array>
 #include <span>
@@ -94,8 +98,11 @@ void OpenCore() {
 }
 
 void CloseCore() {
-	SDL_UnloadObject(g_module);
-	g_module = nullptr;
+	if (g_module != nullptr) {
+		SDL_UnloadObject(g_module);
+		g_module = nullptr;
+	}
+	g_api = {};
 }
 
 template <typename Function>
@@ -227,6 +234,20 @@ void Load() {
 	if (!Config::Ps5ProEnabled() || Config::GetDlssFolder().empty()) {
 		return;
 	}
+	if (!Loader::SystemContentIsTrinityMode() || g_module != nullptr) {
+		return;
+	}
+	std::error_code error;
+	if (!std::filesystem::is_directory(Config::GetDlssFolder(), error)) {
+		Warn("the model directory is unavailable");
+		return;
+	}
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+	if (!std::filesystem::is_regular_file(Config::GetDlssFolder() / L"nvngx_dlss.dll", error)) {
+		Warn("the model directory must contain nvngx_dlss.dll");
+		return;
+	}
+#endif
 	OpenCore();
 	if (g_module == nullptr) {
 		Warn("the NVIDIA driver has no NGX library");
@@ -250,25 +271,61 @@ void AppendExtensions(std::vector<const char*>&                   out,
                       const std::vector<vk::ExtensionProperties>& available, bool device) {
 	std::array<uint32_t, 2>     counts {};
 	std::array<const char**, 2> names {};
-	if (g_module == nullptr ||
-	    !Succeeded(g_api.required_extensions(&counts[0], &names[0], &counts[1], &names[1]))) {
+	if (g_module == nullptr) {
 		return;
 	}
+	if (!Succeeded(g_api.required_extensions(&counts[0], &names[0], &counts[1], &names[1])) ||
+	    (counts[device] && names[device] == nullptr)) {
+		Warn("NGX Vulkan extension query failed");
+		CloseCore();
+		return;
+	}
+	// Keep the renderer list intact if any NGX requirement is missing. Use the caller's
+	// Vulkan enumeration for name storage, independent of the lifetime of the NGX module.
+	auto extensions = out;
 	for (const char* name: std::span(names[device], counts[device])) {
-		const auto same = [&](std::string_view other) { return other == name; };
-		if (std::ranges::any_of(available, same,
-		                        [](const auto& properties) {
-			                        return std::string_view(properties.extensionName.data());
-		                        }) &&
-		    std::ranges::none_of(out, same)) {
-			out.push_back(name);
+		if (name == nullptr || *name == 0) {
+			Warn("invalid NGX extension name");
+			CloseCore();
+			return;
+		}
+		const std::string_view required(name);
+		// Vulkan 1.2 bufferDeviceAddress forbids enabling the old EXT variant.
+		if (device && required == "VK_EXT_buffer_device_address") {
+			Warn("NGX requested the incompatible legacy VK_EXT_buffer_device_address extension");
+			CloseCore();
+			return;
+		}
+		const auto found = std::ranges::find_if(available, [&](const auto& property) {
+			return required == property.extensionName.data();
+		});
+		if (found == available.end()) {
+			Warn(fmt::format("missing NGX Vulkan extension {}", required));
+			CloseCore();
+			return;
+		}
+		if (std::ranges::find(extensions, required) == extensions.end()) {
+			extensions.push_back(found->extensionName.data());
 		}
 	}
+	out.swap(extensions);
 }
 
 void Init(const GraphicContext& graphics, PFN_vkGetInstanceProcAddr get_instance_proc_addr,
           PFN_vkGetDeviceProcAddr get_device_proc_addr) {
 	if (g_module == nullptr) {
+		return;
+	}
+	// Keep NGX's writable app data separate from the user's model directory.
+	static const std::wstring data_path = [] {
+		char* pref = SDL_GetPrefPath("KytyPlus", "NGX");
+		auto dir = pref ? Common::PathFromUtf8(pref).wstring() : std::wstring {};
+		SDL_free(pref);
+		return dir;
+	}();
+	if (data_path.empty()) {
+		Warn("unable to create the NGX application data directory");
+		CloseCore();
 		return;
 	}
 	// Static, since NGX may keep these pointers.
@@ -277,7 +334,7 @@ void Init(const GraphicContext& graphics, PFN_vkGetInstanceProcAddr get_instance
 	static const FeatureCommonInfo info {.paths = paths, .path_count = 1};
 	const auto                     folder = Common::PathToString(Config::GetDlssFolder());
 	if (const auto result = g_api.init(
-	        PROJECT_ID, ENGINE_CUSTOM, "1.0", paths[0], static_cast<VkInstance>(graphics.instance),
+	        PROJECT_ID, ENGINE_CUSTOM, "1.0", data_path.c_str(), static_cast<VkInstance>(graphics.instance),
 	        static_cast<VkPhysicalDevice>(graphics.physical_device),
 	        static_cast<VkDevice>(graphics.device), get_instance_proc_addr, get_device_proc_addr,
 	        SDK_VERSION, &info);
@@ -289,7 +346,7 @@ void Init(const GraphicContext& graphics, PFN_vkGetInstanceProcAddr get_instance
 	g_device      = static_cast<VkDevice>(graphics.device);
 	int available = 0;
 	int status    = 0;
-	if (!Succeeded(g_api.capabilities(&g_capabilities)) ||
+	if (!Succeeded(g_api.capabilities(&g_capabilities)) || g_capabilities == nullptr ||
 	    !Succeeded(g_capabilities->Get("SuperSampling.Available", &available)) || available == 0) {
 		if (g_capabilities != nullptr) {
 			(void)g_capabilities->Get("SuperSampling.FeatureInitResult", &status);
@@ -299,7 +356,7 @@ void Init(const GraphicContext& graphics, PFN_vkGetInstanceProcAddr get_instance
 		Shutdown();
 		return;
 	}
-	if (!Succeeded(g_api.allocate(&g_parameters))) {
+	if (!Succeeded(g_api.allocate(&g_parameters)) || g_parameters == nullptr) {
 		Warn("NGX parameters could not be allocated");
 		Shutdown();
 		return;

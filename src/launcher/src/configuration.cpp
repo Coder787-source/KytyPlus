@@ -72,6 +72,8 @@ QVariantMap Configuration::GameSettings() const {
 	KYTY_CFG_SET(printf_output_file);
 	KYTY_CFG_SET(profiler_enabled);
 	KYTY_CFG_SET(renderdoc_enabled);
+	KYTY_CFG_SET(upscaler_method);
+	KYTY_CFG_SET(fsr_frame_generation);
 	KYTY_CFG_SET(pro_enabled);
 	KYTY_CFG_SET(pssr_upscaler);
 	KYTY_CFG_SET(dlss_folder);
@@ -164,6 +166,11 @@ void Configuration::ReadGameSettingsValues(const Settings& s) {
 	KYTY_CFG_GET(profiler_enabled);
 	KYTY_CFG_GET(renderdoc_enabled);
 	KYTY_CFG_GET(guest_tsc_enabled);
+	const auto method = s.value("upscaler_method").toString();
+	upscaler_method = method == QStringLiteral("Fsr31") ? UpscalerMethod::Fsr31
+	                : method == QStringLiteral("Fsr1")  ? UpscalerMethod::Fsr1
+	                                                    : UpscalerMethod::Off;
+	fsr_frame_generation = s.value("fsr_frame_generation", false).toBool();
 	KYTY_CFG_GET(pssr_upscaler);
 	KYTY_CFG_GET(dlss_folder);
 	pro_enabled = s.value("pro_enabled", false).toBool();

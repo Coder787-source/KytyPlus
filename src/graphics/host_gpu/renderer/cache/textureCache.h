@@ -151,6 +151,8 @@ public:
 	TextureCache(GraphicContext& graphics, CommandScheduler& scheduler, PageManager& page_manager,
 	             BufferCache& buffer_cache);
 	~TextureCache();
+	[[nodiscard]] bool CopyFsrInput(CommandBuffer& command, uint64_t address, uint64_t size,
+	                                VulkanImage& destination);
 	KYTY_CLASS_NO_COPY(TextureCache);
 
 	// `record` (optional): filled as described at RepeatLookup.

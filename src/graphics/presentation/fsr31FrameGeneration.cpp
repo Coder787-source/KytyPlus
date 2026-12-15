@@ -11,6 +11,7 @@
 #include <string_view>
 #include <fmt/format.h>
 #if defined(KYTY_HAS_FSR31)
+#include "graphics/presentation/fsrVulkanProc.h"
 #include <SDL3/SDL.h>
 #if defined(KYTY_FFX_NATIVE_24)
 #include <ffx_framegeneration.h>
@@ -58,19 +59,9 @@ void ToggleFrameGeneration() {
 namespace {
 const vk::ImageSubresourceRange Range {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
 
-// SDK 1.1.3 checks physical-device dedicated-allocation support but calls
-// the KHR spelling unconditionally. Vulkan 1.1+ provides the identical core
-// command even when the promoted extension was not explicitly enabled.
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL FrameGenDeviceProc(VkDevice device, const char* name) {
-    const auto get = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
-    if (!get || !name) return nullptr;
-    auto proc = get(device, name);
-    if (!proc && std::string_view(name) == "vkGetBufferMemoryRequirements2KHR") {
-        proc = get(device, "vkGetBufferMemoryRequirements2");
-    }
-    if (!proc && std::string_view(name) == "vkGetImageMemoryRequirements2KHR") {
-        proc = get(device, "vkGetImageMemoryRequirements2");
-    }
+    if (!name) return nullptr;
+    auto proc = FsrDeviceProc(device, name);
     if (!proc && std::string_view(name) != "vkSetDebugUtilsObjectNameEXT" &&
         std::string_view(name) != "vkCmdBeginDebugUtilsLabelEXT" &&
         std::string_view(name) != "vkCmdEndDebugUtilsLabelEXT" &&

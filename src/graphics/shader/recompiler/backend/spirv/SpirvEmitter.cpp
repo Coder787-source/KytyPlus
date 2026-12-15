@@ -36,6 +36,7 @@ enum HostFloatControlBits : uint32_t {
 std::atomic_uint32_t g_host_float_controls {0};
 std::atomic_bool     g_storage_dword_loads_return_zero {false};
 std::atomic_bool     g_uniform_dword_loads_return_zero {false};
+std::atomic_bool     g_buffer_int64_atomics {true};
 std::atomic_bool     g_buffer_pair_atomics {false};
 std::atomic_bool     g_image_min_lod {false};
 std::atomic_uint8_t  g_compute_derivatives {static_cast<uint8_t>(HostComputeDerivatives::Khr)};
@@ -353,7 +354,7 @@ Emitter::SpirvRequirements Emitter::AnalyzeProgramRequirements(const IR::Program
 				    image_access == IR::ImageAccess::Write || image_access == IR::ImageAccess::Atomic;
 			}
 			if (IR::BufferAccessOf(inst.GetOpcode()) == IR::BufferAccess::Atomic &&
-			    inst.GetType() == IR::Type::U64) {
+			    inst.GetType() == IR::Type::U64 && !SplitBufferAtomic64(inst)) {
 				requirements.buffer_int64_atomics = true;
 			}
 			// KYTY_PS_HELPER_ATOMICS_SKIP: emulated read-modify-writes (AtomicUpdate) of pixel shaders
@@ -627,12 +628,20 @@ bool SrtUniformEnabled() {
 	       g_uniform_dword_loads_return_zero.load(std::memory_order_relaxed);
 }
 
+void SetHostBufferInt64Atomics(bool supported) {
+	g_buffer_int64_atomics.store(supported, std::memory_order_relaxed);
+}
+
+bool GetHostBufferInt64Atomics() {
+	return g_buffer_int64_atomics.load(std::memory_order_relaxed);
+}
+
 void SetHostBufferPairAtomics(bool supported) {
 	g_buffer_pair_atomics.store(supported, std::memory_order_relaxed);
 }
 
 bool GetHostBufferPairAtomics() {
-	return g_buffer_pair_atomics.load(std::memory_order_relaxed);
+	return GetHostBufferInt64Atomics() && g_buffer_pair_atomics.load(std::memory_order_relaxed);
 }
 
 static std::atomic<bool> g_mesh_layer_drop {false};

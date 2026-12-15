@@ -132,6 +132,8 @@ public:
 	enum class LogDirection { Silent, Console, File };
 	Q_ENUM(LogDirection)
 
+	enum class UpscalerMethod { Off, Fsr1, Fsr31 };
+	Q_ENUM(UpscalerMethod)
 	enum class PssrUpscaler { Linear, DLSS };
 	Q_ENUM(PssrUpscaler)
 
@@ -210,6 +212,8 @@ public:
 	QString                printf_output_file          = "_kyty.txt";
 	bool                   profiler_enabled            = false;
 	bool                   renderdoc_enabled           = false;
+	UpscalerMethod         upscaler_method             = UpscalerMethod::Off;
+	bool                   fsr_frame_generation        = false;
 	bool                   pro_enabled                 = false;
 	PssrUpscaler           pssr_upscaler               = PssrUpscaler::Linear;
 	QString                dlss_folder;
@@ -264,6 +268,8 @@ public:
 		printf_output_file          = other.printf_output_file;
 		profiler_enabled            = other.profiler_enabled;
 		renderdoc_enabled           = other.renderdoc_enabled;
+		upscaler_method             = other.upscaler_method;
+		fsr_frame_generation        = other.fsr_frame_generation;
 		pro_enabled                 = other.pro_enabled;
 		pssr_upscaler               = other.pssr_upscaler;
 		dlss_folder                 = other.dlss_folder;

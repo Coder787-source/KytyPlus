@@ -433,6 +433,8 @@ void ConfigurationEditDialog::Init(const Configuration& info) {
 	m_ui->checkBox_shader_validation->setChecked(info.shader_validation_enabled);
 	m_ui->checkBox_vulkan_validation->setChecked(info.vulkan_validation_enabled);
 	m_ui->checkBox_renderdoc_capture->setChecked(info.renderdoc_enabled);
+	m_ui->comboBox_upscaler_method->setCurrentIndex(static_cast<int>(info.upscaler_method));
+	m_ui->checkBox_fsr_frame_generation->setChecked(info.fsr_frame_generation);
 	m_ui->checkBox_pro->setChecked(info.pro_enabled);
 	ListInit(m_ui->comboBox_pssr_upscaler, info.pssr_upscaler);
 	m_ui->lineEdit_dlss_folder->setText(info.dlss_folder);
@@ -685,6 +687,8 @@ static void UpdateInfo(Configuration& info, Ui::ConfigurationEditDialog& ui, boo
 	info.vulkan_validation_enabled = ui.checkBox_vulkan_validation->isChecked();
 	info.shader_validation_enabled = ui.checkBox_shader_validation->isChecked();
 	info.renderdoc_enabled         = ui.checkBox_renderdoc_capture->isChecked();
+	info.upscaler_method = static_cast<Configuration::UpscalerMethod>(ui.comboBox_upscaler_method->currentIndex());
+	info.fsr_frame_generation = ui.checkBox_fsr_frame_generation->isChecked();
 	info.pro_enabled               = ui.checkBox_pro->isChecked();
 	info.pssr_upscaler =
 	    TextToEnum<Configuration::PssrUpscaler>(ui.comboBox_pssr_upscaler->currentText());

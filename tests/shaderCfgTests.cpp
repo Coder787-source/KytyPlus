@@ -10486,7 +10486,28 @@ void TestCapturedBufferAtomicsX2() {
     Check(glc_atomic != nullptr && glc_atomic->UseCount() == 2u,
           "GLC=1 64-bit MUBUF atomic did not return both dwords");
     CheckSpirvBinaryValidates(glc_result.spirv);
+
+    // A consumed return value must never be replaced by two independently observed halves.
+    ShaderRecompiler::Spirv::SetHostBufferInt64Atomics(false);
+    auto returning = RecompileForTest(glc_shader, options);
+    Check(SpirvInstructionOpcodeCount(returning.spirv, test.spirv_opcode) == 1u &&
+              DisassembleSpirvBinary(returning.spirv).find("OpCapability Int64Atomics") != std::string::npos,
+          "returning qword atomic was split");
+    ShaderRecompiler::Spirv::SetHostBufferInt64Atomics(true);
   }
+  ShaderRecompiler::Spirv::SetHostBufferInt64Atomics(false);
+  for (uint32_t op = 0x59; op <= 0x5b; ++op) {
+    const std::array shader = {EncodeMubuf0(op, 24, false), EncodeMubuf1(0, 0, 0), EncodeSopp(0x01)};
+    auto result = RecompileForTest(shader, options);
+    CheckSpirvBinaryValidates(result.spirv);
+    const auto source = DisassembleSpirvBinary(result.spirv);
+    Check(source.find("OpCapability Int64Atomics") == std::string::npos &&
+              SpirvInstructionOpcodeCount(result.spirv, 240u + op - 0x59u) == 2u &&
+              source.find("OpArrayLength") != std::string::npos &&
+              source.find("OpMemoryBarrier") != std::string::npos,
+          "dead-result bitwise qword operation needs two bounded dword atomics and a barrier");
+  }
+  ShaderRecompiler::Spirv::SetHostBufferInt64Atomics(true);
 }
 
 // A wave reduction as compilers write it for RDNA (from Senaxx's wolverine branch): with every
@@ -16501,6 +16522,10 @@ int main(int argc, char **argv) {
     TestOrdinaryVertexPixelAliases();
     TestVertexPixelAliasLinkingAndValues();
     std::printf("shader_cfg --pixel-interface-only: ok\n");
+    return 0;
+  }
+  if (argc == 2 && std::strcmp(argv[1], "--buffer-atomics-only") == 0) {
+    TestCapturedBufferAtomicsX2();
     return 0;
   }
   if (argc == 2 && std::strcmp(argv[1], "--upsync2-only") == 0) {

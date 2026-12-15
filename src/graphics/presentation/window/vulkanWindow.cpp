@@ -90,7 +90,9 @@ vk::PhysicalDeviceVulkan12Features WindowContext::RequiredVulkan12Features() noe
 	features.shaderOutputLayer         = VK_TRUE;
 	features.shaderOutputViewportIndex = VK_TRUE;
 	features.bufferDeviceAddress       = VK_TRUE;
+#if !defined(__APPLE__)
 	features.shaderBufferInt64Atomics  = VK_TRUE;
+#endif
 	features.storageBuffer8BitAccess   = VK_TRUE;
 	features.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
 	// shaderStorageBufferArrayNonUniformIndexing (required upstream since fd66f580b) is enabled
@@ -285,7 +287,9 @@ static void VulkanFindPhysicalDevice(vk::Instance instance, vk::SurfaceKHR surfa
 		if (color_write_ext.colorWriteEnable != VK_TRUE) {
 			LOGF("colorWriteEnable is not supported\n");
 		}
+#if !defined(__APPLE__)
 		check_feature(image_view_min_lod.minLod, "image view minLod");
+#endif
 
 		check_feature(depth_clip_control.depthClipControl, "depthClipControl");
 		if (depth_clip_enable.depthClipEnable != VK_TRUE) {
@@ -683,7 +687,7 @@ static void PrintGpuCapabilities(GraphicContext& graphics, const vk::PhysicalDev
 }
 
 static vk::Device VulkanCreateDevice(GraphicContext& graphics,
-	                                 const std::vector<const char*>& device_extensions) {
+	                                 std::vector<const char*>& device_extensions, size_t base_extension_count) {
 	const auto physical_device = graphics.physical_device;
 	const auto queue_family    = graphics.queue_family;
 	EXIT_IF(physical_device == nullptr);
@@ -766,8 +770,7 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 
 	vk::PhysicalDeviceDepthClipControlFeaturesEXT depth_clip_control {};
 	vk::PhysicalDeviceImageViewMinLodFeaturesEXT  image_view_min_lod {};
-	image_view_min_lod.minLod = VK_TRUE;
-	depth_clip_control.pNext  = &image_view_min_lod;
+	const bool min_lod_extension = HasExtension(device_extensions, VK_EXT_IMAGE_VIEW_MIN_LOD_EXTENSION_NAME);
 	depth_clip_control.depthClipControl = VK_TRUE;
 
 	// Indirect draws' start instance reaches the shaders as gl_BaseInstance, and byte-aligned
@@ -898,7 +901,22 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 		supported_barycentric.pNext = supported_features2.pNext;
 		supported_features2.pNext   = &supported_barycentric;
 	}
+	if (min_lod_extension) {
+		image_view_min_lod.pNext = supported_features2.pNext;
+		supported_features2.pNext = &image_view_min_lod;
+	}
 	physical_device.getFeatures2(&supported_features2);
+	graphics.image_view_min_lod_enabled = min_lod_extension && image_view_min_lod.minLod == VK_TRUE;
+	features12.shaderBufferInt64Atomics = supported_features12.shaderBufferInt64Atomics;
+	const bool buffer_atomics = features12.shaderBufferInt64Atomics == VK_TRUE;
+	ShaderRecompiler::Spirv::SetHostBufferInt64Atomics(buffer_atomics);
+	if (!graphics.image_view_min_lod_enabled) {
+		Log::WriteToConsoleAndLog("Vulkan: image view minLod unavailable, omitting view LOD clamps.\n");
+	}
+	if (!buffer_atomics) {
+		Log::WriteToConsoleAndLog("Vulkan: shaderBufferInt64Atomics unavailable, splitting unused-result "
+		                          "64-bit buffer AND/OR/XOR into pairs of 32-bit atomics.\n");
+	}
 	// Upstream 890393fbe: GPUs without VK_KHR_fragment_shader_barycentric (Pascal, RDNA 1) start;
 	// only shaders with custom barycentric inputs then fail at pipeline creation.
 	const bool barycentric_supported =
@@ -922,7 +940,11 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 			depth_clip_enable.pNext = optional;
 			optional                = &depth_clip_enable;
 		}
-		image_view_min_lod.pNext = optional;
+		if (graphics.image_view_min_lod_enabled) {
+			image_view_min_lod.pNext = optional;
+			optional                 = &image_view_min_lod;
+		}
+		depth_clip_control.pNext = optional;
 	}
 	LOGF("Vulkan colorWriteEnable: %s, depthClipEnable: %s\n",
 	     graphics.color_write_enable_enabled ? "true" : "false (static colour-write masks)",
@@ -1128,7 +1150,7 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 		     static_cast<uint64_t>(robustness2_properties.robustStorageBufferAccessSizeAlignment),
 		     robustness.storage_dword_loads_return_zero ? "device" : "shader");
 	}
-	// KYTY_BUFFER_PAIR_ATOMIC: 64-bit buffer atomics (shaderBufferInt64Atomics, a required feature)
+	// KYTY_BUFFER_PAIR_ATOMIC: 64-bit buffer atomics (when supported)
 	// on bindings that start 8-byte aligned.
 	{
 		const auto alignment = properties2.properties.limits.minStorageBufferOffsetAlignment;
@@ -1725,8 +1747,26 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 	vk::Device device = nullptr;
 
 	auto result = physical_device.createDevice(&create_info, nullptr, &device);
+	if (result != vk::Result::eSuccess && device_extensions.size() > base_extension_count) {
+		std::string extra;
+		for (size_t i = base_extension_count; i < device_extensions.size(); ++i) {
+			extra += std::string(" ") + device_extensions[i];
+		}
+		Log::WriteToConsoleAndLog(fmt::format(
+		    "DLSS: vkCreateDevice failed ({}), retrying without NGX extensions:{}\n",
+		    vk::to_string(result), extra));
+		device_extensions.resize(base_extension_count);
+		create_info.enabledExtensionCount = static_cast<uint32_t>(base_extension_count);
+		create_info.ppEnabledExtensionNames = device_extensions.data();
+		Dlss::Shutdown();
+		device = nullptr;
+		result = physical_device.createDevice(&create_info, nullptr, &device);
+		Log::WriteToConsoleAndLog(fmt::format("Vulkan: device retry with linear PSSR: {}\n",
+		                                      vk::to_string(result)));
+	}
 	if (result != vk::Result::eSuccess) {
-		LOGF("vkCreateDevice failed: %s\n", vk::to_string(result).c_str());
+		Log::WriteToConsoleAndLog(fmt::format("vkCreateDevice failed: {} ({})\n",
+		                                      vk::to_string(result), static_cast<int>(result)));
 		if (graphics.native_ray_tracing_enabled) {
 			// KYTY_RT_HW diagnostics: the extensions and feature structures of the failed device,
 			// and which other extension, left out, lets a device with ray tracing be created.
@@ -2241,7 +2281,6 @@ void WindowContext::CreateVulkan() {
 	VulkanExtensions r;
 	VulkanGetExtensions(r);
 	Vr::OpenXrAppendExtensions(r.required_extensions, r.available_extensions, false);
-	Dlss::AppendExtensions(r.required_extensions, r.available_extensions, false);
 	VulkanCheckInstanceVersion();
 
 	vk::ApplicationInfo app_info {};
@@ -2306,6 +2345,8 @@ void WindowContext::CreateVulkan() {
 		LOGF("Vulkan instance: enabled %s\n", VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
 	}
 #endif
+	const auto base_instance_count = r.required_extensions.size();
+	Dlss::AppendExtensions(r.required_extensions, r.available_extensions, false);
 	inst_info.pApplicationInfo        = &app_info;
 	inst_info.enabledExtensionCount   = static_cast<uint32_t>(r.required_extensions.size());
 	inst_info.ppEnabledExtensionNames = r.required_extensions.data();
@@ -2314,7 +2355,17 @@ void WindowContext::CreateVulkan() {
 	inst_info.ppEnabledLayerNames =
 	    (r.enable_validation_layers ? r.required_layers.data() : nullptr);
 
-	const vk::Result result = vk::createInstance(&inst_info, nullptr, &graphic_ctx.instance);
+	auto result = vk::createInstance(&inst_info, nullptr, &graphic_ctx.instance);
+	if (result != vk::Result::eSuccess && r.required_extensions.size() > base_instance_count) {
+		Log::WriteToConsoleAndLog(fmt::format(
+		    "DLSS: vkCreateInstance failed ({}), retrying without NGX.\n", vk::to_string(result)));
+		r.required_extensions.resize(base_instance_count);
+		inst_info.enabledExtensionCount = static_cast<uint32_t>(base_instance_count);
+		inst_info.ppEnabledExtensionNames = r.required_extensions.data();
+		Dlss::Shutdown();
+		graphic_ctx.instance = nullptr;
+		result = vk::createInstance(&inst_info, nullptr, &graphic_ctx.instance);
+	}
 	switch (result) {
 		case vk::Result::eSuccess: break;
 		case vk::Result::eErrorIncompatibleDriver:
@@ -2342,17 +2393,10 @@ void WindowContext::CreateVulkan() {
 
 	std::vector<const char*> device_extensions = {
 	    VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME,
-	    VK_EXT_IMAGE_VIEW_MIN_LOD_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME,
-	    "VK_KHR_maintenance1"};
+	    VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, "VK_KHR_maintenance1"};
 
-#if defined(__APPLE__)
-	// MoltenVK lacks VK_EXT_depth_clip_enable and VK_EXT_color_write_enable; the renderer
-	// falls back to default depth clipping and static color-write masks on macOS. It also
-	// requires VK_KHR_portability_subset per the Vulkan portability spec.
-	device_extensions.push_back("VK_KHR_portability_subset");
-#else
-	// VK_EXT_depth_clip_enable, VK_EXT_color_write_enable and VK_KHR_fragment_shader_barycentric are
-	// optional (added below).
+#if !defined(__APPLE__)
+	device_extensions.push_back(VK_EXT_IMAGE_VIEW_MIN_LOD_EXTENSION_NAME);
 #endif
 
 #ifdef KYTY_ENABLE_DEBUG_PRINTF
@@ -2418,6 +2462,13 @@ void WindowContext::CreateVulkan() {
 			        nullptr, count, values);
 		    });
 
+#if defined(__APPLE__)
+		for (const char* name: {"VK_KHR_portability_subset", VK_EXT_IMAGE_VIEW_MIN_LOD_EXTENSION_NAME}) {
+			if (HasExtension(available_extensions, name)) {
+				device_extensions.push_back(name);
+			}
+		}
+#endif
 		if (HasExtension(available_extensions, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
 			device_extensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
 			graphic_ctx.memory_budget_ext_enabled = true;
@@ -2662,10 +2713,14 @@ void WindowContext::CreateVulkan() {
 			GpuTiming::NoteCalibrationExtensionEnabled(calibration);
 		}
 		Vr::OpenXrAppendExtensions(device_extensions, available_extensions, true);
-		Dlss::AppendExtensions(device_extensions, available_extensions, true);
+		const auto base_count = device_extensions.size();
+		if (graphic_ctx.physical_device_properties.vendorID == 0x10deu) {
+			Dlss::AppendExtensions(device_extensions, available_extensions, true);
+		} else {
+			Dlss::Shutdown();
+		}
+		graphic_ctx.device = VulkanCreateDevice(graphic_ctx, device_extensions, base_count);
 	}
-
-	graphic_ctx.device = VulkanCreateDevice(graphic_ctx, device_extensions);
 	if (graphic_ctx.device == nullptr) {
 		EXIT("Could not create device");
 	}

@@ -403,6 +403,30 @@
            <property name="title"><string>General</string></property>
            <layout class="QVBoxLayout" name="generalLayout">
             <item>
+             <layout class="QFormLayout" name="fsrLayout">
+              <item row="0" column="0">
+               <widget class="QLabel" name="label_upscaler_method">
+                <property name="text"><string>Upscaling</string></property>
+                <property name="buddy"><cstring>comboBox_upscaler_method</cstring></property>
+               </widget>
+              </item>
+              <item row="0" column="1">
+               <widget class="QComboBox" name="comboBox_upscaler_method">
+                <property name="toolTip"><string>FSR 3.1 needs a compatible provider and game-supplied temporal inputs. Otherwise, eligible SDR frames use spatial scaling to the window size. Guest resolution is unchanged.</string></property>
+                <item><property name="text"><string>Off</string></property></item>
+                <item><property name="text"><string>FSR 1 (spatial)</string></property></item>
+                <item><property name="text"><string>FSR 3.1 (temporal)</string></property></item>
+               </widget>
+              </item>
+             </layout>
+            </item>
+            <item>
+             <widget class="QCheckBox" name="checkBox_fsr_frame_generation">
+              <property name="text"><string>FSR 3.1 frame generation (F9)</string></property>
+              <property name="toolTip"><string>Request experimental frame generation at launch. Requires AMD on Windows or Linux, or Apple or AMD on macOS. Independent of upscaling and PS5 Pro mode. Press F9 to toggle during play.</string></property>
+             </widget>
+            </item>
+            <item>
              <widget class="QCheckBox" name="checkBox_pro">
               <property name="toolTip"><string>Enable PS5 Pro mode for supported games. Disabled by default.</string></property>
               <property name="text"><string>PS5 Pro mode (experimental)</string></property>

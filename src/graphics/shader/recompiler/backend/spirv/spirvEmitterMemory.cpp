@@ -2775,7 +2775,7 @@ void StoreWideBuffer(ValueEmitContext& ctx, const IR::Inst& inst, uint32_t compo
 // aligned, GetHostBufferPairAtomics); through a V# the shader computed, the host address of the
 // BDA page table (checked for 8-byte alignment at run time).
 bool BufferPairAtomic(ValueEmitContext& ctx, const IR::Inst& inst) {
-	if (!GetCodegenOptions().buffer_pair_atomic || !BufferPairAtomicProgram(ctx.state.program.shader_hash)) {
+	if (!GetHostBufferInt64Atomics() || !GetCodegenOptions().buffer_pair_atomic || !BufferPairAtomicProgram(ctx.state.program.shader_hash)) {
 		return false;
 	}
 	const auto& mem = ctx.Memory(inst);
@@ -3218,7 +3218,54 @@ uint32_t EmitAtomic32(ValueEmitContext& ctx, const IR::Inst& inst) {
 	});
 }
 
+static uint32_t EmitSplitBufferAtomic64(ValueEmitContext& ctx, const IR::Inst& inst) {
+	auto& state = ctx.state;
+	const auto& mem = ctx.Memory(inst);
+	const auto u32 = TypeU32(state);
+	const auto u64 = TypeU64(state);
+	const auto zero = ConstantU64(state, 0);
+	const auto value = ctx.Arg(inst, inst.NumArgs() - 2);
+	const auto apply = [&](uint32_t low, uint32_t high) {
+		const auto op = SpirvAtomicOpcode(inst.GetOpcode());
+		const auto scope = ConstantU32(state, spv::ScopeDevice);
+		const auto semantics = ConstantU32(state, spv::MemorySemanticsMaskNone);
+		const auto upper = Binary(state, spv::OpShiftRightLogical, u64, value, ConstantU32(state, 32));
+		state.builder.AddFunction(op, u32, state.builder.AllocateId(), low, scope, semantics,
+		                          Unary(state, spv::OpUConvert, u32, value));
+		state.builder.AddFunction(op, u32, state.builder.AllocateId(), high, scope, semantics,
+		                          Unary(state, spv::OpUConvert, u32, upper));
+		EmitDeviceAtomicMemoryBarrier(state);
+		return zero; // The IR result has no consumers.
+	};
+	return EmitValueOrDefaultIfCondition(state, ctx.Arg(inst, inst.NumArgs() - 1), u64, zero, [&] {
+		// Preserve the native instruction's single eight-byte range check and qword alignment.
+		if (mem.kind == IR::ResourceKind::IndirectBuffer) {
+			const auto access = IndirectBufferElementAccess(ctx, inst, 0u, 8u);
+			const auto guest = Binary(state, spv::OpBitwiseAnd, u64, access.guest,
+			                          ConstantDeviceAddress(state, ~uint64_t {7}));
+			return WriteBdaIfMapped(ctx, guest, access.in_bounds, u64, zero, [&](uint32_t host) {
+				const auto ptr = TypePhysicalU32Pointer(state);
+				const auto next = Binary(state, spv::OpIAdd, u64, host, ConstantU64(state, 4));
+				return apply(Unary(state, spv::OpConvertUToPtr, ptr, host),
+				             Unary(state, spv::OpConvertUToPtr, ptr, next));
+			});
+		}
+		const auto resource = PrepareMemoryResourceAccess(state, mem);
+		const auto first = Binary(state, spv::OpBitwiseAnd, u32, DwordIndex(ctx, inst, mem),
+		                          ConstantU32(state, ~1u));
+		const auto last = Binary(state, spv::OpIAdd, u32, first, ConstantU32(state, 1));
+		return EmitValueOrDefaultIfCondition(
+		    state, EmitMemoryElementInBounds(state, resource, last), u64, zero, [&] {
+			    return apply(EmitMemoryElementPointer(state, resource, first),
+			                 EmitMemoryElementPointer(state, resource, last));
+		    });
+	});
+}
+
 uint32_t EmitBufferAtomic64(ValueEmitContext& ctx, const IR::Inst& inst) {
+	if (SplitBufferAtomic64(inst)) {
+		return EmitSplitBufferAtomic64(ctx, inst);
+	}
 	const auto& mem   = ctx.Memory(inst);
 	auto&       state = ctx.state;
 	if (mem.kind == IR::ResourceKind::IndirectBuffer) {

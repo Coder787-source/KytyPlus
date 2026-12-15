@@ -64,6 +64,12 @@ if(KYTY_ENABLE_FSR31_API AND KYTY_FSR31_SDK_ROOT AND CMAKE_SIZEOF_VOID_P EQUAL 8
        NOT EXISTS "${_ffx_include}/ffx_api/vk/ffx_api_vk.h")
         message(FATAL_ERROR "KYTY_FSR31_SDK_ROOT must point to FidelityFX SDK v1.1.3")
     endif()
+    # Temporal upscaling uses the 1.1.3 ABI. The Unix frame-generation provider
+    # is separate and must never be loaded through this API.
+    set_source_files_properties(
+        "${KYTY_SOURCE_DIR}/graphics/presentation/fsr31InputCapture.cpp"
+        "${KYTY_SOURCE_DIR}/graphics/presentation/fsr31Upscaler.cpp"
+        PROPERTIES COMPILE_DEFINITIONS KYTY_HAS_FSR31=1 INCLUDE_DIRECTORIES "${_ffx_include}")
     # Windows uses the pinned 1.1.3 ABI. Unix uses the 2.4.0 API
     # for the separately built FSR 3 frame-generation provider.
     if(UNIX)

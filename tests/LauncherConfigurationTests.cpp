@@ -110,6 +110,25 @@ int main() {
 	                               error),
 	      "invalid optimization type accepted on import");
 
+	using Upscaler = Configuration::UpscalerMethod;
+	Check(a.upscaler_method == Upscaler::Off && !a.fsr_frame_generation, "legacy FSR defaults");
+	for (const auto method: {Upscaler::Off, Upscaler::Fsr1, Upscaler::Fsr31}) {
+		for (const bool generate: {false, true}) {
+			Configuration saved;
+			saved.upscaler_method = method;
+			saved.fsr_frame_generation = generate;
+			QSettings out(dir.filePath(QStringLiteral("fsr.ini")), QSettings::IniFormat);
+			saved.WriteSettings(&out);
+			out.sync();
+			Configuration loaded;
+			loaded.ReadSettings(&out);
+			Configuration copied;
+			copied.CopyEmulatorSettingsFrom(loaded);
+			Check(copied.upscaler_method == method && copied.fsr_frame_generation == generate &&
+			          !copied.pro_enabled, "FSR settings must round-trip independently of Pro mode");
+		}
+	}
+
 	// "Faster GPU synchronisation": off by default and in configs saved before it existed.
 	Check(!Configuration().fast_gpu_sync && !a.fast_gpu_sync && !b.fast_gpu_sync, "fast GPU sync is off by default");
 	Check(b.GameSettings().value(QStringLiteral("fast_gpu_sync")).toString() == QStringLiteral("false"),

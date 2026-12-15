@@ -5,6 +5,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QPushButton>
 #include <QSpinBox>
 
@@ -43,6 +44,25 @@ int main(int argc, char** argv) {
 	qputenv("QT_QPA_PLATFORM", "offscreen");
 #endif
 	QApplication application(argc, argv);
+	{
+		Configuration info;
+		ConfigurationEditDialog dialog(info);
+		auto* method = Find<QComboBox>(dialog, "comboBox_upscaler_method");
+		auto* generation = Find<QCheckBox>(dialog, "checkBox_fsr_frame_generation");
+		Check(!method->isHidden() && !generation->isHidden() && !Checked(dialog, "checkBox_pro"),
+		      "FSR controls available in base mode");
+		method->setCurrentIndex(method->findText(QStringLiteral("FSR 3.1 (temporal)")));
+		generation->setChecked(true);
+		Find<QPushButton>(dialog, "ok_button")->click();
+		Check(dialog.result() == QDialog::Accepted && info.fsr_frame_generation &&
+		          info.upscaler_method == Configuration::UpscalerMethod::Fsr31 && !info.pro_enabled,
+		      "Save keeps FSR 3.1 upscaling and frame generation independently of Pro mode");
+		ConfigurationEditDialog reopened(info);
+		Check(Checked(reopened, "checkBox_fsr_frame_generation") &&
+		          Find<QComboBox>(reopened, "comboBox_upscaler_method")->currentIndex() == 2,
+		      "FSR selections survive reopening the dialog");
+	}
+
 
 	// A title with an entry, opened with a config that has none of its settings (one saved by an
 	// earlier launcher).
