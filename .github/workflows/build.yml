@@ -12,7 +12,7 @@ env:
   KYTY_BUILD_REPOSITORY: ${{ github.repository }}
   # One-shot automatic release from main. Later versions require a new opt-in.
   # A pushed vN.M tag remains an explicit release request.
-  KYTY_PUBLISH_RELEASE: 'v7.4'
+  KYTY_PUBLISH_RELEASE: ''
 
 jobs:
   metadata:
@@ -194,6 +194,7 @@ jobs:
           $dll = '_Build/windows/install/amd_fidelityfx_vk.dll'
           $license = '_Build/windows/install/licenses/FidelityFX-SDK-1.1.3.txt'
           if (!(Test-Path $dll) -or !(Test-Path $license)) { throw 'Missing FidelityFX provider or license' }
+          if (!(Test-Path '_Build/windows/install/u59-preset.json' -PathType Leaf)) { throw 'Missing global u59-preset.json' }
           if ((Get-FileHash $dll -Algorithm SHA256).Hash -ne '04A455BB7C01AF1ADC630F3BE41BD85689B6A8565199E25B09696240750F6D1E') { throw 'Unexpected FidelityFX provider hash' }
           Write-Host 'Verified pinned AMD FidelityFX 3.1.3 Vulkan provider'
 

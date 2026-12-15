@@ -3141,6 +3141,7 @@ set(KYTY_ASTRO_PRESETS
 	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA21564.json"
 	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA21567.json")
 install(FILES ${KYTY_ASTRO_PRESETS} DESTINATION presets)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.json" DESTINATION .)
 add_custom_target(kyty_astro_presets
 	COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:kyty_emulator>/presets"
 	COMMAND ${CMAKE_COMMAND} -E copy_if_different ${KYTY_ASTRO_PRESETS}
