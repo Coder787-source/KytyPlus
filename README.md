@@ -608,7 +608,53 @@ Earlier integrated forks are credited for their historical contributions; not ev
 as integrated above; projects merely evaluated or used for comparison are not represented as
 merged forks.
 
-Third-party components remain under their own licenses as included in the tree.
+Third-party components retain their original copyrights and licenses. The KytyPlus GPL-2.0
+license does not replace the separate licenses of bundled dependencies.
+
+### Third-party license notices
+
+| Component | Copyright, license and source |
+| --- | --- |
+| AMD FidelityFX SDK 1.1.3 / signed Windows Vulkan FSR 3.1.3 provider | Copyright (C) 2024 Advanced Micro Devices, Inc.; [MIT license](3rdparty/fidelityfx-1.1.3/LICENSE.txt); [upstream SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) |
+| AMD FidelityFX native Unix provider sources | [AMD license](3rdparty/fidelityfx-2.4.0-api/LICENSE.AMD.txt); [pinned source and build details](docs/NATIVE-FIDELITYFX.md) |
+| Soulbrandt native FSR provider | [MIT license](3rdparty/fidelityfx-2.4.0-api/LICENSE.Soulbrandt.txt); [upstream project](https://github.com/JonathanDC64/Soulbrandt) |
+| mingw-w64 winpthreads | [Full copyright notices, permission terms and disclaimers](3rdparty/winpthread/COPYING) |
+| Qt 6 | [Qt open-source licensing information](https://www.qt.io/licensing/open-source-lgpl-obligations); [Qt source](https://code.qt.io/cgit/qt/qtbase.git/) |
+| FFmpeg | LGPL-2.1-or-later for the bundled build; see the archive's licenses/ffmpeg directory for its copyright notices and pinned corresponding source information. |
+
+The v7.4 Windows archive contains the original AMD provider and winpthreads runtime but was
+published without their separate license notice files. Their full notices are available above
+and must accompany redistribution. This README is not a substitute for including all applicable
+license texts and corresponding-source information in binary distributions.
+
+<details>
+<summary>AMD FidelityFX SDK 1.1.3: full MIT copyright and permission notice</summary>
+
+~~~text
+This file is part of the FidelityFX SDK.
+
+Copyright (C) 2024 Advanced Micro Devices, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files(the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and /or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions :
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+~~~
+
+</details>
 
 When publishing binaries, comply with GPL-2.0: provide Corresponding Source for the exact build.
 
@@ -616,7 +662,7 @@ When publishing binaries, comply with GPL-2.0: provide Corresponding Source for 
 ### Native FidelityFX provider credits
 
 - [JonathanDC64/Soulbrandt](https://github.com/JonathanDC64/Soulbrandt): MIT-licensed Linux and macOS Vulkan FSR 3 provider build and portability tooling.
-- [AMD GPUOpen](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK): FidelityFX SDK and the selected MIT-licensed provider sources. Third-party notices accompany the packages.
+- [AMD GPUOpen](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK): FidelityFX SDK and the selected MIT-licensed provider sources. See the third-party license notices above for the full license texts and redistribution requirements.
 
 ---
 
