@@ -263,13 +263,18 @@ ConfigurationEditDialog::ConfigurationEditDialog(Configuration& info, QWidget* p
 	// The upscaler applies in Pro mode only, and the folder to DLSS only.
 	const auto show_pssr = [this] {
 		const bool pro = m_ui->checkBox_pro->isChecked();
-		const auto upscaler =
-		    TextToEnum<Configuration::PssrUpscaler>(m_ui->comboBox_pssr_upscaler->currentText());
+		auto* combo = m_ui->comboBox_pssr_upscaler;
+		const bool fsr = m_ui->comboBox_upscaler_method->currentIndex() ==
+		                 static_cast<int>(Configuration::UpscalerMethod::Fsr31);
+		combo->setItemText(static_cast<int>(Configuration::PssrUpscaler::Linear),
+		                   fsr ? tr("FSR 3.1 (linear fallback)") : tr("Linear"));
+		const bool dlss = combo->currentIndex() == static_cast<int>(Configuration::PssrUpscaler::DLSS);
 		m_ui->pssrLayout->setRowVisible(0, pro);
-		m_ui->pssrLayout->setRowVisible(1, pro && upscaler == Configuration::PssrUpscaler::DLSS);
+		m_ui->pssrLayout->setRowVisible(1, pro && dlss);
 	};
 	connect(m_ui->checkBox_pro, &QCheckBox::toggled, this, show_pssr);
-	connect(m_ui->comboBox_pssr_upscaler, &QComboBox::currentTextChanged, this, show_pssr);
+	connect(m_ui->comboBox_pssr_upscaler, &QComboBox::currentIndexChanged, this, show_pssr);
+	connect(m_ui->comboBox_upscaler_method, &QComboBox::currentIndexChanged, this, show_pssr);
 	connect(m_ui->checkBox_cmd_dump, &QCheckBox::toggled, this,
 	        [this](bool flag) { m_ui->lineEdit_cmd_dump_folder->setEnabled(flag); });
 	connect(m_ui->comboBox_printf_direction, &QComboBox::currentTextChanged, this,
@@ -437,6 +442,7 @@ void ConfigurationEditDialog::Init(const Configuration& info) {
 	m_ui->checkBox_fsr_frame_generation->setChecked(info.fsr_frame_generation);
 	m_ui->checkBox_pro->setChecked(info.pro_enabled);
 	ListInit(m_ui->comboBox_pssr_upscaler, info.pssr_upscaler);
+	m_ui->comboBox_pssr_upscaler->setCurrentIndex(static_cast<int>(info.pssr_upscaler));
 	m_ui->lineEdit_dlss_folder->setText(info.dlss_folder);
 	// Partly checked: automatic (on unless the CPU is an AMD).
 	m_ui->checkBox_amd_cpu->setTristate(true);
@@ -690,8 +696,9 @@ static void UpdateInfo(Configuration& info, Ui::ConfigurationEditDialog& ui, boo
 	info.upscaler_method = static_cast<Configuration::UpscalerMethod>(ui.comboBox_upscaler_method->currentIndex());
 	info.fsr_frame_generation = ui.checkBox_fsr_frame_generation->isChecked();
 	info.pro_enabled               = ui.checkBox_pro->isChecked();
-	info.pssr_upscaler =
-	    TextToEnum<Configuration::PssrUpscaler>(ui.comboBox_pssr_upscaler->currentText());
+	info.pssr_upscaler = ui.comboBox_pssr_upscaler->currentIndex() ==
+	                             static_cast<int>(Configuration::PssrUpscaler::DLSS)
+	                         ? Configuration::PssrUpscaler::DLSS : Configuration::PssrUpscaler::Linear;
 	info.dlss_folder               = ui.lineEdit_dlss_folder->text();
 	const auto amd_cpu             = ui.checkBox_amd_cpu->checkState();
 	info.amd_cpu_mode              = amd_cpu == Qt::Checked     ? QStringLiteral("on")

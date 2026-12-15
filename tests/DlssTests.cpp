@@ -309,7 +309,7 @@ TEST(DlssTest, LoadsOnlyInProModeWithAFolder) {
 	vk::ExtensionProperties properties2;
 	properties2.extensionName = std::string(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
 	Config::Initialize();
-	for (const auto& [pro, folder]: {std::pair {false, "dlss"}, {true, ""}, {true, "dlss"}}) {
+	for (const auto& [pro, folder]: {std::pair {false, "."}, {true, ""}, {true, "."}}) {
 		Config::ConfigOptions options;
 		options.pro_enabled = pro;
 		options.dlss_folder = folder;

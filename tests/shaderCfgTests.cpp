@@ -5,6 +5,7 @@
 #include "common/threads.h"
 #include "graphics/guest_gpu/hardwareContext.h"
 #include "graphics/guest_gpu/pm4.h"
+#include "graphics/presentation/fsr31Pssr.h"
 #include "graphics/host_gpu/renderer/image/imageView.h"
 #include "graphics/host_gpu/renderer/image/textureCommon.h"
 #include "graphics/host_gpu/renderer/pipeline/blendMapping.h"
@@ -10417,6 +10418,49 @@ void TestNewShaderRecompilerBufferAtomicsGuardedByBounds() {
   }
 }
 
+void TestFsrPssrInputs() {
+  using namespace Libs::Graphics;
+  Pssr::Request r{};
+  r.context = 123;
+  r.width = 1280;
+  r.height = 720;
+  r.x = 12;
+  r.y = 4;
+  r.jitter[0] = -0.375f;
+  r.jitter[1] = 0.125f;
+  r.motion_scale[0] = 1280.0f;
+  r.motion_scale[1] = -720.0f;
+  r.pre_exposure = 0.75f;
+  r.flags = Pssr::kReverseDepth;
+  Check(FsrPssrMetadataValid(r, 1920, 1080) &&
+            FsrPssrRegionFits(r, 1292, 724) && !FsrPssrRegionFits(r, 1291, 724) &&
+            !FsrPssrRegionFits(r, 1292, 723) && !FsrPssrMetadataValid(r, 960, 540),
+        "FSR accepted an invalid render region or rejected a padded input");
+  const auto in = FsrPssrParameters(r, 32.0f, false);
+  Check(in.jitter_x == -0.375f && in.jitter_y == 0.125f &&
+            in.motion_scale_x == 1280.0f && in.motion_scale_y == -720.0f &&
+            in.reverse_depth && in.hdr && !in.motion_contains_jitter &&
+            in.frame_time_ms == 32.0f && in.pre_exposure == 0.75f &&
+            !in.reset_history && !in.verified,
+        "PSSR dispatch lost guest metadata or prematurely verified resources");
+  Check(FsrPssrParameters(r, 16.0f, true).reset_history &&
+            FsrPssrParameters(r, 501.0f, false).reset_history,
+        "PSSR changed owner or stalled without resetting temporal history");
+  r.flags |= Pssr::kReset;
+  Check(FsrPssrParameters(r, 16.0f, false).reset_history, "ignored guest history reset");
+  r.flags = Pssr::kSpatialOnly;
+  Check(!FsrPssrMetadataValid(r, 1920, 1080), "accepted spatial-only request");
+  r.flags = 0;
+  r.x = UINT32_MAX;
+  Check(!FsrPssrRegionFits(r, 1920, 1080), "PSSR region wrapped around");
+  r.x = 0;
+  r.motion_scale[0] = 0;
+  Check(!FsrPssrMetadataValid(r, 1920, 1080), "accepted zero motion scale");
+  r.motion_scale[0] = 1;
+  r.jitter[0] = std::numeric_limits<float>::quiet_NaN();
+  Check(!FsrPssrMetadataValid(r, 1920, 1080), "accepted NaN jitter");
+}
+
 void TestCapturedBufferAtomicsX2() {
   using ShaderRecompiler::IR::ValueOpcode;
   struct Case {
@@ -16524,6 +16568,11 @@ int main(int argc, char **argv) {
     std::printf("shader_cfg --pixel-interface-only: ok\n");
     return 0;
   }
+  if (argc == 2 && std::strcmp(argv[1], "--fsr-pssr-only") == 0) {
+    TestFsrPssrInputs();
+    std::printf("shader_cfg --fsr-pssr-only: ok\n");
+    return 0;
+  }
   if (argc == 2 && std::strcmp(argv[1], "--buffer-atomics-only") == 0) {
     TestCapturedBufferAtomicsX2();
     return 0;
@@ -16713,6 +16762,7 @@ int main(int argc, char **argv) {
   TestComputeDispatchWaveSize();
   TestNewShaderRecompilerBufferLoadsGuardedByExec();
   TestNewShaderRecompilerBufferAtomicsGuardedByBounds();
+  TestFsrPssrInputs();
   TestCapturedBufferAtomicsX2();
   TestWaveRowReduction();
   TestDisabledDebugBranches();

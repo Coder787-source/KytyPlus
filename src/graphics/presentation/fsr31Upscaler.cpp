@@ -48,7 +48,7 @@ bool Validate(const Fsr31FrameInputs& in) {
         !static_cast<bool>(in.output->usage & vk::ImageUsageFlagBits::eTransferSrc) ||
         !SameExtent(in.color, in.depth) || !SameExtent(in.color, in.motion) ||
         in.output->extent.width < in.color->extent.width || in.output->extent.height < in.color->extent.height ||
-        in.output->format != vk::Format::eR8G8B8A8Unorm ||
+        in.output->format != (in.hdr ? vk::Format::eR16G16B16A16Sfloat : vk::Format::eR8G8B8A8Unorm) ||
         (in.color->format != vk::Format::eR8G8B8A8Unorm && in.color->format != vk::Format::eR16G16B16A16Sfloat) ||
         (in.depth->format != vk::Format::eR32Sfloat && in.depth->format != vk::Format::eD32Sfloat) ||
         (in.motion->format != vk::Format::eR16G16Sfloat && in.motion->format != vk::Format::eR32G32Sfloat)) return false;
@@ -162,7 +162,8 @@ struct Fsr31Upscaler::Impl {
         return version != 0;
     }
     bool EnsureContext(GraphicContext& gfx, const Fsr31FrameInputs& in) {
-        const uint32_t new_flags = (in.reverse_depth ? FFX_UPSCALE_ENABLE_DEPTH_INVERTED : 0) |
+        const uint32_t new_flags = (in.hdr ? FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE : 0) |
+            (in.reverse_depth ? FFX_UPSCALE_ENABLE_DEPTH_INVERTED : 0) |
             (in.motion_contains_jitter ? FFX_UPSCALE_ENABLE_MOTION_VECTORS_JITTER_CANCELLATION : 0) |
             (!in.exposure ? FFX_UPSCALE_ENABLE_AUTO_EXPOSURE : 0);
         if (context && rw == in.color->extent.width && rh == in.color->extent.height &&
@@ -256,7 +257,9 @@ Fsr31Upscaler::Result Fsr31Upscaler::Dispatch(CommandBuffer& producer, const Fsr
     desc.frameTimeDelta = in.frame_time_ms; desc.preExposure = in.pre_exposure;
     const bool pending_reset = state.history_reset.exchange(false, std::memory_order_acq_rel);
     desc.reset = in.reset_history || pending_reset;
-    desc.cameraNear = in.camera_near; desc.cameraFar = in.camera_far;
+    // FSR takes the planes in device-depth order, including inverted Z.
+    desc.cameraNear = in.reverse_depth ? in.camera_far : in.camera_near;
+    desc.cameraFar = in.reverse_depth ? in.camera_near : in.camera_far;
     desc.cameraFovAngleVertical = in.vertical_fov; desc.viewSpaceToMetersFactor = in.meters_per_unit;
     const auto result = state.dispatch(&state.context, &desc.header);
     state.last_tick = tick; state.producer_semaphore = semaphore;

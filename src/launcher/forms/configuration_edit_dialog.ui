@@ -412,7 +412,7 @@
               </item>
               <item row="0" column="1">
                <widget class="QComboBox" name="comboBox_upscaler_method">
-                <property name="toolTip"><string>FSR 3.1 needs a compatible provider and game-supplied temporal inputs. Otherwise, eligible SDR frames use spatial scaling to the window size. Guest resolution is unchanged.</string></property>
+                <property name="toolTip"><string>FSR 3.1 automatically reads scene color, depth, motion vectors and jitter from compatible PS5 Pro games. Enable Pro mode to capture PSSR inputs. DLSS takes priority when selected and available. Other eligible SDR frames use FSR 1. Guest resolution is unchanged.</string></property>
                 <item><property name="text"><string>Off</string></property></item>
                 <item><property name="text"><string>FSR 1 (spatial)</string></property></item>
                 <item><property name="text"><string>FSR 3.1 (temporal)</string></property></item>
@@ -441,7 +441,7 @@
               </item>
               <item row="0" column="1">
                <widget class="QComboBox" name="comboBox_pssr_upscaler">
-                <property name="toolTip"><string>DLSS needs an NVIDIA RTX GPU</string></property>
+                <property name="toolTip"><string>Select FSR 3.1 under Upscaling to enable automatic temporal capture. DLSS needs an NVIDIA RTX GPU.</string></property>
                </widget>
               </item>
               <item row="1" column="0">

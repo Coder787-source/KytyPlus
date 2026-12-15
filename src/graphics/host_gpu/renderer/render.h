@@ -1255,6 +1255,8 @@ public:
 	// Experimental Pro mode (renderPssr.cpp, upstream 651ef73a0): libPsml's PSSR request as a
 	// bilinear upscale of the input T#'s active rectangle into the output T# (graphics queue).
 	void ProcessPssr(CommandBuffer& buffer, const Pssr::Request& request);
+	// Consumed by the main video flip under the render lock.
+	bool ConsumePssrUpscale();
 
 	void DispatchDirect(uint64_t submit_id, CommandBuffer& buffer, uint32_t thread_group_x,
 	                    uint32_t thread_group_y, uint32_t thread_group_z, uint32_t mode,

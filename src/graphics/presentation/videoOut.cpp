@@ -1158,7 +1158,8 @@ void FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 		frame = &m_presenter.PrepareBlankFrame(m_width, m_height,
 		                                       index == VIDEO_OUT_BUFFER_INDEX_BLACK, &buffer);
 	} else {
-		frame = &m_presenter.PrepareFrame(buffer, source_info, hdr, headset);
+		frame = &m_presenter.PrepareFrame(buffer, source_info, hdr, headset,
+		                                  cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN);
 		if (headset) {
 			g_headset_mirror = true;
 		}

@@ -121,13 +121,20 @@ been established in the current renderer.
 - **AMD iGPU compatibility:** a dense BDA page-table workaround for Astro Bot
   PPSA21564/PPSA21567, locally tested in Sky Garden on Radeon 780M. It retains about 512 MiB;
   a consistent native FPS increase has not been established.
-- **FSR upscaling** is independent of PS5 Pro mode and frame generation. Select
-  **Off**, **FSR 1 (spatial)** or **FSR 3.1 (temporal)** in the launcher. Temporal
-  upscaling needs a matching 3.1.3 provider and a guest integration supplying verified
-  color, depth, motion and jitter through `KYTY_FSR31_MAILBOX`. A custom upscaler
-  provider can be selected with an absolute path in `KYTY_FSR31_UPSCALER_LIBRARY`.
-  Without those inputs, eligible SDR window upscales use FSR 1. Other frames use
-  ordinary presentation. These settings leave the guest resolution unchanged.
+- **FSR 3.1 temporal upscaling** can read scene color, depth, motion vectors and camera
+  jitter directly from compatible libPsml requests before HUD composition. Select
+  **FSR 3.1 (temporal)**, enable **PS5 Pro mode** and leave the PSSR selector on
+  **FSR 3.1 (linear fallback)**. DLSS takes priority if explicitly selected and working.
+  The log reports `FSR 3.1 temporal dispatch active (PSSR)` after a successful dispatch.
+  This path requires a compatible 3.1.3 Vulkan provider and a game that sends usable
+  temporal requests. It needs no guest patch or mailbox. The Windows build bundles
+  the provider. A custom provider path must be absolute in `KYTY_FSR31_UPSCALER_LIBRARY`.
+  The game controls render size. The capture pass uses its active rectangle, jitter,
+  motion scale, pre-exposure, depth direction and reset flag. For projection metadata
+  absent from the packet it assumes 60° vertical FOV, 0.1 and 1000 clipping distances
+  and one meter per world unit. FSR uses automatic exposure. Unsupported requests
+  retain the linear PSSR pass. The optional `KYTY_FSR31_MAILBOX` integration remains
+  available, and eligible SDR window upscales fall back to FSR 1.
 - **Experimental FSR 3.1 frame generation** can be requested in the launcher or
   toggled during play with **F9**. It uses optical flow, synthetic depth and zero
   motion vectors. It does not lower the game's native resolution, and sustained FPS

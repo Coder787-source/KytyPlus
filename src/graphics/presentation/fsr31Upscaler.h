@@ -29,6 +29,7 @@ struct Fsr31FrameInputs {
     float camera_far = 0.0f;
     float vertical_fov = 0.0f;
     float meters_per_unit = 0.0f;
+    bool hdr = false;
     bool reverse_depth = false;
     bool motion_contains_jitter = false;
     bool reset_history = false;

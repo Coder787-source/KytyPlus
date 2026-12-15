@@ -61,6 +61,12 @@ int main(int argc, char** argv) {
 		Check(Checked(reopened, "checkBox_fsr_frame_generation") &&
 		          Find<QComboBox>(reopened, "comboBox_upscaler_method")->currentIndex() == 2,
 		      "FSR selections survive reopening the dialog");
+		Find<QCheckBox>(reopened, "checkBox_pro")->setChecked(true);
+		auto* pssr = Find<QComboBox>(reopened, "comboBox_pssr_upscaler");
+		Check(pssr->currentText().startsWith(QStringLiteral("FSR 3.1")),
+		      "Pro mode shows automatic FSR capture");
+		Find<QComboBox>(reopened, "comboBox_upscaler_method")->setCurrentIndex(0);
+		Check(pssr->currentText() == QStringLiteral("Linear"), "disabling FSR restores linear PSSR");
 	}
 
 

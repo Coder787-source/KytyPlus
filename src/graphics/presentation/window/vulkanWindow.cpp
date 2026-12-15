@@ -2276,7 +2276,10 @@ void WindowContext::CreateVulkan() {
 	VULKAN_HPP_DEFAULT_DISPATCHER.init(get_instance_proc_addr);
 
 	Vr::OpenXrInit();
-	Dlss::Load();
+	// Only a Pro-enabled title can submit temporal libPsml requests.
+	if (Loader::SystemContentIsTrinityMode()) {
+		Dlss::Load();
+	}
 
 	VulkanExtensions r;
 	VulkanGetExtensions(r);

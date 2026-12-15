@@ -1548,7 +1548,7 @@ static void FrameDump(RenderContext& renderer, CommandBuffer& command_buffer, Pr
 }
 
 Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo& info, bool hdr,
-                                          bool headset) {
+                                          bool headset, bool main_display) {
 	KYTY_PROFILER_FUNCTION();
 	EXIT_IF(buffer.IsInvalid());
 	auto frame_format = info.pixel_format;
@@ -1562,8 +1562,11 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 	frame->blank = false;
 	frame->headset = headset;
 	RenderLockGuard   render_lock(m_impl->renderer.GetMutex());
-	frame->temporal = false;
-	if (RequestedUpscaling() == Upscaling::Temporal && !hdr && !headset) {
+	// A successful pre-HUD pass already wrote the game's own output. Keep the final
+	// composite (including UI) and do not run a second temporal or spatial pass.
+	frame->temporal = main_display && !headset && m_impl->renderer.GetRenderExecutor().ConsumePssrUpscale();
+	if (frame->temporal) m_impl->temporal_upscaler.InvalidateHistory();
+	if (main_display && !frame->temporal && RequestedUpscaling() == Upscaling::Temporal && !hdr && !headset) {
 		auto& capture = m_impl->temporal_capture;
 		auto& upscaler = m_impl->temporal_upscaler;
 		auto temporal = capture.Enabled() && upscaler.CanAttempt()
@@ -1615,7 +1618,7 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 		upscaler.InvalidateHistory();
 		static std::atomic_flag warned = ATOMIC_FLAG_INIT;
 		if (!warned.test_and_set()) {
-			Log::WriteToConsoleAndLog("FSR 3.1 temporal inputs or provider unavailable. "
+			Log::WriteToConsoleAndLog("FSR 3.1: no temporal inputs or provider for this frame. "
 			                          "Using spatial scaling for eligible SDR upscales, otherwise normal presentation.\n");
 		}
 	}

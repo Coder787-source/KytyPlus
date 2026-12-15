@@ -1,0 +1,25 @@
+#version 450 core
+#extension GL_EXT_samplerless_texture_functions : require
+
+// libPsml descriptors are sampled views. Resolve the selected mip, layer, channel
+// swizzles and active subrectangle before the game can recycle these attachments.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform texture2D scene;
+layout(binding = 1) uniform texture2D depth;
+layout(binding = 2) uniform texture2D velocity;
+layout(binding = 3, rgba16f) writeonly uniform image2D fsrColor;
+layout(binding = 4, r32f) writeonly uniform image2D fsrDepth;
+layout(binding = 5, rg16f) writeonly uniform image2D fsrMotion;
+layout(push_constant) uniform Region {
+    uvec2 origin;
+    uvec2 extent;
+} region;
+
+void main() {
+    if (any(greaterThanEqual(gl_GlobalInvocationID.xy, region.extent))) return;
+    ivec2 dst = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 src = dst + ivec2(region.origin);
+    imageStore(fsrColor, dst, vec4(texelFetch(scene, src, 0).rgb, 1.0));
+    imageStore(fsrDepth, dst, vec4(texelFetch(depth, src, 0).r));
+    imageStore(fsrMotion, dst, vec4(texelFetch(velocity, src, 0).rg, 0.0, 0.0));
+}

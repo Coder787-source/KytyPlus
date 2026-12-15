@@ -6,7 +6,6 @@
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/shader/shaderBindings.h"
 
-#include "loader/systemContent.h"
 
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_loadso.h>
@@ -234,7 +233,7 @@ void Load() {
 	if (!Config::Ps5ProEnabled() || Config::GetDlssFolder().empty()) {
 		return;
 	}
-	if (!Loader::SystemContentIsTrinityMode() || g_module != nullptr) {
+	if (g_module != nullptr) {
 		return;
 	}
 	std::error_code error;
