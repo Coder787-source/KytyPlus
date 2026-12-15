@@ -13,6 +13,8 @@ env:
   # One-shot automatic release from main. Later versions require a new opt-in.
   # A pushed vN.M tag remains an explicit release request.
   KYTY_PUBLISH_RELEASE: ''
+  # Complete the existing v7.4 release without replacing its tested Windows binary.
+  KYTY_COMPLETE_PLATFORMS: 'v7.4'
 
 jobs:
   metadata:
@@ -26,6 +28,7 @@ jobs:
       release_tag: ${{ steps.release_tag.outputs.tag }}
       asset_prefix: ${{ steps.release_tag.outputs.prefix }}
       publish_release: ${{ steps.release_tag.outputs.publish }}
+      complete_platforms: ${{ steps.release_tag.outputs.complete_platforms }}
 
     steps:
       - name: Generate release tag
@@ -34,6 +37,21 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
+          echo "complete_platforms=false" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main &&
+                "$GITHUB_REPOSITORY" == Coder787-source/KytyPlus &&
+                "$KYTY_COMPLETE_PLATFORMS" == v7.4 ]]; then
+            export GH_TOKEN="$GITHUB_TOKEN"
+            names="$(gh release view v7.4 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+            if ! grep -Fxq KytyPlus-v7.4-macOS-x86_64.zip <<< "$names" ||
+               ! grep -Fxq KytyPlus-v7.4-Linux-x86_64.tar.gz <<< "$names"; then
+              echo "tag=v7.4" >> "$GITHUB_OUTPUT"
+              echo "prefix=KytyPlus-v7.4" >> "$GITHUB_OUTPUT"
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              echo "complete_platforms=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           # A pushed version tag names the release exactly. A branch build computes the next
           # version; an explicit newer main-branch opt-in may jump to a new major version.
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
@@ -101,6 +119,7 @@ jobs:
 
   windows:
     name: Build KytyPlus (Windows)
+    if: needs.metadata.outputs.complete_platforms != 'true'
     needs: metadata
     runs-on: windows-2022
 
@@ -457,6 +476,8 @@ jobs:
       - name: Verify artifacts
         shell: bash
         run: |
+          test -s _Build/macos/install/u59-preset.json
+          cmp tools/u59-preset.json _Build/macos/install/KytyPlus.app/Contents/MacOS/u59-preset.json
           file _Build/macos/install/KytyPlus.app/Contents/MacOS/KytyPlus
           file _Build/macos/install/kyty_emulator
           for provider in libamd_fidelityfx_framegeneration_vk.dylib libamd_fidelityfx_framegeneration_kosmickrisp_vk.dylib; do
@@ -625,6 +646,7 @@ jobs:
       - name: Verify artifacts
         shell: bash
         run: |
+          cmp tools/u59-preset.json _Build/linux/install/u59-preset.json
           file _Build/linux/install/kyty_launcher
           file _Build/linux/install/kyty_emulator
           file _Build/linux/install/kyty_emulator | grep -q "ELF 64-bit LSB .*x86-64"
@@ -792,3 +814,91 @@ jobs:
               --notes "$notes" \
               --title "$title"
           fi
+
+  complete_v74:
+    name: Add missing v7.4 macOS and Linux packages
+    if: >-
+      always() &&
+      github.repository == 'Coder787-source/KytyPlus' &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'push' &&
+      needs.metadata.result == 'success' &&
+      needs.metadata.outputs.complete_platforms == 'true' &&
+      (needs.macos.result == 'success' || needs.linux.result == 'success')
+    needs: [metadata, macos, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: kytyplus-v74-platform-assets
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXPECTED_WINDOWS_DIGEST: sha256:e3423c5b51eebeb9ff4d671e5fb9798cda646b15a0f9b4def640e80ea87594a1
+    steps:
+      - name: Verify existing release and exact Windows asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view v7.4 --repo "$GITHUB_REPOSITORY" --json body,assets > release.json
+          jq -e --arg digest "$EXPECTED_WINDOWS_DIGEST" '.body == "" and any(.assets[]; .name == "KytyPlus-v7.4-Windows-x64.zip" and .digest == $digest)' release.json
+      - name: Download macOS build
+        if: needs.macos.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: KytyPlus-macOS-x86_64
+          path: artifacts/macos
+      - name: Download Linux build
+        if: needs.linux.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: KytyPlus-Linux-x86_64
+          path: artifacts/linux
+      - name: Publish macOS package
+        if: needs.macos.result == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive=artifacts/macos/KytyPlus-macOS-x86_64.zip
+          unzip -tq "$archive"
+          unzip -p "$archive" u59-preset.json > global.json
+          unzip -p "$archive" KytyPlus.app/Contents/MacOS/u59-preset.json > bundle.json
+          cmp global.json bundle.json
+          python3 -m json.tool global.json > /dev/null
+          unzip -p "$archive" KytyPlus.app/Contents/Resources/presets/u59-preset.PPSA21567.json | python3 -m json.tool > /dev/null
+          name=KytyPlus-v7.4-macOS-x86_64.zip
+          if gh release view v7.4 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fxq "$name"; then
+            echo "$name already exists; preserving it."
+          else
+            cp "$archive" "$name"
+            gh release upload v7.4 "$name" --repo "$GITHUB_REPOSITORY"
+          fi
+      - name: Publish Linux package
+        if: needs.linux.result == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir=artifacts/linux
+          test -f "$dir/kyty_emulator"
+          test -f "$dir/kyty_launcher"
+          python3 -m json.tool "$dir/u59-preset.json" > /dev/null
+          python3 -m json.tool "$dir/presets/u59-preset.PPSA21567.json" > /dev/null
+          while IFS= read -r -d '' candidate; do
+            if file -b "$candidate" | grep -Eq '^ELF'; then chmod a+x "$candidate"; fi
+          done < <(find "$dir" -type f -print0)
+          name=KytyPlus-v7.4-Linux-x86_64.tar.gz
+          if gh release view v7.4 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fxq "$name"; then
+            echo "$name already exists; preserving it."
+          else
+            tar -C "$dir" -czf "$name" .
+            tar -tzf "$name" > /dev/null
+            gh release upload v7.4 "$name" --repo "$GITHUB_REPOSITORY"
+          fi
+      - name: Verify release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view v7.4 --repo "$GITHUB_REPOSITORY" --json body,assets > release.json
+          jq -e --arg digest "$EXPECTED_WINDOWS_DIGEST" '.body == "" and any(.assets[]; .name == "KytyPlus-v7.4-Windows-x64.zip" and .digest == $digest)' release.json
+          jq -r '.assets[].name' release.json
+          jq -e 'any(.assets[]; .name == "KytyPlus-v7.4-macOS-x86_64.zip") and any(.assets[]; .name == "KytyPlus-v7.4-Linux-x86_64.tar.gz")' release.json
