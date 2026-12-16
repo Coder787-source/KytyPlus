@@ -628,6 +628,11 @@ list(APPEND kyty_emulator_src
 )
 list(REMOVE_DUPLICATES kyty_emulator_src)
 
+# Keep the invalid-plan fallback in ApplyAstroTimingDefault local to the patch loader.
+if(LINUX OR APPLE)
+	set_property(SOURCE "${KYTY_SOURCE_DIR}/loader/gamePatch.cpp" APPEND PROPERTY COMPILE_OPTIONS -fexceptions)
+endif()
+
 if (KYTY_CLANG_CL)
 	set_source_files_properties(${kyty_emulator_src} PROPERTIES COMPILE_FLAGS "-Wno-pragma-pack -Wno-deprecated-declarations -D_TIMESPEC_DEFINED")
 endif()
