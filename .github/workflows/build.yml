@@ -12,12 +12,41 @@ env:
   KYTY_BUILD_REPOSITORY: ${{ github.repository }}
   # One-shot automatic release from main. Later versions require a new opt-in.
   # A pushed vN.M tag remains an explicit release request.
-  KYTY_PUBLISH_RELEASE: 'v7.6'
+  KYTY_PUBLISH_RELEASE: ''
   # Complete the existing v7.4 release without replacing its tested Windows binary.
   KYTY_COMPLETE_PLATFORMS: 'v7.4'
 
 jobs:
+  hold_v76:
+    name: Hold the v7.6 prerelease
+    if: >-
+      github.repository == 'Coder787-source/KytyPlus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Hold v7.6 prerelease')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXPECTED_SHA: dd0622b0d5bce783443b69715de86db8ba839fd8
+    steps:
+      - name: Move the exact v7.6 prerelease to draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/releases/tags/v7.6"
+          for attempt in 1 2 3; do
+            if release="$(gh api "$endpoint")"; then break; fi
+            sleep 5
+          done
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/v7.6" --jq .sha)" = "$EXPECTED_SHA"
+          id="$(jq -er 'select(.tag_name=="v7.6" and .prerelease==true) | .id' <<< "$release")"
+          if [[ "$(jq -r .draft <<< "$release")" != true ]]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=true --jq .draft | grep -Fx true
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id" --jq .draft | grep -Fx true
+
   metadata:
+    if: >-
+      ${{ !(github.repository == 'Coder787-source/KytyPlus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Hold v7.6 prerelease')) }}
     name: Prepare build metadata
     runs-on: ubuntu-latest
     env:
