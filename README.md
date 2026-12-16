@@ -111,12 +111,13 @@ Earlier KytyPlus releases used a different renderer. Their screenshots, compatib
 and feature history remain useful references, but support for every earlier feature has not
 been established in the current renderer.
 
-### Optional Astro Bot adaptive timing
+### Astro Bot adaptive timing
 
-The bundled [setup guide](tools/astro-bot-adaptive-timing.md) enables the
-timing preset for PPSA21567 update 01.019.000. It leaves stock timing at 30 FPS
-and above and applies the tuned delta time (+1.5%) below 30 FPS. It does not
-raise native FPS, reduce graphics settings, or change other games.
+The Windows, Linux, and macOS launchers default to [adaptive timing](tools/astro-bot-adaptive-timing.md)
+for PPSA21567 update 01.019.000. Stock timing stays in effect at 30 FPS and above.
+Below 30 FPS, the tested tuned delta time receives a +1.5% adjustment. This does
+not raise native FPS or reduce graphics settings. First use needs internet access
+to retrieve the verified community patch; subsequent launches use a local cache.
 
 ### Renderer and presentation features
 

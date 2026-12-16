@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <memory>
 #include <nlohmann/json.hpp>
@@ -258,7 +259,7 @@ bool AllocateCave(Plan* plan, const Program& program, std::string* error) {
 	return true;
 }
 
-bool ApplyWrites(Plan* plan, const Program& program, std::string* error) {
+bool ApplyWrites(Plan* plan, const Program& program, std::string* error, bool* wrote = nullptr) {
 	if (!AllocateCave(plan, program, error)) {
 		return false;
 	}
@@ -268,6 +269,9 @@ bool ApplyWrites(Plan* plan, const Program& program, std::string* error) {
 			if (static_cast<int>(
 			        !IsInsideProgram(program, write.target_address, write.on.size())) != external) {
 				continue;
+			}
+			if (wrote != nullptr) {
+				*wrote = true;
 			}
 			std::memcpy(reinterpret_cast<void*>(write.target_address), write.on.data(),
 			            write.on.size());
@@ -305,6 +309,57 @@ bool Apply(const std::filesystem::path& plan_path, Program* main_program,
 		}
 	}
 	::printf("Game cheat: waiting for the matching module\n");
+	return true;
+}
+
+bool ApplyAstroTimingDefault(Program* main_program) {
+	const auto* setting = std::getenv("KYTY_ASTRO_ADAPTIVE_TIMING");
+	if ((setting != nullptr && std::strcmp(setting, "0") == 0) ||
+	    std::getenv(kDisableEnv) != nullptr || main_program == nullptr ||
+	    main_program->elf == nullptr || main_program->elf->IsShared()) {
+		return true;
+	}
+#ifdef _WIN32
+	const auto* path = _wgetenv(L"KYTY_ASTRO_ADAPTIVE_PLAN");
+#else
+	const auto* path = std::getenv("KYTY_ASTRO_ADAPTIVE_PLAN");
+#endif
+	if (path == nullptr || *path == 0) {
+		return true;
+	}
+
+	std::string title;
+	std::string version;
+	if (!SystemContentParamSfoGetString("TITLE_ID", &title) ||
+	    !SystemContentParamSfoGetString("APP_VER", &version) ||
+	    title != "PPSA21567" || version != "01.019.000" ||
+	    !Common::EqualNoCase(main_program->file_name.filename().string(), "eboot.bin")) {
+		return true;
+	}
+	Plan plan;
+	std::string error;
+	uint64_t base = 0;
+	try {
+		if (!LoadPlan(std::filesystem::path(path), &plan, &error) ||
+		    !ValidateGame(plan, main_program, &error) || plan.mod_names.size() != 3 ||
+		    !Matches(&plan, *main_program, &base)) {
+			::printf("Astro Bot adaptive timing: plan or original bytes did not match; using stock timing\n");
+			return true;
+		}
+	} catch (const std::exception&) {
+		::printf("Astro Bot adaptive timing: invalid plan; using stock timing\n");
+		return true;
+	}
+
+	bool wrote = false;
+	if (!ApplyWrites(&plan, *main_program, &error, &wrote)) {
+		ReleaseCaves(&plan.cave_pages);
+		::printf("Astro Bot adaptive timing: %s\n", error.c_str());
+		// Allocation failures are safe to skip. Never run a partially patched image.
+		return !wrote;
+	}
+	g_applied_cave_pages = std::move(plan.cave_pages);
+	::printf("Astro Bot adaptive timing active: stock at 30+ FPS, +1.5%% tuned delta below 30\n");
 	return true;
 }
 

@@ -1,5 +1,6 @@
 #include "mainDialog.h"
 
+#include "astroTiming.h"
 #include "cheatFile.h"
 #include "configuration.h"
 #include "configurationItem.h"
@@ -632,6 +633,23 @@ void MainDialog::RunInterpreter(QProcess* process, const Configuration& info, bo
 		QMessageBox::critical(this, tr("Error"), tr("Invalid emulator configuration"));
 		QApplication::quit();
 		return;
+	}
+
+	// A selected user plan wins. The default is optional at the loader too, so an
+	// unsupported dump or an unavailable cache does not prevent startup.
+	auto environment = process->processEnvironment();
+	if (!args.contains(QStringLiteral("--game-patch")) &&
+	    environment.value(QStringLiteral("KYTY_ASTRO_ADAPTIVE_TIMING")) != QStringLiteral("0") &&
+	    !environment.contains(QStringLiteral("KYTY_GAME_PATCH_DISABLE")) &&
+	    AstroTiming::Matches(info.title_id, info.gameVersion,
+	                         QFileInfo(info.elf.isEmpty() ? QStringLiteral("eboot.bin") : info.elf).fileName())) {
+		const auto path = AstroTiming::FindOrPrepare();
+		if (!path.isEmpty()) {
+			environment.insert(QStringLiteral("KYTY_ASTRO_ADAPTIVE_PLAN"), path);
+			process->setProcessEnvironment(environment);
+		} else {
+			qInfo() << "Astro Bot adaptive timing unavailable; using stock timing.";
+		}
 	}
 
 	// Without a terminal, the emulator runs directly.

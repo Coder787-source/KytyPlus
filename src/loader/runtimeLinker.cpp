@@ -1672,6 +1672,10 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 			EXIT("Failed to apply game cheat\n");
 		}
 	}
+	if (game_patch.empty() && !m_programs.empty() &&
+	    !GamePatch::ApplyAstroTimingDefault(m_programs.front())) {
+		EXIT("Failed to finalize Astro Bot adaptive timing\n");
+	}
 	if (!m_programs.empty()) {
 		GamePatch::ApplyBuiltin(m_programs.front());
 	}
