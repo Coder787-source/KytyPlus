@@ -958,6 +958,9 @@ void DefineOutputs(EmitterState& state) {
 	uint32_t clip_distance_count = 0;
 	uint32_t cull_distance_count = 0;
 	for (const auto& output: state.program.info.outputs) {
+		if (output.kind == IR::StageOutputKind::CullDistance && !GetHostCullDistance()) {
+			continue;
+		}
 		state.outputs.push_back({output});
 		if (output.kind == IR::StageOutputKind::ClipDistance) {
 			clip_distance_count = std::max(clip_distance_count, output.index + 1);

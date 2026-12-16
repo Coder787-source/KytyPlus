@@ -36,6 +36,7 @@ enum HostFloatControlBits : uint32_t {
 std::atomic_uint32_t g_host_float_controls {0};
 std::atomic_bool     g_storage_dword_loads_return_zero {false};
 std::atomic_bool     g_uniform_dword_loads_return_zero {false};
+std::atomic_bool     g_cull_distance {true};
 std::atomic_bool     g_buffer_int64_atomics {true};
 std::atomic_bool     g_buffer_pair_atomics {false};
 std::atomic_bool     g_image_min_lod {false};
@@ -626,6 +627,14 @@ HostBufferRobustness GetHostBufferRobustness() {
 bool SrtUniformEnabled() {
 	return GetCodegenOptions().srt_uniform &&
 	       g_uniform_dword_loads_return_zero.load(std::memory_order_relaxed);
+}
+
+void SetHostCullDistance(bool supported) {
+	g_cull_distance.store(supported, std::memory_order_relaxed);
+}
+
+bool GetHostCullDistance() {
+	return g_cull_distance.load(std::memory_order_relaxed);
 }
 
 void SetHostBufferInt64Atomics(bool supported) {

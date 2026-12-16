@@ -332,7 +332,9 @@ static void VulkanFindPhysicalDevice(vk::Instance instance, vk::SurfaceKHR surfa
 		check_feature(device_features2.features.sampleRateShading, "sampleRateShading");
 		check_feature(device_features2.features.depthBiasClamp, "depthBiasClamp");
 		check_feature(device_features2.features.shaderClipDistance, "shaderClipDistance");
+#if !defined(__APPLE__)
 		check_feature(device_features2.features.shaderCullDistance, "shaderCullDistance");
+#endif
 		check_feature(device_features2.features.largePoints, "largePoints");
 		check_feature(device_features2.features.multiViewport, "multiViewport");
 #if defined(__APPLE__)
@@ -1432,7 +1434,13 @@ static vk::Device VulkanCreateDevice(GraphicContext& graphics,
 	device_features.sampleRateShading                    = VK_TRUE;
 	device_features.depthBiasClamp                       = VK_TRUE;
 	device_features.shaderClipDistance                   = VK_TRUE;
-	device_features.shaderCullDistance                   = VK_TRUE;
+	device_features.shaderCullDistance = supported_features2.features.shaderCullDistance;
+	const bool cull_distance = device_features.shaderCullDistance == VK_TRUE;
+	ShaderRecompiler::Spirv::SetHostCullDistance(cull_distance);
+	if (!cull_distance) {
+		Log::WriteToConsoleAndLog("Vulkan: shaderCullDistance unavailable; omitting shader cull-distance "
+		                          "exports (clip distances retained).\n");
+	}
 	device_features.largePoints                          = VK_TRUE;
 	device_features.multiViewport                        = VK_TRUE;
 	device_features.fillModeNonSolid = supported_features2.features.fillModeNonSolid;

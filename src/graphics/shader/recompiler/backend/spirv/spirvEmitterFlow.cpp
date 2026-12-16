@@ -567,7 +567,9 @@ void EmitAuxPositionExport(ValueEmitContext& ctx, uint32_t data, const IR::Expor
 			}
 		};
 		StoreDistance(IR::StageOutputKind::ClipDistance, output.clip_distance);
-		StoreDistance(IR::StageOutputKind::CullDistance, output.cull_distance);
+		if (state.cull_distance_variable != 0) {
+			StoreDistance(IR::StageOutputKind::CullDistance, output.cull_distance);
+		}
 	}
 }
 

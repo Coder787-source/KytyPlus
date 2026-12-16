@@ -12165,6 +12165,21 @@ void TestNewShaderRecompilerAuxPositionExports() {
             SpirvContainsCapability(all.spirv, 33u) &&
             SpirvContainsCapability(all.spirv, 69u),
         "auxiliary vertex BuiltIns or capabilities are missing");
+  // MoltenVK exposes ClipDistance but not CullDistance. Keep ordinary position
+  // and clip exports, and remove both the unsupported declaration and its stores.
+  const bool saved_cull_distance = ShaderRecompiler::Spirv::GetHostCullDistance();
+  ShaderRecompiler::Spirv::SetHostCullDistance(false);
+  const auto no_cull = compile(all_outputs, 0x00e5aa55u);
+  ShaderRecompiler::Spirv::SetHostCullDistance(saved_cull_distance);
+  CheckSpirvBinaryValidates(no_cull.spirv);
+  Check(!SpirvContainsCapability(no_cull.spirv, 33u) &&
+            !SpirvHasDecorationValue(no_cull.spirv, 11u, 4u) &&
+            SpirvStoredBuiltInElements(no_cull.spirv, 4u).empty() &&
+            SpirvStoredBuiltInElements(no_cull.spirv, 3u) ==
+                SpirvStoredBuiltInElements(all.spirv, 3u) &&
+            SpirvStoredBuiltInElements(no_cull.spirv, 0u) ==
+                SpirvStoredBuiltInElements(all.spirv, 0u),
+        "a no-cull-distance device lost valid exports or received an unsupported one");
   const auto all_source = DisassembleSpirvBinary(all.spirv);
   Check(all.spirv[1] == 0x00010500u &&
             (all_source.find("SPV_EXT_shader_viewport_index_layer") == std::string::npos) &&

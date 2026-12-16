@@ -320,6 +320,8 @@ uint32_t* KYTY_SYSV_ABI AgcDcbSetFlip(CommandBuffer* buf, uint32_t video_out_han
 namespace Gen5Driver {
 
 int Initialize();
+// Actual base of the shared driver DMEM mapping, zero before initialization.
+uint64_t GetDriverDmemBase();
 
 struct Packet {
 	uint32_t* addr;

@@ -58,6 +58,11 @@ void SetHostBufferPairAtomics(bool supported);
 void SetHostBufferInt64Atomics(bool supported);
 bool GetHostBufferInt64Atomics();
 bool GetHostBufferPairAtomics();
+
+// Per-device cull-distance support. Hosts lacking it can still emit ordinary shaders.
+void SetHostCullDistance(bool supported);
+bool GetHostCullDistance();
+
 // KYTY_MESH_LAYER=drop|amd (default keep; GT7 fork 67d59fe29, issue 21 there): AMD's Windows driver
 // crashed making every pipeline whose mesh shader writes the per-primitive Layer output (RX 6950 XT,
 // drivers 26.5.1 and 26.10.1). With drop (on any GPU) or amd (on an AMD GPU) mesh shaders declare no

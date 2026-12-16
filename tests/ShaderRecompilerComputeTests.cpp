@@ -60635,8 +60635,6 @@ void CheckAgcShaderFusion() {
 
 void CheckAgcSystemTable(RenderContext &renderer) {
   constexpr const char *name = "AgcSystemTable";
-  constexpr uint64_t driver_base = 0x0fe0000000ull;
-  constexpr uint64_t table_address = driver_base + 0x40000;
   constexpr std::array<uint32_t, 16> native_validator{
       0xbeeb03ff, 0x00000021, 0xb96a1818, 0xbf06106a,
       0xbf800000, 0x8590807e, 0xb96a0a18, 0xbf066a80,
@@ -60645,6 +60643,10 @@ void CheckAgcSystemTable(RenderContext &renderer) {
   LibKernel::Memory::InstallGpuResources(&renderer);
   Require(name, "driver module startup", Gen5Driver::Initialize() == 0,
           "driver module startup failed before guest initialization");
+  const uint64_t driver_base = Gen5Driver::GetDriverDmemBase();
+  const uint64_t table_address = driver_base + 0x40000;
+  Require(name, "driver DMEM address", driver_base != 0,
+          "driver startup did not publish its mapped address");
   const auto direct_memory_size = LibKernel::Memory::KernelGetDirectMemorySize();
   int64_t available_offset = -1;
   size_t available_size = 0;

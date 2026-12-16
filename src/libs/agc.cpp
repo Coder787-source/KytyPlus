@@ -57,6 +57,7 @@ static constexpr uint32_t AgcDmemOffset  = 0x40000;
 struct DriverDmem {
 	std::mutex mutex;
 	int64_t    physical_offset = -1;
+	uint64_t   mapped_base     = 0;
 };
 
 static DriverDmem g_driver_dmem;
@@ -4350,14 +4351,26 @@ int Initialize() {
 	if (result != OK) {
 		return result;
 	}
+	// The kernel treats this non-fixed address as a preference. Rosetta may leave
+	// the preferred range unavailable; do not replace a mapping to force it.
 	void* address = reinterpret_cast<void*>(DriverDmemBase);
 	result = LibKernel::Memory::KernelMapNamedDirectMemory(
 	    &address, DriverDmemSize, 0x33, 0, physical_offset, DriverDmemSize, "SceAgcDriver");
 	if (result != OK) {
+		address = nullptr;
+		result = LibKernel::Memory::KernelMapNamedDirectMemory(
+		    &address, DriverDmemSize, 0x33, 0, physical_offset, DriverDmemSize, "SceAgcDriver");
+	}
+	if (result != OK) {
 		EXIT_IF(LibKernel::Memory::KernelCheckedReleaseDirectMemory(physical_offset, DriverDmemSize) != OK);
 		return result;
 	}
-	EXIT_IF(reinterpret_cast<uint64_t>(address) != DriverDmemBase);
+	const auto driver_dmem_base = reinterpret_cast<uint64_t>(address);
+	if (driver_dmem_base != DriverDmemBase) {
+		Log::WriteToConsoleAndLog(fmt::format(
+		    "Graphics5Driver: driver DMEM mapped at 0x{:016x} instead of 0x{:016x}\n",
+		    driver_dmem_base, DriverDmemBase));
+	}
 	std::memset(address, 0, DriverDmemSize);
 	struct FunctionShaderBindings {
 		uint64_t code;
@@ -4371,7 +4384,7 @@ int Initialize() {
 	    0xbf800000, 0x85ea807e, 0x88ea106a, 0xbf870003,
 	    0xbefc03ff, 0x8a6ca000, 0xbf920009, 0xbefd210e,
 	};
-	const auto base = DriverDmemBase + AgcDmemOffset;
+	const auto base = driver_dmem_base + AgcDmemOffset;
 	const auto function_table = base + 0x60;
 	const auto code_address = base + 0x100; // Shader code requires 256-byte alignment.
 	std::array<FunctionShaderBindings, 8> functions {};
@@ -4385,7 +4398,13 @@ int Initialize() {
 	std::memcpy(reinterpret_cast<void*>(code_address), validator.data(), sizeof(validator));
 	std::memcpy(reinterpret_cast<void*>(base), descriptor.data(), sizeof(descriptor));
 	g_driver_dmem.physical_offset = physical_offset;
+	g_driver_dmem.mapped_base = driver_dmem_base;
 	return OK;
+}
+
+uint64_t GetDriverDmemBase() {
+	std::scoped_lock lock {g_driver_dmem.mutex};
+	return g_driver_dmem.mapped_base;
 }
 
 static void ReleaseDmem() {
@@ -4394,6 +4413,7 @@ static void ReleaseDmem() {
 		EXIT_IF(LibKernel::Memory::KernelCheckedReleaseDirectMemory(
 		            g_driver_dmem.physical_offset, DriverDmemSize) != OK);
 		g_driver_dmem.physical_offset = -1;
+		g_driver_dmem.mapped_base = 0;
 	}
 }
 

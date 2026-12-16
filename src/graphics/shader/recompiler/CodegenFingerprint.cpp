@@ -152,6 +152,9 @@ std::vector<uint8_t> CodegenFingerprint() {
 	if (options.indirect_coherent) {
 		b.Text("indirect_coherent");
 	}
+	if (!Spirv::GetHostCullDistance()) {
+		b.Text("no_shader_cull_distance");
+	}
 	if (!Spirv::GetHostBufferInt64Atomics()) {
 		b.Text("split_bitwise_buffer_atomics");
 	}
