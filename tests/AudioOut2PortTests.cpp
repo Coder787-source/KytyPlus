@@ -19,6 +19,8 @@
 namespace {
 
 namespace AudioOut2 = Libs::Audio::AudioOut2;
+constexpr int kAudioOut2InvalidParam = -2144960511; // 0x80268001
+constexpr int kAudioOut2NotReady     = -2144960504; // 0x80268008
 
 AudioOut2::AudioOut2UserHandle     g_user_handle = 0;
 std::mutex                        g_device_mutex;
@@ -439,6 +441,7 @@ void TestFloat12ChannelPortOutputsPcm() {
 }
 
 void TestAsynchronousDevicePushKeepsQueueBounded() {
+	g_process_time_frozen = true;
 	const auto context = CreateContext(1);
 	const auto param   = MakeParam();
 	AudioOut2::AudioOut2PortHandle port = 0;
@@ -457,12 +460,66 @@ void TestAsynchronousDevicePushKeepsQueueBounded() {
 
 	uint32_t queued    = 0;
 	uint32_t available = 0;
-	Check(AudioOut2::AudioOut2ContextGetQueueLevel(context, &queued, &available) == OK,
+	Check(AudioOut2::AudioOut2ContextGetQueueLevel(context, &queued, &available) == kAudioOut2NotReady,
 	      "queue-level query failed");
 	Check(queued == 1 && available == 0, "async queue level does not match accepted pushes");
 
 	AudioOut2::AudioOut2PortDestroy(port);
 	AudioOut2::AudioOut2ContextDestroy(context);
+	g_process_time_frozen = false;
+}
+
+void TestUpstreamAdvancePushSequence() {
+	g_process_time_frozen = true;
+	const auto start = g_process_time.load();
+	const auto context = CreateContext(1);
+	const auto port = CreatePort(context, MakeParam());
+	std::array<float, 512 * 2> pcm {};
+	pcm.fill(0.25f);
+	ResetOutputCalls();
+	CaptureOutputPcm(sizeof(pcm));
+
+	uint32_t level = 99;
+	uint32_t available = 99;
+	Check(AudioOut2::AudioOut2ContextGetQueueLevel(0, &level, &available) ==
+	          kAudioOut2InvalidParam && level == 99 && available == 99,
+	      "invalid queue modified outputs or reported readiness");
+	Check(AudioOut2::AudioOut2ContextGetQueueLevel(context, nullptr, nullptr) ==
+	          kAudioOut2InvalidParam,
+	      "empty queue query was accepted");
+	Check(AudioOut2::AudioOut2ContextAdvance(0) == kAudioOut2InvalidParam &&
+	          AudioOut2::AudioOut2ContextPush(0, 1) == kAudioOut2InvalidParam &&
+	          AudioOut2::AudioOut2ContextPush(context, 2) == kAudioOut2InvalidParam,
+	      "invalid advance or push was accepted");
+	Check(AudioOut2::AudioOut2ContextAdvance(context) == OK, "first reservation failed");
+	Check(AudioOut2::AudioOut2ContextGetQueueLevel(context, &level, &available) ==
+	          kAudioOut2NotReady && level == 1 && available == 0,
+	      "reservation was not counted in queue level");
+	Check(AudioOut2::AudioOut2ContextAdvance(context) == kAudioOut2NotReady,
+	      "full queue accepted a second reservation");
+	g_process_time = start + 32000;
+	Check(AudioOut2::AudioOut2ContextAdvance(context) == kAudioOut2NotReady,
+	      "an uncommitted reservation drained with the playback clock");
+
+	SetPcm(port, pcm.data());
+	Check(AudioOut2::AudioOut2ContextPush(context, 0) == OK, "reserved push failed");
+	const auto calls = OutputCalls();
+	Check(calls.size() == 1 && !calls[0], "reserved push did not submit audio");
+	const auto audio = OutputPcm();
+	Check(audio.size() == 1, "reserved push did not capture PCM");
+	CheckSamples(audio[0], {0.25f, 0.25f}, "reserved push submitted the wrong PCM");
+	CaptureOutputPcm(0);
+	Check(AudioOut2::AudioOut2ContextPush(context, 0) == OK && OutputCalls().size() == 1,
+	      "push without a new reservation replayed PCM");
+	g_process_time = start + 64000;
+	Check(AudioOut2::AudioOut2ContextAdvance(context) == OK, "played grain did not free queue");
+	Check(AudioOut2::AudioOut2ContextPush(context, 1) == OK, "synchronous push failed");
+	Check(AudioOut2::AudioOut2ContextGetQueueLevel(context, &level, &available) == OK &&
+	          level == 0 && available == 1,
+	      "device-paced synchronous push failed to leave a free queue entry");
+	AudioOut2::AudioOut2PortDestroy(port);
+	AudioOut2::AudioOut2ContextDestroy(context);
+	g_process_time_frozen = false;
 }
 
 void TestHandleWithoutPcmDoesNotBypassQueue() {
@@ -874,6 +931,7 @@ int main() {
 	TestSynchronousDevicePushBypassesModelledQueue();
 	TestFloat12ChannelPortOutputsPcm();
 	TestAsynchronousDevicePushKeepsQueueBounded();
+	TestUpstreamAdvancePushSequence();
 	TestHandleWithoutPcmDoesNotBypassQueue();
 	TestPcmCopiedBeforeScratchBufferReuse();
 	TestObjectPortsMixIntoBed();

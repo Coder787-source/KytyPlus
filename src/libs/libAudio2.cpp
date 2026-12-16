@@ -23,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace Libs::Audio {
@@ -228,6 +229,8 @@ struct AudioOut2ContextState {
 	AudioOut2ContextHandle handle      = 0;
 	uint32_t               queue_depth = 4;
 	uint32_t               queued      = 0;
+	uint32_t               reserved    = 0;
+	bool                   uses_advance = false;
 	uint32_t               num_grains  = 512;
 	uint64_t               last_update = 0;
 	uint32_t               max_ports        = 0; // As the guest asked; diagnostics only.
@@ -990,13 +993,20 @@ int KYTY_SYSV_ABI AudioOut2ContextSetAttributes(AudioOut2ContextHandle    ctx,
 	return OK;
 }
 
+// Upstream bd4c13dc: reserve before accepting another grain. Preserve the fork's
+// push-only behavior for contexts that never use Advance.
 int KYTY_SYSV_ABI AudioOut2ContextAdvance(AudioOut2ContextHandle ctx) {
-	g_audioout2_context_mutex.Lock();
-	if (auto* state = audioout2_find_context_locked(ctx); state != nullptr) {
-		audioout2_update_context_locked(state);
+	Common::LockGuard lock(g_audioout2_context_mutex);
+	auto* state = audioout2_find_context_locked(ctx);
+	if (state == nullptr) {
+		return AUDIO_OUT2_ERROR_INVALID_PARAM;
 	}
-	g_audioout2_context_mutex.Unlock();
-
+	audioout2_update_context_locked(state);
+	state->uses_advance = true;
+	if (state->queued + state->reserved >= state->queue_depth) {
+		return AUDIO_OUT2_ERROR_NOT_READY;
+	}
+	state->reserved++;
 	return OK;
 }
 
@@ -1116,40 +1126,79 @@ int KYTY_SYSV_ABI AudioOut2ContextPush(AudioOut2ContextHandle ctx, uint32_t bloc
 
 static int AudioOut2ContextPushImpl(AudioOut2ContextHandle ctx, uint32_t blocking, uint32_t* sleeps,
                                     uint64_t* slept, bool* device_paced) {
-	uint32_t sleep_micros = audioout2_grain_micros(512);
-
+	if (blocking > 1) {
+		return AUDIO_OUT2_ERROR_INVALID_PARAM;
+	}
 	for (;;) {
-		// Only a synchronous submission carrying PCM to a real device can rely on the SDL queue for
-		// pacing. Async pushes must retain queue-depth backpressure, and a handle without PCM (or a
-		// vibration/failed-open handle) has no downstream operation that can block this call.
+		// Take the device/port lock independently of the context lock. The backend
+		// may wait for the device, so it must not hold either lock across submission.
 		const bool use_device_clock =
 		    blocking != 0 && audioout2_context_has_queueable_device(ctx);
 		if (device_paced != nullptr) {
 			*device_paced = use_device_clock;
 		}
 
-		g_audioout2_context_mutex.Lock();
-		if (auto* state = audioout2_find_context_locked(ctx); state != nullptr) {
+		uint32_t sleep_micros;
+		bool     submit = false;
+		bool     wait_for_free_entry = false;
+		{
+			Common::LockGuard lock(g_audioout2_context_mutex);
+			auto* state = audioout2_find_context_locked(ctx);
+			if (state == nullptr) {
+				return AUDIO_OUT2_ERROR_INVALID_PARAM;
+			}
 			audioout2_update_context_locked(state);
 			sleep_micros = audioout2_grain_micros(state->num_grains);
-			if (state->queued < state->queue_depth || use_device_clock) {
-				if (state->queued == 0) {
-					state->last_update = audioout2_clock();
+			if (state->uses_advance) {
+				// Upstream bd4c13dc / 75026cbe: commit reservations once, and
+				// don't report a full queue when a synchronous device push returns.
+				const auto reserved = std::exchange(state->reserved, 0u);
+				submit = reserved != 0;
+				if (submit) {
+					state->queued = std::min(state->queued + reserved,
+					                         state->queue_depth - (use_device_clock ? 1u : 0u));
 				}
+				wait_for_free_entry = blocking != 0;
+				if (!submit && !wait_for_free_entry) {
+					return OK;
+				}
+			} else if (state->queued < state->queue_depth || use_device_clock) {
 				if (state->queued < state->queue_depth) {
 					state->queued++;
 				}
-				g_audioout2_context_mutex.Unlock();
-				audioout2_queue_context_audio(ctx, blocking != 0);
+				submit = true;
+			}
+		}
+
+		if (submit) {
+			audioout2_queue_context_audio(ctx, blocking != 0);
+			if (!wait_for_free_entry) {
 				return OK;
 			}
 		}
-		g_audioout2_context_mutex.Unlock();
-
+		if (wait_for_free_entry) {
+			for (;;) {
+				{
+					Common::LockGuard lock(g_audioout2_context_mutex);
+					auto* state = audioout2_find_context_locked(ctx);
+					if (state == nullptr) {
+						return AUDIO_OUT2_ERROR_INVALID_PARAM;
+					}
+					audioout2_update_context_locked(state);
+					if (state->queued < state->queue_depth) {
+						return OK;
+					}
+				}
+				Common::Thread::SleepMicro(sleep_micros);
+				if (sleeps != nullptr) {
+					(*sleeps)++;
+					*slept += sleep_micros;
+				}
+			}
+		}
 		if (blocking == 0) {
 			return AUDIO_OUT2_ERROR_NOT_READY;
 		}
-
 		Common::Thread::SleepMicro(sleep_micros);
 		if (sleeps != nullptr) {
 			(*sleeps)++;
@@ -1158,32 +1207,29 @@ static int AudioOut2ContextPushImpl(AudioOut2ContextHandle ctx, uint32_t blockin
 	}
 }
 
+// Upstream 2d97fb50: do not tell the guest an invalid queue is ready.
 int KYTY_SYSV_ABI AudioOut2ContextGetQueueLevel(AudioOut2ContextHandle ctx, uint32_t* queue_level,
                                                 uint32_t* available_queues) {
 	if (Diag::TraceEnabled()) {
 		g_audioout2_push_trace.level_polls++;
 	}
+	if (queue_level == nullptr && available_queues == nullptr) {
+		return AUDIO_OUT2_ERROR_INVALID_PARAM;
+	}
+	Common::LockGuard lock(g_audioout2_context_mutex);
+	auto* state = audioout2_find_context_locked(ctx);
+	if (state == nullptr) {
+		return AUDIO_OUT2_ERROR_INVALID_PARAM;
+	}
+	audioout2_update_context_locked(state);
+	const auto level = state->queued + state->reserved;
 	if (queue_level != nullptr) {
-		*queue_level = 0;
+		*queue_level = level;
 	}
 	if (available_queues != nullptr) {
-		*available_queues = 4;
+		*available_queues = state->queue_depth - level;
 	}
-
-	g_audioout2_context_mutex.Lock();
-	if (auto* state = audioout2_find_context_locked(ctx); state != nullptr) {
-		audioout2_update_context_locked(state);
-		if (queue_level != nullptr) {
-			*queue_level = state->queued;
-		}
-		if (available_queues != nullptr) {
-			*available_queues =
-			    (state->queued < state->queue_depth ? state->queue_depth - state->queued : 0);
-		}
-	}
-	g_audioout2_context_mutex.Unlock();
-
-	return OK;
+	return level < state->queue_depth ? OK : AUDIO_OUT2_ERROR_NOT_READY;
 }
 
 int KYTY_SYSV_ABI AudioOut2PortCreate(AudioOut2ContextHandle ctx, const AudioOut2PortParam* params,
