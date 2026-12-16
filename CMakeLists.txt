@@ -3140,6 +3140,8 @@ install(FILES "${KYTY_TROPHY_UNLOCK_SOUND}" DESTINATION assets/sounds)
 # the global experimental preset (or pipeline skipping) for every title.
 set(KYTY_ASTRO_PRESETS
 	"${CMAKE_CURRENT_SOURCE_DIR}/tools/astro-performance.json"
+	"${CMAKE_CURRENT_SOURCE_DIR}/tools/astro-bot-adaptive-timing.py"
+	"${CMAKE_CURRENT_SOURCE_DIR}/tools/astro-bot-adaptive-timing.md"
 	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA01325.json"
 	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA21564.json"
 	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA21567.json")
