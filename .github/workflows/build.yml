@@ -44,9 +44,97 @@ jobs:
           fi
           gh api "repos/$GITHUB_REPOSITORY/releases/$id" --jq .draft | grep -Fx true
 
+  publish_v76_checkbox:
+    name: Publish v7.6 from the verified checkbox build
+    if: >-
+      github.repository == 'Coder787-source/KytyPlus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Publish v7.6 from verified checkbox build')
+    runs-on: ubuntu-latest
+    concurrency:
+      group: kytyplus-release-v7.6
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_RUN: '49948533187'
+      SOURCE_SHA: d611775a6d9aaf4803a33fdd1f7f11b2a44f9f0a
+      OLD_SHA: dd0622b0d5bce783443b69715de86db8ba839fd8
+      ARCHIVE_TAG: archive/kytyplus-7.6-initial-dd0622b
+    steps:
+      - name: Verify and package the exact three CI artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/actions/runs/$SOURCE_RUN" |
+            jq -e --arg sha "$SOURCE_SHA" '.head_sha == $sha and .conclusion == "success"'
+          download() {
+            local id="$1" name="$2" digest="$3" file="$4"
+            gh api "$repo/actions/artifacts/$id" |
+              jq -e --arg sha "$SOURCE_SHA" --arg name "$name" --arg digest "sha256:$digest" \
+                --argjson run "$SOURCE_RUN" \
+                '.workflow_run.id == $run and .workflow_run.head_sha == $sha and .name == $name and .expired == false and .digest == $digest'
+            gh api -H 'Accept: application/octet-stream' "$repo/actions/artifacts/$id/zip" > "$file"
+            printf '%s  %s\n' "$digest" "$file" | sha256sum --check -
+            unzip -tq "$file"
+          }
+          download 17069419343 KytyPlus-Windows-x64 a00d1ee8718ba1bd82dbb0b743ec887649ae527c46eeef455ac7f537c793011e windows.zip
+          download 17069183365 KytyPlus-macOS-x86_64 266926ccf8091bade771485303dfa192ceb900a45ca1b23f4ba3d1234b646d1c macos.zip
+          download 17069333496 KytyPlus-Linux-x86_64 193946a4bb07451f925a5df59a4e20c0d7bce63eea29b1db897351cce21e1fb7 linux.zip
+          unzip -p windows.zip KytyPlus-Windows-x64.zip > KytyPlus-v7.6-Windows-x64.zip
+          unzip -p macos.zip KytyPlus-macOS-x86_64.zip > KytyPlus-v7.6-macOS-x86_64.zip
+          unzip -tq KytyPlus-v7.6-Windows-x64.zip
+          unzip -tq KytyPlus-v7.6-macOS-x86_64.zip
+          unzip -q linux.zip -d linux
+          test -f linux/kyty_launcher
+          test -f linux/kyty_emulator
+          while IFS= read -r -d '' candidate; do
+            if file -b "$candidate" | grep -Eq '^ELF'; then chmod a+x "$candidate"; fi
+          done < <(find linux -type f -print0)
+          tar -C linux -czf KytyPlus-v7.6-Linux-x86_64.tar.gz .
+          tar -tzf KytyPlus-v7.6-Linux-x86_64.tar.gz > /dev/null
+          sha256sum KytyPlus-v7.6-*
+      - name: Publish prerelease without changing Latest
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          latest="$(gh api "$repo/releases/latest" --jq .tag_name)"
+          existing="$(gh api --paginate "$repo/releases?per_page=100" --jq '.[] | select(.tag_name == "v7.6") | .id')"
+          tag_sha="$(gh api "$repo/git/ref/tags/v7.6" --jq .object.sha)"
+          archive_sha="$(gh api "$repo/git/matching-refs/tags/$ARCHIVE_TAG" \
+            --jq '.[] | select(.ref == "refs/tags/archive/kytyplus-7.6-initial-dd0622b") | .object.sha')"
+          if [[ "$tag_sha" != "$SOURCE_SHA" ]]; then
+            test -z "$existing" && test "$tag_sha" = "$OLD_SHA"
+            if [[ -z "$archive_sha" ]]; then
+              gh api --method POST "$repo/git/refs" -f ref="refs/tags/$ARCHIVE_TAG" -f sha="$OLD_SHA" --jq .ref
+            fi
+            test "$(gh api "$repo/git/ref/tags/$ARCHIVE_TAG" --jq .object.sha)" = "$OLD_SHA"
+            test "$(gh api "$repo/git/ref/tags/v7.6" --jq .object.sha)" = "$OLD_SHA"
+            gh api --method PATCH "$repo/git/refs/tags/v7.6" -f sha="$SOURCE_SHA" -F force=false --jq .object.sha
+          fi
+          test "$(gh api "$repo/commits/v7.6" --jq .sha)" = "$SOURCE_SHA"
+          if [[ -z "$existing" ]]; then
+            cat > release-notes.md <<'EOF'
+          Built from the completed [Windows, macOS and Linux CI run](https://github.com/Coder787-source/KytyPlus/actions/runs/49948533187).
+
+          - Adds the off-by-default **Raw vertex buffer bounds (experimental)** checkbox to per-game Graphics settings. Intended for testing the Undisputed black arena; gameplay is not yet verified.
+          - Includes the upstream AudioOut2 queue changes for issue #33 and the macOS fixes for optional MoltenVK cull distance and relocated KosmicKrisp AGC memory.
+          - Windows is unsigned. macOS is ad-hoc signed and not notarized.
+          EOF
+            gh release create v7.6 KytyPlus-v7.6-Windows-x64.zip KytyPlus-v7.6-macOS-x86_64.zip \
+              KytyPlus-v7.6-Linux-x86_64.tar.gz --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --prerelease --latest=false --title 'KytyPlus v7.6' --notes-file release-notes.md
+          fi
+          gh release view v7.6 --repo "$GITHUB_REPOSITORY" --json isPrerelease,isDraft,assets,url |
+            jq -e 'select(.isPrerelease and (.isDraft | not)) |
+              select(([.assets[].name] | sort) == ["KytyPlus-v7.6-Linux-x86_64.tar.gz","KytyPlus-v7.6-Windows-x64.zip","KytyPlus-v7.6-macOS-x86_64.zip"]) | .url'
+          test "$(gh api "$repo/releases/latest" --jq .tag_name)" = "$latest"
+
   metadata:
     if: >-
-      ${{ !(github.repository == 'Coder787-source/KytyPlus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Hold v7.6 prerelease')) }}
+      ${{ !(github.repository == 'Coder787-source/KytyPlus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Publish v7.6 from verified checkbox build')) && !(github.repository == 'Coder787-source/KytyPlus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Hold v7.6 prerelease')) }}
     name: Prepare build metadata
     runs-on: ubuntu-latest
     env:
