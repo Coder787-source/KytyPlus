@@ -10,8 +10,15 @@ from pathlib import Path
 
 COMPAT_PATH = Path(__file__).resolve().parents[2] / "COMPATIBILITY.md"
 REPO_URL = "https://github.com/Coder787-source/KytyPlus"
-HEADER = "| Title | Title ID | Status | Last tested (version) | Reports |"
-SEPARATOR = "|---|---|---|---|---|"
+HEADER = "| Title | Title ID | OS | Status | Last tested (version) | Report |"
+SEPARATOR = "|---|---|---|---|---|---|"
+OS_FAMILIES = {
+    "Windows": re.compile(r"\b(?:windows|win(?:dows)?\s*(?:7|8|10|11)|w(?:10|11))\b", re.I),
+    "macOS": re.compile(r"\b(?:mac\s*os(?:\s*x)?|os\s*x|darwin|macintosh|mac)\b", re.I),
+    "Linux": re.compile(r"\b(?:linux|ubuntu|debian|fedora|arch|manjaro|mint|steamos|steam\s*deck|opensuse|suse|gentoo|nobara|bazzite|pop[!_\s-]*os|cachyos|endeavouros|zorin)\b", re.I),
+}
+ISSUE_LINK = re.compile(re.escape(REPO_URL) + r"/issues/([1-9]\d*)(?=[)#])")
+RETIRED_REPORTS = re.compile(r"<!-- Retired compatibility reports:\s*([\d,\s]+) -->")
 STATUSES = {
     "Does not boot", "Boots / logos only", "Reaches menu", "Ingame (broken)",
     "Ingame (playable-ish)", "Ingame (unrated)", "Playable", "Other",
@@ -64,6 +71,23 @@ def safe_cell(value, max_length=240):
     return value
 
 
+def normalize_os(value):
+    """Normalize OS versions and Linux distributions to one platform family."""
+    matches = [name for name, pattern in OS_FAMILIES.items() if pattern.search(value)]
+    if len(matches) != 1:
+        raise ValueError("Specify one operating system family (Windows, macOS or Linux) per report")
+    return matches[0]
+
+
+def title_key(value):
+    """Treat spelling variations such as Astro Bot and ASTROBOT as one title."""
+    return "".join(char for char in unescape(value).casefold() if char.isalnum())
+
+
+def issue_numbers(report_cell):
+    return [int(number) for number in ISSUE_LINK.findall(report_cell)]
+
+
 def parse_report(body, issue_number):
     if not re.fullmatch(r"[1-9]\d*", str(issue_number)):
         raise ValueError("Expected a positive issue number")
@@ -80,10 +104,11 @@ def parse_report(body, issue_number):
     title, title_id = split_title_id(game, serial)
     if not title:
         raise ValueError("Report does not identify a game")
-    platform = field(fields, "OS")
-    if platform:
+    platform = field(fields, "OS", "Operating system")
+    family = normalize_os(platform)
+    if platform.casefold() != family.casefold():
         status += " (" + safe_cell(platform, 100) + ")"
-    return [safe_cell(title), title_id, status, safe_cell(version),
+    return [safe_cell(title), title_id, family, status, safe_cell(version),
             f"[#{issue_number}]({REPO_URL}/issues/{issue_number})"]
 
 
@@ -106,40 +131,55 @@ def update_table(content, report, force=False):
     rows = []
     for line in lines[header + 2:end]:
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if len(cells) != 5:
+        if len(cells) != 6:
             raise ValueError(f"Malformed native table row: {line!r}")
         if not cells[0].startswith("_No reports yet"):
             rows.append(cells)
 
-    title, title_id, status, version, report_link = report
-    issue_url = report_link.split("](", 1)[1][:-1]
+    title, title_id, family, status, version, report_link = report
+    if family not in OS_FAMILIES:
+        raise ValueError("New reports must identify one supported operating system")
+    numbers = issue_numbers(report_link)
+    if len(numbers) != 1:
+        raise ValueError("Expected a single canonical report issue link")
+    number = numbers[0]
+
+    # A deliberately removed report must not silently return on label/close replay.
+    retired = {
+        int(item)
+        for match in RETIRED_REPORTS.findall("".join(lines[:header]))
+        for item in re.findall(r"\d+", match)
+    }
+    if number in retired and not force:
+        return content
+
+    # Scope all matching to the same OS. Regional serial changes do not create
+    # a second row when the normalized title is the same on that platform.
+    candidates = [row for row in rows if row[2] == family]
     matches = [
-        row for row in rows
-        if title_id and normalize_id(row[1]) == title_id
+        row for row in candidates
+        if (title_id and normalize_id(row[1]) == title_id)
+        or title_key(row[0]) == title_key(title)
     ]
-    if not matches:
-        matches = [
-            row for row in rows
-            if unescape(row[0]).casefold() == unescape(title).casefold()
-            and (not title_id or not normalize_id(row[1]))
-        ]
     if len(matches) > 1:
-        raise ValueError("Ambiguous title match; provide the specific PS5 serial")
+        raise ValueError("Ambiguous same-platform game match; reconcile duplicate rows")
     existing = matches[0] if matches else None
     if existing is not None:
-        # Replaying an already cited report cannot roll back newer results.
-        already_recorded = re.search(re.escape(issue_url) + r"(?=[)#])", existing[4])
-        if already_recorded and not force:
+        # GitHub issue numbers are assigned in submission order. This also
+        # handles concurrent approvals that complete out of order.
+        previous = issue_numbers(existing[5])
+        if previous and number <= max(previous) and not force:
             return content
-        existing[1] = title_id or existing[1]
-        existing[2] = status
-        existing[3] = version
-        if not already_recorded:
-            existing[4] = f"{existing[4]}, {report_link}" if existing[4] else report_link
+        # A serial-only or serial-less report should not discard known identity.
+        if not title_id:
+            title_id = existing[1]
+        if title_id and normalize_id(title) == title_id and title_key(title) == title_key(title_id):
+            title = existing[0]
+        existing[:] = [title, title_id, family, status, version, report_link]
     else:
         rows.append(report)
 
-    rows.sort(key=lambda row: (row[0].casefold(), row[1]))
+    rows.sort(key=lambda row: (title_key(row[0]), row[1], row[2].casefold()))
     updated = [HEADER + "\n", SEPARATOR + "\n"]
     updated.extend("| " + " | ".join(row) + " |\n" for row in rows)
     return "".join(lines[:header] + updated + lines[end:])

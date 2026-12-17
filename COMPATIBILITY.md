@@ -22,32 +22,34 @@ Community and maintainer test results for KytyPlus. Submit a legally obtained ga
 
 1. Testers file a [compatibility report](https://github.com/Coder787-source/KytyPlus/issues/new?template=compatibility.yml) or [game emulation status report](https://github.com/Coder787-source/KytyPlus/issues/new?template=kytyps5-game-emulation.yaml) for a **legally obtained** game.
 2. A maintainer reviews the report and closes it as **completed** with the `compatibility` label. The [compatibility bot](.github/workflows/compat-table-update.yml) updates the native table automatically. Close as **not planned** instead if the report should not be added. The maintainer can also manually run the workflow with an issue number; select the `refresh` option only when intentionally overriding the approval gate or a previously recorded result.
-3. The bot matches by normalized Title ID first, then by title if the ID is unknown. New approved reports update the existing row and retain earlier issue links. Replaying an already recorded issue does not roll back a newer result unless explicitly refreshed via manual dispatch.
+3. The bot matches a game by normalized Title ID or title **within the same operating system family** (Windows, macOS or Linux). A newer approved issue replaces the entire previous result for that game and OS, including its report link; results on other operating systems are unchanged. Issue numbers determine report recency, so reprocessing an older issue cannot roll back a newer result. Manual refresh is an explicit override.
 4. Reports are sorted alphabetically. The maintainer may summarize open issues or follow-up comments, clearly indicating the version and limitations. Those reports do not imply that the issues are resolved.
 
 ## Native (PS5)
 
-Each row summarizes a reported result rather than certifying all systems or versions. Older results, especially those before v7.2, are retained for comparison. The [v7.1 snapshot](https://github.com/Coder787-source/KytyPlus/blob/v7.1/COMPATIBILITY.md) contains the original historical entries.
+Each row records the latest available result for a game on one operating system family. Historical results without a confirmed operating system are marked Unknown and cannot replace a platform-specific result. Older results, especially those before v7.2, should be retested. The [v7.1 snapshot](https://github.com/Coder787-source/KytyPlus/blob/v7.1/COMPATIBILITY.md) contains the original historical entries.
 
-| Title | Title ID | Status | Last tested (version) | Reports |
-|---|---|---|---|---|
-| Astro Bot | PPSA21564 | Ingame (playable-ish) (Windows 11, Radeon 780M, delta time; other levels untested). macOS M4 Pro: both v7.5 backends fail startup (KosmicKrisp DMEM mapping; MoltenVK shaderCullDistance). v6.5 rendered 3D at 8–12 FPS with shading artifacts. | v7.5 | [#32](https://github.com/Coder787-source/KytyPlus/issues/32), [#30 update](https://github.com/Coder787-source/KytyPlus/issues/30#issuecomment-7771662597), [#27](https://github.com/Coder787-source/KytyPlus/issues/27) |
-| Astro Bot | PPSA21567 | Boots / logos only (Linux Mint, RTX 3000; crash after intro). Earlier v4.5 maintainer gameplay on Radeon 840M and v5.8 Windows logo-only report; no newer same-ID GitHub result. | v5.9 | [#26](https://github.com/Coder787-source/KytyPlus/issues/26), [#23](https://github.com/Coder787-source/KytyPlus/issues/23), maintainer (v4.5) |
-| Astro's Playroom | PPSA01325 | Does not boot (reported patch/launcher issue; no gameplay verified in this report). | v3.8 | [#13](https://github.com/Coder787-source/KytyPlus/issues/13) |
-| Crash Bandicoot 4: It's About Time | PPSA02433 | Ingame (broken) (intro cutscene chain plays end-to-end; gameplay starts but is broken - crashes or corrupt visuals; upstream v0.0.5.5 gets farther than KytyPlus - #88) | v3.8 | maintainer (Radeon 840M) + [#88](https://github.com/KytyPS5/KytyPS5/issues/88) |
-| Dead Cells | PPSA15554 | Playable | v4.1 | [#3](https://github.com/Coder787-source/KytyPlus/issues/3) |
-| Demon's Souls | PPSA01341 | Ingame (broken) (tutorial reached, about 1 FPS; earlier intro and image-allocation crashes). | v5.7 | [#17 update](https://github.com/Coder787-source/KytyPlus/issues/17#issuecomment-6519253610), [#17 update](https://github.com/Coder787-source/KytyPlus/issues/17#issuecomment-6497204519), [#16](https://github.com/Coder787-source/KytyPlus/issues/16) |
-| Dynasty Warriors: Origins | PPSA15972 | Ingame (broken) (game 01.008.000; audio works on retest with file logging, about 1 FPS at the inn). | v7.5 | [#33](https://github.com/Coder787-source/KytyPlus/issues/33), [#33 update](https://github.com/Coder787-source/KytyPlus/issues/33#issuecomment-7788335550) |
-| Gran Turismo 7 | PPSA01317 | Other (PKG installation failure; game not tested in gameplay). | 0.3.0 | [#20](https://github.com/Coder787-source/KytyPlus/issues/20) |
-| Halloween |  | Other (startup/boot crash; exact reached screen and game ID unconfirmed). | v7.5 | [#33](https://github.com/Coder787-source/KytyPlus/issues/33) |
-| Klonoa Phantasy Reverie Series | PPSA04795 | Playable (historical recording; now unavailable). | v3.9 | [#WBa1htjsqc8](https://www.youtube.com/watch?v=WBa1htjsqc8&t=2s) |
-| LEGO Voyagers | PPSA23732 | Other (macOS M1; starts with music but black screen; no visible gameplay confirmed). | v5.7 | [#18](https://github.com/Coder787-source/KytyPlus/issues/18), [#18 update](https://github.com/Coder787-source/KytyPlus/issues/18#issuecomment-6426241018), [#18 update](https://github.com/Coder787-source/KytyPlus/issues/18#issuecomment-6506723878) |
-| Marvel's Wolverine | PPSA03671 | Ingame (broken) (maintainer local experimental build; gameplay reached at roughly 1–2 FPS; not a released-build result). | Local experimental build (v7.5 era) | maintainer local test |
-| Minecraft | PPSA17221 | Playable | v4.0 | maintainer |
-| Silent Hill 2 Remake | PPSA08709 | Other (interactive content-warning screen; stable 4-min run, single-digit FPS, first iGPU result; could boot further but untested, upstream baseline: crash at boot/splash #210, #77) | v3.5 | maintainer (Radeon 840M) |
-| Smurfs Kart | PPSA14050 | Reaches menu (in-menu display works; black screen when race starts; historical recording now unavailable). | v3.9 | [#HI2zP3J08RQ](https://www.youtube.com/watch?v=HI2zP3J08RQ) |
-| Sonic Superstars | PPSA06888 | Playable | Source build (game 01.001.008; see notes) | [#12](https://github.com/Coder787-source/KytyPlus/issues/12), [test notes](https://github.com/Coder787-source/KytyPlus/issues/12) |
-| Undisputed | PPSA21915 | Ingame (broken) (game 01.000.000; audio and HUD work, about 56 native FPS with FG off, arena and boxers invisible). | v7.5 | [#33](https://github.com/Coder787-source/KytyPlus/issues/33), [#33 update](https://github.com/Coder787-source/KytyPlus/issues/33#issuecomment-7788842760) |
+<!-- Retired compatibility reports: 26 -->
+
+| Title | Title ID | OS | Status | Last tested (version) | Report |
+|---|---|---|---|---|---|
+| Astro Bot | PPSA21564 | macOS | Does not boot (M4 Pro; KosmicKrisp DMEM mapping failure, MoltenVK shaderCullDistance startup rejection). | v7.5 | [#30 update](https://github.com/Coder787-source/KytyPlus/issues/30#issuecomment-7771662597) |
+| Astro Bot | PPSA21564 | Windows | Ingame (playable-ish) (Windows 11, Radeon 780M, delta time; other levels untested). | v7.5 | [#32](https://github.com/Coder787-source/KytyPlus/issues/32) |
+| Astro's Playroom | PPSA01325 | Windows | Does not boot (reported patch/launcher issue; no gameplay verified in this report). | v3.8 | [#13](https://github.com/Coder787-source/KytyPlus/issues/13) |
+| Crash Bandicoot 4: It's About Time | PPSA02433 | Unknown | Ingame (broken) (intro cutscene chain plays end-to-end; gameplay starts but is broken - crashes or corrupt visuals; upstream v0.0.5.5 gets farther than KytyPlus - #88) | v3.8 | maintainer (Radeon 840M) + [#88](https://github.com/KytyPS5/KytyPS5/issues/88) |
+| Dead Cells | PPSA15554 | Windows | Playable | v4.1 | [#3](https://github.com/Coder787-source/KytyPlus/issues/3) |
+| Demon's Souls | PPSA01341 | Windows | Ingame (broken) (tutorial reached, about 1 FPS). | v5.7 | [#17 update](https://github.com/Coder787-source/KytyPlus/issues/17#issuecomment-6519253610) |
+| Dynasty Warriors: Origins | PPSA15972 | Windows | Ingame (broken) (game 01.008.000; audio works on retest with file logging, about 1 FPS at the inn). | v7.5 | [#33 update](https://github.com/Coder787-source/KytyPlus/issues/33#issuecomment-7788335550) |
+| Gran Turismo 7 | PPSA01317 | Windows | Other (PKG installation failure; game not tested in gameplay). | 0.3.0 | [#20](https://github.com/Coder787-source/KytyPlus/issues/20) |
+| Halloween |  | Windows | Other (startup/boot crash; exact reached screen and game ID unconfirmed). | v7.5 | [#33](https://github.com/Coder787-source/KytyPlus/issues/33) |
+| Klonoa Phantasy Reverie Series | PPSA04795 | Unknown | Playable (historical recording; now unavailable). | v3.9 | [#WBa1htjsqc8](https://www.youtube.com/watch?v=WBa1htjsqc8&t=2s) |
+| LEGO Voyagers | PPSA23732 | macOS | Other (macOS M1; starts with music but black screen; no visible gameplay confirmed). | v5.7 | [#18 update](https://github.com/Coder787-source/KytyPlus/issues/18#issuecomment-6506723878) |
+| Marvel's Wolverine | PPSA03671 | Windows | Ingame (broken) (maintainer local experimental build; gameplay reached at roughly 1–2 FPS; not a released-build result). | Local experimental build (v7.5 era) | maintainer local test |
+| Minecraft | PPSA17221 | Unknown | Playable | v4.0 | maintainer |
+| Silent Hill 2 Remake | PPSA08709 | Unknown | Other (interactive content-warning screen; stable 4-min run, single-digit FPS, first iGPU result; could boot further but untested, upstream baseline: crash at boot/splash #210, #77) | v3.5 | maintainer (Radeon 840M) |
+| Smurfs Kart | PPSA14050 | Unknown | Reaches menu (in-menu display works; black screen when race starts; historical recording now unavailable). | v3.9 | [#HI2zP3J08RQ](https://www.youtube.com/watch?v=HI2zP3J08RQ) |
+| Sonic Superstars | PPSA06888 | Windows | Playable | Source build (game 01.001.008; see notes) | [#12](https://github.com/Coder787-source/KytyPlus/issues/12) |
+| Undisputed | PPSA21915 | Windows | Ingame (broken) (game 01.000.000; audio and HUD work, about 56 native FPS with FG off, arena and boxers invisible). | v7.5 | [#33 update](https://github.com/Coder787-source/KytyPlus/issues/33#issuecomment-7788842760) |
 
 ---
 

@@ -48,6 +48,7 @@ jobs:
           for attempt in 1 2 3 4 5; do
             git fetch origin +refs/heads/main:refs/remotes/origin/main
             git reset --hard origin/main
+            python3 -B .github/scripts/test_update_compat_table.py
             python3 .github/scripts/update_compat_table.py
             git add COMPATIBILITY.md
             if git diff --cached --quiet; then
