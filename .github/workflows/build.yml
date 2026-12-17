@@ -60,7 +60,7 @@ jobs:
       SOURCE_RUN: '49948533187'
       SOURCE_SHA: d611775a6d9aaf4803a33fdd1f7f11b2a44f9f0a
       OLD_SHA: dd0622b0d5bce783443b69715de86db8ba839fd8
-      ARCHIVE_TAG: archive/kytyplus-7.6-initial-dd0622b
+      ARCHIVE_BRANCH: archive/v7.6-initial-dd0622b
     steps:
       - name: Verify and package the exact three CI artifacts
         shell: bash
@@ -103,14 +103,9 @@ jobs:
           latest="$(gh api "$repo/releases/latest" --jq .tag_name)"
           existing="$(gh api --paginate "$repo/releases?per_page=100" --jq '.[] | select(.tag_name == "v7.6") | .id')"
           tag_sha="$(gh api "$repo/git/ref/tags/v7.6" --jq .object.sha)"
-          archive_sha="$(gh api "$repo/git/matching-refs/tags/$ARCHIVE_TAG" \
-            --jq '.[] | select(.ref == "refs/tags/archive/kytyplus-7.6-initial-dd0622b") | .object.sha')"
           if [[ "$tag_sha" != "$SOURCE_SHA" ]]; then
             test -z "$existing" && test "$tag_sha" = "$OLD_SHA"
-            if [[ -z "$archive_sha" ]]; then
-              gh api --method POST "$repo/git/refs" -f ref="refs/tags/$ARCHIVE_TAG" -f sha="$OLD_SHA" --jq .ref
-            fi
-            test "$(gh api "$repo/git/ref/tags/$ARCHIVE_TAG" --jq .object.sha)" = "$OLD_SHA"
+            test "$(gh api "$repo/git/ref/heads/$ARCHIVE_BRANCH" --jq .object.sha)" = "$OLD_SHA"
             test "$(gh api "$repo/git/ref/tags/v7.6" --jq .object.sha)" = "$OLD_SHA"
             gh api --method PATCH "$repo/git/refs/tags/v7.6" -f sha="$SOURCE_SHA" -F force=false --jq .object.sha
           fi
