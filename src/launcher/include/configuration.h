@@ -192,6 +192,7 @@ public:
 	// "Faster GPU synchronisation (experimental)", per game (key fast_gpu_sync): the game starts
 	// with FastGpuSyncVariables() (ApplyFastGpuSync).
 	bool                   fast_gpu_sync               = false;
+	bool                   vertex_raw_bounds          = false;
 	bool                   shader_cache_enabled        = true;
 	bool                   trophy_enabled              = true;
 	int                    trophy_duration_seconds     = 6;
@@ -248,6 +249,7 @@ public:
 		gpu_occlusion_accurate      = other.gpu_occlusion_accurate;
 		relaxed_shader_float        = other.relaxed_shader_float;
 		fast_gpu_sync               = other.fast_gpu_sync;
+		vertex_raw_bounds          = other.vertex_raw_bounds;
 		shader_cache_enabled        = other.shader_cache_enabled;
 		trophy_enabled              = other.trophy_enabled;
 		trophy_duration_seconds     = other.trophy_duration_seconds;
@@ -306,6 +308,8 @@ public:
 	// a value from u59-preset.json, a title preset or the user's environment wins. Without it,
 	// nothing changes.
 	void ApplyFastGpuSync(QProcessEnvironment& environment) const;
+	// A GUI launch sets either value explicitly so unchecking also works from an inherited shell.
+	void ApplyVertexRawBounds(QProcessEnvironment& environment) const;
 	// Call on a temporary configuration: validation can fail after loading values.
 	bool SetGameSettings(const QJsonObject& settings, QString& error);
 

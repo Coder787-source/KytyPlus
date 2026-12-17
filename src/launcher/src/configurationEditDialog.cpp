@@ -422,6 +422,7 @@ void ConfigurationEditDialog::Init(const Configuration& info) {
 	m_ui->checkBox_tessellation->setChecked(info.tessellation_enabled);
 	m_ui->checkBox_relaxed_shader_float->setChecked(info.relaxed_shader_float);
 	m_ui->checkBox_fast_gpu_sync->setChecked(info.fast_gpu_sync);
+	m_ui->checkBox_vertex_raw_bounds->setChecked(!m_global_settings && info.vertex_raw_bounds);
 	m_ui->checkBox_skip_notice_screen->setChecked(info.skip_notice_screen);
 	m_ui->checkBox_network_connected->setChecked(info.network_connected);
 	m_ui->checkBox_psn_emulation->setChecked(info.psn_emulation_enabled);
@@ -544,6 +545,7 @@ void ConfigurationEditDialog::InitGameDirectories() {
 
 void ConfigurationEditDialog::SetGlobalSettings(const QStringList& dirs, const QString& addons_dir) {
 	m_global_settings = true;
+	m_ui->graphicsLayout->setRowVisible(m_ui->checkBox_vertex_raw_bounds, false);
 	m_addons_dir_edit->setText(QDir::toNativeSeparators(addons_dir));
 	auto* menu = new QMenu(m_ui->settings_button);
 	menu->addAction(tr("Import..."), this, &ConfigurationEditDialog::ImportGameSettings);
@@ -682,6 +684,7 @@ static void UpdateInfo(Configuration& info, Ui::ConfigurationEditDialog& ui, boo
 	info.gpu_occlusion_accurate    = ui.checkBox_gpu_occlusion->isChecked();
 	info.relaxed_shader_float      = ui.checkBox_relaxed_shader_float->isChecked();
 	info.fast_gpu_sync             = ui.checkBox_fast_gpu_sync->isChecked();
+	info.vertex_raw_bounds         = !global_settings && ui.checkBox_vertex_raw_bounds->isChecked();
 	info.skip_notice_screen        = ui.checkBox_skip_notice_screen->isChecked();
 	info.network_connected         = ui.checkBox_network_connected->isChecked();
 	info.psn_emulation_enabled     = ui.checkBox_psn_emulation->isChecked();

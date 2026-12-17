@@ -53,6 +53,7 @@ QVariantMap Configuration::GameSettings() const {
 	KYTY_CFG_SET(gpu_occlusion_accurate);
 	KYTY_CFG_SET(relaxed_shader_float);
 	KYTY_CFG_SET(fast_gpu_sync);
+	KYTY_CFG_SET(vertex_raw_bounds);
 	KYTY_CFG_SET(shader_cache_enabled);
 	KYTY_CFG_SET(trophy_enabled);
 	KYTY_CFG_SET(trophy_duration_seconds);
@@ -108,6 +109,11 @@ void Configuration::ApplyFastGpuSync(QProcessEnvironment& environment) const {
 	}
 }
 
+void Configuration::ApplyVertexRawBounds(QProcessEnvironment& environment) const {
+	environment.insert(QStringLiteral("KYTY_VERTEX_RAW_BOUNDS"),
+	                   vertex_raw_bounds ? QStringLiteral("1") : QStringLiteral("0"));
+}
+
 template <class Settings>
 void Configuration::ReadGameSettingsValues(const Settings& s) {
 #define KYTY_CFG_GET(n) n = s.value(QStringLiteral(#n)).template value<decltype(n)>()
@@ -141,6 +147,7 @@ void Configuration::ReadGameSettingsValues(const Settings& s) {
 	gpu_occlusion_accurate = s.value("gpu_occlusion_accurate", gpu_occlusion_accurate).toBool();
 	KYTY_CFG_GET(relaxed_shader_float);
 	fast_gpu_sync        = s.value("fast_gpu_sync", false).toBool();
+	vertex_raw_bounds    = s.value("vertex_raw_bounds", false).toBool();
 	shader_cache_enabled = s.value("shader_cache_enabled", shader_cache_enabled).toBool();
 	trophy_enabled       = s.value("trophy_enabled", trophy_enabled).toBool();
 	KYTY_CFG_GET(trophy_duration_seconds);

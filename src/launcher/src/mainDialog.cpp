@@ -603,6 +603,7 @@ static QStringList SetupEmulatorProcess(QProcess* process, const QString& interp
 	{
 		auto environment = process->processEnvironment();
 		info.ApplyFastGpuSync(environment);
+		info.ApplyVertexRawBounds(environment);
 		if (info.upscaler_method != Configuration::UpscalerMethod::Off) {
 			environment.insert(QStringLiteral("KYTY_UPSCALER"),
 			                   info.upscaler_method == Configuration::UpscalerMethod::Fsr31

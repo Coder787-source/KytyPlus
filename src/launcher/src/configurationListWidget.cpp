@@ -567,6 +567,7 @@ ConfigurationListWidget::CreateConfiguration(const ConfigurationItem& item) cons
 	if (custom == nullptr) {
 		// No config of its own: the global settings, with the settings this title was tested with
 		// on top. Saving the game's dialog turns them into its own config.
+		info->vertex_raw_bounds = false; // Only a game-specific configuration can enable it.
 		info->ApplyRecommendedGameSettings(info->title_id);
 	}
 	info->CopyGlobalOnlySettingsFrom(m_global_info);

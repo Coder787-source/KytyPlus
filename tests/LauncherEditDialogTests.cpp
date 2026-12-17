@@ -69,6 +69,24 @@ int main(int argc, char** argv) {
 		Check(pssr->currentText() == QStringLiteral("Linear"), "disabling FSR restores linear PSSR");
 	}
 
+	{
+		Configuration info;
+		info.title_id = QStringLiteral("PPSA21915");
+		ConfigurationEditDialog dialog(info);
+		auto* bounds = Find<QCheckBox>(dialog, "checkBox_vertex_raw_bounds");
+		Check(!bounds->isHidden() && !bounds->isChecked(), "game's raw bounds control defaults off");
+		bounds->click();
+		Find<QPushButton>(dialog, "ok_button")->click();
+		Check(dialog.result() == QDialog::Accepted && info.vertex_raw_bounds,
+		      "saving per-game raw bounds opts in");
+		ConfigurationEditDialog reopened(info);
+		Check(Checked(reopened, "checkBox_vertex_raw_bounds"), "raw bounds stays on when reopened");
+		Find<QPushButton>(reopened, "clear_button")->click();
+		Check(!Checked(reopened, "checkBox_vertex_raw_bounds"), "Reset turns raw bounds off");
+		Find<QPushButton>(reopened, "ok_button")->click();
+		Check(!info.vertex_raw_bounds, "saving the unchecked control opts out");
+	}
+
 
 	// A title with an entry, opened with a config that has none of its settings (one saved by an
 	// earlier launcher).
@@ -138,6 +156,8 @@ int main(int argc, char** argv) {
 		info.tessellation_enabled = true;
 		ConfigurationEditDialog dialog(info);
 		dialog.SetGlobalSettings({}, {});
+		Check(Find<QCheckBox>(dialog, "checkBox_vertex_raw_bounds")->isHidden(),
+		      "raw bounds is not a global control");
 		Check(dialog.findChild<QPushButton*>(QStringLiteral("recommended_button")) == nullptr,
 		      "the global settings have no Recommended button");
 		Find<QPushButton>(dialog, "clear_button")->click();

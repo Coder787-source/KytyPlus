@@ -196,6 +196,34 @@ int main() {
 		      "the switches the preset leaves alone are added");
 	}
 
+	// A legacy config or a disabled game cannot inherit an enabled child-process switch.
+	{
+		const auto key = QStringLiteral("KYTY_VERTEX_RAW_BOUNDS");
+		QSettings settings(dir.filePath(QStringLiteral("vertex-raw.ini")), QSettings::IniFormat);
+		Configuration enabled;
+		enabled.vertex_raw_bounds = true;
+		Configuration old;
+		old.CopyEmulatorSettingsFrom(enabled);
+		Check(old.vertex_raw_bounds, "per-game copy keeps raw bounds");
+		old.ReadSettings(&settings);
+		Check(!old.vertex_raw_bounds, "legacy settings default raw bounds to off");
+
+		enabled.WriteSettings(&settings);
+		Configuration selected;
+		selected.ReadSettings(&settings);
+		Check(selected.vertex_raw_bounds, "selected raw bounds survives saving and loading");
+		QProcessEnvironment environment;
+		selected.ApplyVertexRawBounds(environment);
+		Check(environment.value(key) == QStringLiteral("1"), "selected game opts in");
+		old.ApplyVertexRawBounds(environment);
+		Check(environment.value(key) == QStringLiteral("0"), "unchecked game overrides a stale opt-in");
+		selected.vertex_raw_bounds = false;
+		selected.WriteSettings(&settings);
+		selected.vertex_raw_bounds = true;
+		selected.ReadSettings(&settings);
+		Check(!selected.vertex_raw_bounds, "turning raw bounds off survives saving and loading");
+	}
+
 	Check(Configuration::ShaderOptimizationTypeFromText(QStringLiteral("None")) ==
 	          Configuration::ShaderOptimizationType::None,
 	      "None not parsed");

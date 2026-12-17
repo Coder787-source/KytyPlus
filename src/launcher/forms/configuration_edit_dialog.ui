@@ -357,6 +357,12 @@
               <property name="text"><string>Faster GPU synchronisation (experimental)</string></property>
              </widget>
             </item>
+            <item row="14" column="1">
+             <widget class="QCheckBox" name="checkBox_vertex_raw_bounds">
+              <property name="toolTip"><string>Use byte bounds for raw vertex buffers in this game. Experimental workaround for Undisputed's black arena. Restart the game to apply. Turn it off if graphics get worse.</string></property>
+              <property name="text"><string>Raw vertex buffer bounds (experimental)</string></property>
+             </widget>
+            </item>
            </layout>
           </widget>
          </item>
