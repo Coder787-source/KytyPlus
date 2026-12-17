@@ -7,7 +7,11 @@
 #include "libs/libs.h"
 #include "loader/symbolDatabase.h"
 
+#include <algorithm>
+#include <array>
 #include <cstring>
+#include <mutex>
+#include <span>
 #include <string>
 
 namespace Libs {
@@ -18,6 +22,10 @@ namespace UserService {
 
 struct UserServiceLoginUserIdList {
 	int user_id[4];
+};
+
+struct UserServiceRegisteredUserIdList {
+	int user_id[20];
 };
 
 enum UserServiceEventType { UserServiceEventTypeLogin, UserServiceEventTypeLogout };
@@ -50,15 +58,59 @@ static int GetLoggedInPlayer(int user_id) {
 	return IsPlayerLoggedIn(player) ? player : -1;
 }
 
+
+// Login notifications belong to a service session, not the emulator process.
+// A title can poll before finishing its input setup. If that happens, the
+// first explicit initialization rearms notifications; repeated initialization
+// in an already live session must never manufacture duplicate logins.
+static std::mutex g_event_mutex;
+static bool g_initialized = false;
+static std::array<bool, Config::MAX_PLAYERS> g_logged_in {};
+
+static void InitializeEventSession() {
+	std::scoped_lock lock(g_event_mutex);
+	if (!g_initialized) {
+		g_logged_in.fill(false);
+		g_initialized = true;
+	}
+}
+
+static void ListLoggedInUsers(std::span<int> user_ids) {
+	size_t count = 0;
+	for (int player = 0; player < Config::MAX_PLAYERS; player++) {
+		if (IsPlayerLoggedIn(player)) {
+			user_ids[count++] = Config::GetPlayerUserId(player);
+		}
+	}
+	std::ranges::fill(user_ids.subspan(count), -1);
+}
+
 static KYTY_SYSV_ABI int UserServiceInitialize(const void* /*params*/) {
 	PRINT_NAME();
-
+	InitializeEventSession();
 	return OK;
 }
 
 static KYTY_SYSV_ABI int UserServiceInitialize2() {
 	PRINT_NAME();
+	InitializeEventSession();
+	return OK;
+}
 
+static KYTY_SYSV_ABI int UserServiceTerminate() {
+	PRINT_NAME();
+	std::scoped_lock lock(g_event_mutex);
+	g_initialized = false;
+	g_logged_in.fill(false);
+	return OK;
+}
+
+static KYTY_SYSV_ABI int UserServiceGetForegroundUser(int* user_id) {
+	PRINT_NAME();
+	if (user_id == nullptr) {
+		return USER_SERVICE_ERROR_INVALID_ARGUMENT;
+	}
+	*user_id = Config::GetUserId();
 	return OK;
 }
 
@@ -75,14 +127,15 @@ static KYTY_SYSV_ABI int UserServiceGetInitialUser(int* user_id) {
 static KYTY_SYSV_ABI int UserServiceGetEvent(SceUserServiceEvent* event) {
 	PRINT_NAME();
 
-	EXIT_NOT_IMPLEMENTED(event == nullptr);
-
-	static bool logged_in[Config::MAX_PLAYERS] = {};
+	if (event == nullptr) {
+		return USER_SERVICE_ERROR_INVALID_ARGUMENT;
+	}
+	std::scoped_lock lock(g_event_mutex);
 
 	for (int player = 0; player < Config::MAX_PLAYERS; player++) {
 		const bool connected = IsPlayerLoggedIn(player);
-		if (connected != logged_in[player]) {
-			logged_in[player] = connected;
+		if (connected != g_logged_in[player]) {
+			g_logged_in[player] = connected;
 			event->event_type = connected ? UserServiceEventTypeLogin : UserServiceEventTypeLogout;
 			event->user_id    = Config::GetPlayerUserId(player);
 			return OK;
@@ -97,16 +150,16 @@ static KYTY_SYSV_ABI int UserServiceGetLoginUserIdList(UserServiceLoginUserIdLis
 
 	EXIT_NOT_IMPLEMENTED(user_id_list == nullptr);
 
-	int count = 0;
-	for (int player = 0; player < Config::MAX_PLAYERS; player++) {
-		if (IsPlayerLoggedIn(player)) {
-			user_id_list->user_id[count++] = Config::GetPlayerUserId(player);
-		}
-	}
-	while (count < Config::MAX_PLAYERS) {
-		user_id_list->user_id[count++] = -1;
-	}
+	ListLoggedInUsers(user_id_list->user_id);
+	return OK;
+}
 
+static KYTY_SYSV_ABI int UserServiceGetRegisteredUserIdList(UserServiceRegisteredUserIdList* user_id_list) {
+	PRINT_NAME();
+	if (user_id_list == nullptr) {
+		return USER_SERVICE_ERROR_INVALID_ARGUMENT;
+	}
+	ListLoggedInUsers(user_id_list->user_id);
 	return OK;
 }
 
@@ -292,7 +345,9 @@ LIB_DEFINE(InitUserService_1) {
 	LIB_FUNC("yH17Q6NWtVg", UserService::UserServiceGetEvent);
 	LIB_FUNC("fPhymKNvK-A", UserService::UserServiceGetLoginUserIdList);
 	LIB_FUNC("1xxcMiGu2fo", UserService::UserServiceGetUserName);
-	LIB_FUNC("bwFjS+bX9mA", UserService::UserServiceGetUserNumber);
+	LIB_FUNC("bwFjS+bX9mA", UserService::UserServiceTerminate);
+	LIB_FUNC("eNb53LQJmIM", UserService::UserServiceGetForegroundUser);
+	LIB_FUNC("5EiQCnL2G1Y", UserService::UserServiceGetRegisteredUserIdList);
 	LIB_FUNC("qbwy0Ub8b3M", UserService::UserServiceGetUserNumber);
 	LIB_FUNC("-sD02mFDBh4", UserService::UserServiceGetGamePresets);
 	LIB_FUNC("woNpu+45RLk", UserService::UserServiceGetAgeLevel);

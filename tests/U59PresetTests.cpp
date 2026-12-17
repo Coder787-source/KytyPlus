@@ -160,6 +160,38 @@ void TestLoadTitle() {
 	std::filesystem::remove_all(root, ec);
 }
 
+void TestWolverinePreset() {
+	const auto root = std::filesystem::temp_directory_path() /
+	                  ("kyty_wolverine_preset_tests_" + std::to_string(KYTY_TEST_PID));
+	const auto source = std::filesystem::path(KYTY_U59_PRESET_DIR);
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+	const auto unset = [](const std::string&) { return false; };
+	for (const auto& exe: {root / "flat", root / "KytyPlus.app" / "Contents" / "MacOS"}) {
+		const auto dir = exe.filename() == "flat" ? exe / "presets" : exe.parent_path() / "Resources" / "presets";
+		std::filesystem::create_directories(exe, ec);
+		Check(!ec, "executable test path");
+		std::filesystem::create_directories(dir, ec);
+		Check(!ec, "packaged preset path");
+		std::filesystem::copy_file(source / "u59-preset.PPSA03671.json", dir / "u59-preset.PPSA03671.json", ec);
+		Check(!ec, "install Wolverine preset");
+		const auto wolverine = LoadGamePreset(exe, "PPSA03671", unset);
+		const auto wolverine_env = EnvFrom(wolverine.entries);
+		Check(wolverine.status == Status::Loaded &&
+		          wolverine_env.values.at("KYTY_AMPR_ASYNC") == "1" &&
+		          !wolverine_env.values.contains("KYTY_SMALL_CPU_RULE"),
+		      "Wolverine's packaged preset enables async AMPR without importing Astro defaults");
+		const auto explicit_ampr = LoadGamePreset(exe, "PPSA03671", [](const std::string& key) {
+			return key == "KYTY_AMPR_ASYNC";
+		});
+		Check(!EnvFrom(explicit_ampr.entries).values.contains("KYTY_AMPR_ASYNC"),
+		      "explicit AMPR setting takes priority");
+		Check(LoadGamePreset(exe, "PPSA01342", unset).status == Status::Missing, "unrelated title");
+	}
+	std::filesystem::remove_all(root, ec);
+	std::puts("U59PresetTests: Wolverine preset passed");
+}
+
 void TestAstroPresets() {
 	const auto root = std::filesystem::temp_directory_path() /
 	                  ("kyty_astro_tests_" + std::to_string(KYTY_TEST_PID));
@@ -342,7 +374,12 @@ void TestCodegenDefaults() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+	if (argc == 2 && std::string_view(argv[1]) == "--wolverine-only") {
+		TestWolverinePreset();
+		return 0;
+	}
+	TestWolverinePreset();
 	TestParse();
 	TestLoad();
 	TestLoadTitle();

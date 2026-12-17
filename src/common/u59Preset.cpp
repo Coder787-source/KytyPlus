@@ -104,8 +104,11 @@ LoadResult LoadGamePreset(const std::filesystem::path& executable_dir, std::stri
 	}
 	const auto parent = executable_dir.parent_path();
 	auto result = LoadTitle({executable_dir, parent}, title_id);
-	if (result.status != Status::Missing ||
-	    (title_id != "PPSA01325" && title_id != "PPSA21564" && title_id != "PPSA21567")) {
+	if (result.status != Status::Missing) {
+		return result;
+	}
+	const bool astro = title_id == "PPSA01325" || title_id == "PPSA21564" || title_id == "PPSA21567";
+	if (!astro && title_id != "PPSA03671") {
 		return result;
 	}
 	const auto root = executable_dir.filename() == "MacOS" && parent.filename() == "Contents"
@@ -113,6 +116,10 @@ LoadResult LoadGamePreset(const std::filesystem::path& executable_dir, std::stri
 	                      : executable_dir / "presets";
 	result = LoadTitle({root}, title_id);
 	if (result.status != Status::Loaded) {
+		return result;
+	}
+	if (!astro) {
+		std::erase_if(result.entries, [&](const Entry& entry) { return is_set(entry.key); });
 		return result;
 	}
 	auto shared = LoadNamed({root}, "astro-performance.json");

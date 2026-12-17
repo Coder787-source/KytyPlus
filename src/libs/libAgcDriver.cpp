@@ -130,6 +130,7 @@ LIB_DEFINE(InitAgcDriver_1) {
 	LIB_FUNC("oz6zQq1JwCE", Gen5::AgcDcbAtomicMemGetSize);
 	LIB_FUNC("aJf+j5yntiU", Gen5::AgcDcbEventWrite);
 	LIB_FUNC("C4l9fB17t8w", Gen5::AgcDcbEventWriteGetSize);
+	LIB_FUNC("W0WEyog0f74", Gen5::AgcAcquireMemSetEngine);
 	LIB_FUNC("57labkp+rSQ", Gen5::AgcDcbAcquireMem);
 	LIB_FUNC("-vnlTPPXPrw", Gen5::AgcDcbAcquireMemGetSize);
 	LIB_FUNC("1rZSWUv1IRc", Gen5::AgcDcbCopyData);

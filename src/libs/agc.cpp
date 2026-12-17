@@ -3245,6 +3245,14 @@ uint32_t* KYTY_SYSV_ABI AgcDcbAcquireMem(CommandBuffer* buf, uint8_t engine, uin
 	return cmd;
 }
 
+int KYTY_SYSV_ABI AgcAcquireMemSetEngine(uint32_t* cmd, uint8_t engine) {
+	if (cmd == nullptr || ((cmd[0] >> 8u) & 0xffu) != Pm4::IT_ACQUIRE_MEM) {
+		return GRAPHICS5_ERROR_INVALID_PACKET;
+	}
+	cmd[1] = (cmd[1] & 0x7fffffffu) | (static_cast<uint32_t>(engine) << 31u);
+	return OK;
+}
+
 uint32_t KYTY_SYSV_ABI AgcDcbAcquireMemGetSize() {
 	PRINT_NAME();
 

@@ -1,0 +1,217 @@
+#include "common/emulatorConfig.h"
+#include "common/logging/log.h"
+#include "common/subsystems.h"
+#include "common/threads.h"
+#include "kernel/memory.h"
+#include "libs/agc.h"
+#include "libs/controller.h"
+#include "libs/padData.h"
+#include "graphics/shader/shader.h"
+#include "graphics/guest_gpu/pm4.h"
+#include "libs/errno.h"
+#include "loader/symbolDatabase.h"
+
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <cstdint>
+
+namespace Libs {
+void InitUserService_1(Loader::SymbolDatabase* symbols);
+}
+
+namespace Libs::LibAmpr {
+void InitAmpr_1(Loader::SymbolDatabase* symbols);
+}
+
+namespace {
+void Check(bool condition, const char* what) {
+	if (!condition) {
+		std::fprintf(stderr, "AmmPrtTests: %s\n", what);
+		std::exit(1);
+	}
+}
+template <class F>
+F Find(Loader::SymbolDatabase& symbols, const char* nid) {
+	const auto* symbol = symbols.FindByNid(nid, Loader::SymbolType::Func);
+	Check(symbol != nullptr, nid);
+	return reinterpret_cast<F>(symbol->vaddr);
+}
+struct Result {
+	int32_t result;
+	uint32_t error_offset;
+};
+}
+
+int main() {
+	using namespace Libs::LibKernel;
+	using namespace Libs::LibKernel::Memory;
+	Common::InitializeThreads();
+	Common::Subsystems subsystems;
+	subsystems.Initialize<Config::Lifecycle>();
+	Config::ConfigOptions options;
+	options.printf_direction = Config::LogDirection::Silent;
+	Config::Load(options);
+	subsystems.Initialize<Log::Lifecycle>();
+	SetFlexibleMemorySize(3072ull * 1024 * 1024);
+	subsystems.Initialize<Lifecycle>();
+
+	Loader::SymbolDatabase symbols;
+	Libs::LibAmpr::InitAmpr_1(&symbols);
+	using Unary = int (KYTY_SYSV_ABI*)(void*);
+	const auto construct = Find<Unary>(symbols, "8aI7R7WaOlc");
+	const auto reset = Find<Unary>(symbols, "baQO9ez2gL4");
+	const auto destroy = Find<Unary>(symbols, "GuchCTefuZw");
+	const auto set_buffer = Find<int (KYTY_SYSV_ABI*)(void*, void*, uint32_t)>(symbols, "N-FSPA4S3nI");
+	const auto offset = Find<uint64_t (KYTY_SYSV_ABI*)(void*)>(symbols, "GnxKOHEawhk");
+	const auto map = Find<int (KYTY_SYSV_ABI*)(void*, uint64_t, uint64_t)>(symbols, "ZJCgt+aPHAU");
+	const auto allocate = Find<int (KYTY_SYSV_ABI*)(void*, uint64_t, uint64_t, int32_t, int32_t)>(
+	    symbols, "d3lKWPM6odc");
+	const auto unmap = Find<int (KYTY_SYSV_ABI*)(void*, uint64_t, uint64_t)>(symbols, "M-VFI2DJWQA");
+	const auto donate = Find<int (KYTY_SYSV_ABI*)(int64_t,int64_t,uint64_t,uint64_t,int32_t,int64_t*)>(
+	    symbols, "Q07J7XpvhrU");
+	const auto submit = Find<int (KYTY_SYSV_ABI*)(void*,uint32_t,uint32_t,Result*,uint32_t*)>(
+	    symbols, "OJf3vCckPAM");
+	const auto wait = Find<int (KYTY_SYSV_ABI*)(uint32_t)>(symbols, "HXymib4T8gc");
+
+	constexpr uint64_t page = 0x4000;
+	constexpr uint64_t base = kAmmWindowBase + 0x24000000;
+	constexpr int type = 11;
+	constexpr int prot = 0x32;
+	std::array<uint64_t, 3> header {};
+	std::array<uint32_t, 16> data {};
+	auto* h = header.data();
+	Check(construct(h) == 0, "construct");
+	Check(allocate(h, base, page, type, prot) == KERNEL_ERROR_EPERM, "unset buffer");
+	Check(set_buffer(h, data.data(), sizeof(data)) == 0, "set buffer");
+
+	int64_t physical = -1;
+	Check(donate(0, KernelGetDirectMemorySize(), page * 2, page, 1, &physical) == 0, "donate pages");
+	const auto run = [&] {
+		Result result {1234, 5678};
+		uint32_t id = 0;
+		Check(submit(data.data(), static_cast<uint32_t>(offset(h)), 0, &result, &id) == 0, "submit");
+		Check(wait(id) == 0, "wait");
+		return result;
+	};
+	Check(map(h, base+1, page) == KERNEL_ERROR_EINVAL &&
+	      map(h, base, 0) == KERNEL_ERROR_EINVAL &&
+	      map(h, kAmmWindowBase-page, 2*page) == KERNEL_ERROR_EINVAL, "reject invalid PRT range");
+	Check(allocate(h, base, page, 0, prot) == KERNEL_ERROR_EINVAL &&
+	      allocate(h, base, page, type, 4) == KERNEL_ERROR_EINVAL, "reject invalid type/protection");
+	Check(offset(h) == 0 && map(h, base, 3*page) == 0 && offset(h) == 12, "append 12-byte reservation");
+	Check(run().result == 0, "reserve PRT pages");
+	VirtualQueryInfo info {};
+	Check(KernelVirtualQuery(reinterpret_cast<const void*>(base), 0, &info, sizeof(info)) == 0 &&
+	      info.is_gpu_prt && !info.is_committed && !info.is_direct, "unbacked reservation");
+	Check(reset(h) == 0 && allocate(h, base, 2*page, type, prot) == 0 &&
+	      offset(h) == 16, "append allocate packet");
+	const std::array<uint32_t,4> expected {
+		0x326u | (uint32_t(type)<<27) | (0x33u<<12),
+		static_cast<uint32_t>(base >> 14), 0x40000000u | ((2*page) >> 12), 0x3fbu};
+	Check(data[0] == expected[0] &&
+	      data[1] == expected[1] && data[2] == expected[2] && data[3] == expected[3],
+	      "upstream allocation encoding");
+	Check(run().result == 0, "allocate physical backing");
+	auto* word = reinterpret_cast<volatile uint64_t*>(base);
+	*word = 0xf00d;
+	Check(KernelVirtualQuery(reinterpret_cast<const void*>(base), 0, &info, sizeof(info)) == 0 &&
+	      info.is_committed && info.is_direct && info.memory_type == type, "committed PRT query");
+	Check(reset(h) == 0 && allocate(h, base+2*page, page, type, prot) == 0, "append exhaustion case");
+	Check(run().result == static_cast<int>(0x8191200a) && *word == 0xf00d,
+	      "exhaustion preserves mapped neighboring pages");
+	Check(reset(h) == 0 && allocate(h, base+3*page, page, type, prot) == 0, "append hole case");
+	Check(run().result == KERNEL_ERROR_EACCES, "reject unreserved PRT allocation");
+	Check(reset(h) == 0 && map(h, base, page) == 0 && run().result == 0, "return backed page to PRT");
+	Check(reset(h) == 0 && allocate(h, base+2*page, page, type, prot) == 0 &&
+	      run().result == 0, "reuse freed automatic page");
+	Check(reset(h) == 0 && unmap(h, base, 3*page) == 0 && run().result == 0, "unmap PRT and backing");
+	Check(KernelVirtualQuery(reinterpret_cast<const void*>(base), 0, &info, sizeof(info)) == KERNEL_ERROR_EACCES, "range removed");
+	Check(destroy(h) == 0, "destroy buffer");
+
+	uint32_t packet[]{0xc0065800u,0x12345678u};
+	Check(Libs::Graphics::Gen5::AgcAcquireMemSetEngine(packet, 1) == 0 &&
+	      packet[1] == 0x92345678u &&
+	      Libs::Graphics::Gen5::AgcAcquireMemSetEngine(packet, 0) == 0 &&
+	      packet[1] == 0x12345678u, "ACQUIRE_MEM engine patch keeps other bits");
+	packet[0] = 0;
+	Check(Libs::Graphics::Gen5::AgcAcquireMemSetEngine(packet, 1) == static_cast<int>(0x8a6c000cu),
+	      "reject wrong PM4 opcode");
+	// The TMNT v7.7 error was an AGC INVALID_SHADER_PROGRAM followed by a null
+	// shader dereference. Exercise the restored field-relative metadata layout:
+	// the register table is valid guest memory beyond the fixed header size.
+	using namespace Libs::Graphics;
+	int64_t shader_physical = -1;
+	void* shader_memory = nullptr;
+	Check(KernelAllocateDirectMemory(0, KernelGetDirectMemorySize(), page, page, 0,
+	                                 &shader_physical) == 0, "allocate shader fixture");
+	Check(KernelMapDirectMemory(&shader_memory, page, 3, 0, shader_physical, page) == 0,
+	      "map shader fixture");
+	auto* header_shader = static_cast<Shader*>(shader_memory);
+	*header_shader = {};
+	header_shader->file_header = 0x34333231;
+	header_shader->version = 0x18;
+	header_shader->type = static_cast<uint8_t>(Prospero::ShaderBinaryType::kPs);
+	header_shader->header_size = sizeof(Shader);
+	header_shader->shader_size = sizeof(uint32_t);
+	header_shader->num_sh_registers = 2;
+	auto* regs = reinterpret_cast<ShaderRegister*>(static_cast<uint8_t*>(shader_memory) + 0x200);
+	regs[0] = {Pm4::SPI_SHADER_PGM_LO_PS, 0};
+	regs[1] = {Pm4::SPI_SHADER_PGM_LO_PS + 1u, 0};
+	header_shader->sh_registers = reinterpret_cast<ShaderRegister*>(
+	    reinterpret_cast<uintptr_t>(regs) - reinterpret_cast<uintptr_t>(&header_shader->sh_registers));
+	auto* code = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(shader_memory) + 0x400);
+	*code = 0xbf810000u;
+	ShaderInit();
+	Shader* created = nullptr;
+	Check(Gen5::AgcCreateShader(&created, header_shader, code) == 0 && created == header_shader &&
+	      created->sh_registers == regs && regs[0].value == (reinterpret_cast<uint64_t>(code) >> 8u),
+	      "field-relative pixel shader metadata must not be rejected by fixed header-size bounds");
+	// TMNT's wrapper calls Update before its explicit UserService initialization.
+	// Exercise the actual guest NIDs and the rearmed login notification, then
+	// verify the primary user and player number remain consistent.
+	Loader::SymbolDatabase users;
+	Libs::InitUserService_1(&users);
+	using UserEvent = std::array<int, 2>;
+	const auto init = Find<int (KYTY_SYSV_ABI*)(const void*)>(users, "j3YMu1MVNNo");
+	const auto terminate = Find<int (KYTY_SYSV_ABI*)()>(users, "bwFjS+bX9mA");
+	const auto get_event = Find<int (KYTY_SYSV_ABI*)(UserEvent*)>(users, "yH17Q6NWtVg");
+	const auto get_foreground = Find<int (KYTY_SYSV_ABI*)(int*)>(users, "eNb53LQJmIM");
+	const auto get_registered = Find<int (KYTY_SYSV_ABI*)(int*)>(users, "5EiQCnL2G1Y");
+	const auto user_number = Find<int (KYTY_SYSV_ABI*)(int, int*)>(users, "qbwy0Ub8b3M");
+	const int user = Config::GetUserId();
+	UserEvent event {};
+	Check(terminate() == 0 && get_event(&event) == 0 && event[0] == 0 && event[1] == user,
+	      "early login event matches configured user");
+	Check(init(nullptr) == 0 && get_event(&event) == 0 && event[0] == 0 && event[1] == user,
+	      "initialize after early poll rearms login");
+	Check(init(nullptr) == 0 && get_event(&event) == Libs::UserService::USER_SERVICE_ERROR_NO_EVENT,
+	      "repeated initialization does not duplicate login");
+	int foreground = -1, number = -1;
+	Check(get_foreground(&foreground) == 0 && foreground == user &&
+	      user_number(user, &number) == 0 && number == 1, "foreground user and player number");
+	std::array<int, 21> registered {};
+	registered.back() = 0x1234567;
+	Check(get_registered(registered.data()) == 0 && registered[0] == user &&
+	      registered[19] == -1 && registered.back() == 0x1234567,
+	      "registered user ABI fills exactly twenty slots");
+	Check(terminate() == 0 && init(nullptr) == 0 && get_event(&event) == 0 && event[1] == user,
+	      "termination restarts login event lifecycle");
+	using namespace Libs::Controller;
+	subsystems.Initialize<Libs::Controller::Lifecycle>();
+	Connect(2);
+	Check(IsPlayerConnected(0) && PadInit() == 0, "host controller on primary player");
+	const int handle = PadOpen(user, 0, 0, nullptr);
+	Check(handle >= 0, "primary user pad handle");
+	SetButton(2, PAD_BUTTON_CROSS, true);
+	PadData pad {};
+	Check(PadReadState(handle, &pad) == 0 && pad.connected &&
+	      (pad.buttons & PAD_BUTTON_CROSS) != 0, "host cross press reaches primary player's pad");
+	SetButton(2, PAD_BUTTON_CROSS, false);
+	Check(PadReadState(handle, &pad) == 0 && (pad.buttons & PAD_BUTTON_CROSS) == 0,
+	      "host cross release reaches primary player's pad");
+	Check(PadClose(handle) == 0, "close primary pad");
+	Disconnect(2);
+	std::puts("AmmPrtTests: PRT, AGC acquire engine, pixel shader relocation, user service and controller delivery passed");
+	return 0;
+}

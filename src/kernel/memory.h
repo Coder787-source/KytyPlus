@@ -146,6 +146,11 @@ void                   SetFlexibleMemorySize(uint64_t size);
 // Upstream 259a40abf: an AMM unmap that accepts holes (an AMPR AMM unmap command), 16 KiB
 // aligned. Upstream's MapAutomaticMemory/automatic AllocateDirectMemory are not in this line.
 int UnmapAmmMemory(uint64_t vaddr, size_t size);
+// Partially resident AMM memory holds virtual addresses until PA is allocated.
+int MapPrtMemory(uint64_t vaddr, size_t size);
+bool IsAmmPrtReserved(uint64_t vaddr, size_t size);
+int MapAmmPrtDirectMemory(uint64_t vaddr, size_t size, int type, int prot,
+                          int64_t direct_memory_start);
 bool                   TryWriteBacking(uint64_t vaddr, const void* data, uint64_t size);
 bool                   TryReadBacking(uint64_t vaddr, void* data, uint64_t size);
 // The AMM engine's pending maps (libAmpr.cpp): whether a queued or running AMM map command still has

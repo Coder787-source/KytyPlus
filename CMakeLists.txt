@@ -1287,6 +1287,11 @@ target_include_directories(thread_service_tests PRIVATE ${inc_headers})
 add_kyty_full_emulator_test(kernel_file_system_tests
 	"${KYTY_TESTS_DIR}/KernelFileSystemTests.cpp")
 target_link_libraries(kernel_file_system_tests ZArchive::zarchive)
+add_kyty_full_emulator_test(amm_prt_tests "${KYTY_TESTS_DIR}/AmmPrtTests.cpp")
+target_link_libraries(amm_prt_tests ZArchive::zarchive)
+if(KYTY_CLANG_CL)
+	target_link_options(amm_prt_tests PRIVATE "/DYNAMICBASE:NO")
+endif()
 
 add_executable(sync_on_address_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/SyncOnAddressTests.cpp"
@@ -1828,6 +1833,7 @@ if(BUILD_TESTING)
 	add_test(NAME event_queue_semantics COMMAND $<TARGET_FILE:event_queue_semantics_tests>)
 	add_test(NAME thread_service COMMAND $<TARGET_FILE:thread_service_tests>)
 	add_test(NAME kernel_file_system COMMAND $<TARGET_FILE:kernel_file_system_tests>)
+	add_test(NAME amm_prt COMMAND $<TARGET_FILE:amm_prt_tests>)
 	add_test(NAME sync_on_address COMMAND $<TARGET_FILE:sync_on_address_tests>)
 	add_test(NAME semaphore_wake COMMAND $<TARGET_FILE:semaphore_wake_tests>)
 	add_test(NAME audio_out2_port COMMAND $<TARGET_FILE:audio_out2_port_tests>)
@@ -3043,6 +3049,7 @@ if(BUILD_TESTING)
 		encode_offload_tests
 		event_queue_lifetime_tests
 		kernel_file_system_tests
+		amm_prt_tests
 		sync_on_address_tests
 		semaphore_wake_tests
 		shader_recompiler_compute_tests
@@ -3152,7 +3159,8 @@ set(KYTY_ASTRO_PRESETS
 	"${CMAKE_CURRENT_SOURCE_DIR}/tools/astro-bot-adaptive-timing.md"
 	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA01325.json"
 	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA21564.json"
-	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA21567.json")
+	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA21567.json"
+	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA03671.json")
 install(FILES ${KYTY_ASTRO_PRESETS} DESTINATION presets)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.json" DESTINATION .)
 add_custom_target(kyty_astro_presets

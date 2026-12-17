@@ -56,7 +56,7 @@ struct LoadResult {
 [[nodiscard]] LoadResult LoadTitle(const std::vector<std::filesystem::path>& dirs,
                                    std::string_view                           title_id);
 
-// Prefer a local title override. Otherwise look for packaged Astro defaults
+// Prefer a local title override. Otherwise look for packaged title defaults
 // relative to the executable, retaining explicit environment choices.
 [[nodiscard]] LoadResult LoadGamePreset(const std::filesystem::path& executable_dir,
                                         std::string_view title_id,
