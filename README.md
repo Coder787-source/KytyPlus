@@ -171,7 +171,7 @@ Compatibility is still **early**. A title that no longer hits one known crash wi
 next unimplemented feature. Always test with a **fresh build** and attach logs when reporting.
 > Help test KytyPlus: [share your results](https://github.com/Coder787-source/KytyPlus/discussions/2)
 > or [file a compatibility report](https://github.com/Coder787-source/KytyPlus/issues/new?template=compatibility.yml).
-> Browse existing results in the [historical compatibility list](https://github.com/Coder787-source/KytyPlus/blob/v7.1/COMPATIBILITY.md).
+> Browse existing results in the [compatibility list](COMPATIBILITY.md).
 >
 > **Have a question or need help (config, a game not booting)?** Open an issue:
 > it's not just for bug reports. I read every one and reply. Questions are welcome, even if it's
@@ -215,7 +215,7 @@ This is a **correctness milestone, not a playability claim**: geometry, text, co
 full present pipeline demonstrably work on shared-memory iGPU hardware; performance is the next
 frontier. The session was ended manually at the warning screen, so the title **could boot
 farther, but that is untested**: nothing in the observed run suggested a wall right behind
-it. See [COMPATIBILITY.md](https://github.com/Coder787-source/KytyPlus/blob/v7.1/COMPATIBILITY.md).
+it. See [COMPATIBILITY.md](COMPATIBILITY.md).
 
 If you have an **iGPU system** (e.g. Radeon 780M, Intel Arc iGPU) **and legally obtained game dumps**,
 a boot/menu report with logs and a rig description is still extremely valuable: one data point

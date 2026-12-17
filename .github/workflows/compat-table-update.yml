@@ -1,0 +1,64 @@
+name: Update compatibility table
+
+on:
+  issues:
+    types: [closed, labeled]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: Compatibility report issue number to apply or refresh
+        required: true
+        type: string
+      refresh:
+        description: Force refresh (override approval gate and previously recorded result)
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: read
+
+jobs:
+  update:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.issue.state == 'closed' &&
+       github.event.issue.state_reason == 'completed' &&
+       contains(github.event.issue.labels.*.name, 'compatibility'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Fetch reviewed report and update table
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          FORCE_UPDATE: ${{ github.event_name == 'workflow_dispatch' && inputs.refresh == true }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ISSUE_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid issue number" >&2; exit 1; }
+          export ISSUE_FILE="$RUNNER_TEMP/compatibility-issue.json"
+          gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER" > "$ISSUE_FILE"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Reapply to latest main if another report or commit wins the push race.
+          for attempt in 1 2 3 4 5; do
+            git fetch origin +refs/heads/main:refs/remotes/origin/main
+            git reset --hard origin/main
+            python3 .github/scripts/update_compat_table.py
+            git add COMPATIBILITY.md
+            if git diff --cached --quiet; then
+              echo "No changes to commit."
+              exit 0
+            fi
+            git commit -m "docs: update compatibility table from #$ISSUE_NUMBER [skip ci]"
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            sleep "$((attempt * 2))"
+          done
+          echo "Could not update main after five attempts." >&2
+          exit 1
