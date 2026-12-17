@@ -201,6 +201,11 @@ uint32_t* KYTY_SYSV_ABI AgcDcbDrawIndexIndirectMulti(CommandBuffer*       buf,
 uint32_t* KYTY_SYSV_ABI AgcDcbDispatchIndirect(CommandBuffer* buf, uint32_t data_offset_in_bytes,
                                                uint32_t flags);
 uint32_t KYTY_SYSV_ABI  AgcDcbDispatchIndirectGetSize();
+uint64_t KYTY_SYSV_ABI AgcDcbAtomicMemGetSize();
+uint64_t KYTY_SYSV_ABI AgcAcbAtomicMemGetSize();
+uint64_t KYTY_SYSV_ABI AgcAcbEventWriteGetSize();
+uint64_t KYTY_SYSV_ABI AgcAcbRewindGetSize();
+uint64_t KYTY_SYSV_ABI AgcDcbStallCommandBufferParserGetSize();
 uint32_t* KYTY_SYSV_ABI AgcDcbEventWrite(CommandBuffer* buf, uint8_t event_type,
                                          const volatile void* address);
 uint64_t KYTY_SYSV_ABI AgcDcbEventWriteGetSize(uint8_t event_type);

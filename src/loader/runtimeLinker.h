@@ -14,6 +14,20 @@
 
 namespace Loader {
 
+// Guest sceKernelGetModuleInfo2 layout (upstream KytyPS5).
+struct ModuleInfo2 {
+ uint64_t st_size;
+ char name[256];
+ struct {
+  uint64_t address;
+  uint32_t size;
+  int32_t prot;
+ } segments[4];
+ uint32_t segment_count;
+ uint8_t fingerprint[20];
+};
+static_assert(sizeof(ModuleInfo2) == 0x160);
+
 struct EntryParams {
 	int         argc;
 	uint32_t    pad;
@@ -178,6 +192,8 @@ public:
 	static uint64_t ReadFromElf(Program* program, uint64_t vaddr);
 	Program*        FindProgramByAddr(uint64_t vaddr);
 	Program*        FindProgramById(int32_t id);
+	std::vector<int32_t> GetProgramIds();
+	bool GetModuleInfo2(int32_t id, ModuleInfo2& info);
 	Program*        FindProgramByFileName(const std::filesystem::path& elf_name);
 
 	static uint8_t* TlsGetAddr(Program* program);

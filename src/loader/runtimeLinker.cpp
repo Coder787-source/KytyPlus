@@ -1891,6 +1891,56 @@ Program* RuntimeLinker::FindProgramById(int32_t id) {
 	return nullptr;
 }
 
+std::vector<int32_t> RuntimeLinker::GetProgramIds() {
+ Common::LockGuard lock(m_mutex);
+ std::vector<int32_t> ids;
+ ids.reserve(m_programs.size());
+ for (const auto* program: m_programs) {
+  ids.push_back(program->unique_id);
+ }
+ return ids;
+}
+
+bool RuntimeLinker::GetModuleInfo2(int32_t id, ModuleInfo2& info) {
+ Common::LockGuard lock(m_mutex);
+ const Program* program = nullptr;
+ if (id == 0 && !m_programs.empty()) {
+  program = m_programs.front();
+ } else {
+  for (const auto* candidate: m_programs) {
+   if (candidate->unique_id == id) {
+    program = candidate;
+    break;
+   }
+  }
+ }
+ if (program == nullptr || program->elf == nullptr) {
+  return false;
+ }
+ const auto* ehdr = program->elf->GetEhdr();
+ const auto* phdr = program->elf->GetPhdr();
+ if (ehdr == nullptr || phdr == nullptr) {
+  return false;
+ }
+ info = {};
+ info.st_size = sizeof(ModuleInfo2);
+ std::snprintf(info.name, sizeof(info.name), "%s",
+               Common::PathToString(program->file_name.filename()).c_str());
+ for (Elf64_Half i = 0; i < ehdr->e_phnum && info.segment_count < std::size(info.segments); ++i) {
+  const auto& segment = phdr[i];
+  if (segment.p_memsz == 0 || (segment.p_type != PT_LOAD && segment.p_type != PT_OS_RELRO)) {
+   continue;
+  }
+  // ELF PF_R/PF_W/PF_X are reversed relative to the guest's R/W/X mask.
+  const auto prot = static_cast<int32_t>(((segment.p_flags & PF_R) >> 2u) |
+                                           (segment.p_flags & PF_W) |
+                                           ((segment.p_flags & PF_X) << 2u));
+  info.segments[info.segment_count++] = {
+      program->base_vaddr + segment.p_vaddr, static_cast<uint32_t>(segment.p_memsz), prot};
+ }
+ return true;
+}
+
 Program* RuntimeLinker::FindProgramByFileName(const std::filesystem::path& elf_name) {
 	Common::LockGuard lock(m_mutex);
 

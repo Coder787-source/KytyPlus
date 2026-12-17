@@ -1697,7 +1697,12 @@ static void KYTY_SYSV_ABI KernelDebugRaiseException(int /*c1*/, int /*c2*/) {
 static void KYTY_SYSV_ABI exit(int code) {
 	PRINT_NAME();
 
-	::exit(code);
+	// Guest threads and host shader workers are still running. The ordinary
+	// C exit handlers free guest mappings and global caches underneath them.
+	// Follow Emulator::Execute's shutdown path: flush diagnostics and run only
+	// the registered emergency-shutdown hooks before terminating the process.
+	std::fflush(nullptr);
+	std::quick_exit(code);
 }
 
 static KYTY_SYSV_ABI MallocReplace* KernelGetSanitizerMallocReplaceExternal() {
@@ -1865,6 +1870,47 @@ LIB_DEFINE(InitLibKernelWriteThrottling) {
 }
 
 } // namespace LibKernelWriteThrottling
+
+namespace LibKernelModuleInfo {
+
+LIB_VERSION("libkernel_module_info", 1, "libkernel", 1, 1);
+
+static int KYTY_SYSV_ABI KernelGetModuleList2(int32_t* handles, uint64_t num, uint64_t* count) {
+ PRINT_NAME();
+ if (handles == nullptr || count == nullptr) {
+  return LibKernel::KERNEL_ERROR_EFAULT;
+ }
+ const auto ids = Common::Singleton<Loader::RuntimeLinker>::Instance()->GetProgramIds();
+ if (ids.size() > num) {
+  return LibKernel::KERNEL_ERROR_ENOMEM;
+ }
+ std::copy(ids.begin(), ids.end(), handles);
+ *count = ids.size();
+ return OK;
+}
+
+static int KYTY_SYSV_ABI KernelGetModuleInfo2(int32_t handle, Loader::ModuleInfo2* info) {
+ PRINT_NAME();
+ if (info == nullptr) {
+  return LibKernel::KERNEL_ERROR_EFAULT;
+ }
+ if (info->st_size != sizeof(Loader::ModuleInfo2)) {
+  return LibKernel::KERNEL_ERROR_EINVAL;
+ }
+ Loader::ModuleInfo2 snapshot {};
+ if (!Common::Singleton<Loader::RuntimeLinker>::Instance()->GetModuleInfo2(handle, snapshot)) {
+  return LibKernel::KERNEL_ERROR_ESRCH;
+ }
+ *info = snapshot;
+ return OK;
+}
+
+LIB_DEFINE(InitLibKernelModuleInfo) {
+ LIB_FUNC("ZzzC3ZGVAkc", KernelGetModuleList2);
+ LIB_FUNC("QgsKEUfkqMA", KernelGetModuleInfo2);
+}
+
+} // namespace LibKernelModuleInfo
 
 namespace Posix {
 
@@ -3487,6 +3533,7 @@ LIB_DEFINE(InitLibKernel_1) {
 	LibKernelApr::InitLibKernel_1_Apr(s);
 	Posix::InitLibKernel_1_Posix(s);
 	LibKernelWriteThrottling::InitLibKernelWriteThrottling(s);
+	LibKernelModuleInfo::InitLibKernelModuleInfo(s);
 
 	LIB_OBJECT("f7uOxY9mM1U", &LibKernel::g_stack_chk_guard);
 	LIB_OBJECT("djxxOmW6-aw", &LibKernel::g_progname);
