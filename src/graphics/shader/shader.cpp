@@ -21,6 +21,7 @@
 #include "graphics/shader/recompiler/frontend/decode/ShaderDecoder.h"
 #include "graphics/shader/shaderCompiler.h"
 #include "graphics/shader/shaderVertexMetadata.h"
+#include "graphics/shader/vertexRawBounds.h"
 #include "kernel/memory.h"
 #include "libs/errno.h"
 
@@ -855,12 +856,23 @@ static void ShaderDetectBuffers(ShaderVertexInputInfo& info) {
 		return;
 	}
 
+	const bool raw_bounds = VertexRawBounds::Enabled();
 	for (int ri = 0; ri < info.resources_num; ri++) {
 		const auto& r = info.resources[ri];
+		const bool raw_extent =
+		    VertexRawBounds::ByteExtent(raw_bounds, r.OutOfBounds(), r.SwizzleEnabled());
 
 		bool merged = false;
 		for (int bi = 0; bi < info.buffers_num; bi++) {
 			auto& b = info.buffers[bi];
+			if (raw_bounds) {
+				const auto& first = info.resources[b.attr_indices[0]];
+				const bool first_raw =
+				    VertexRawBounds::ByteExtent(true, first.OutOfBounds(), first.SwizzleEnabled());
+				if (!VertexRawBounds::CanShareBinding(first_raw, raw_extent)) {
+					continue;
+				}
+			}
 
 			uint64_t stride = b.stride;
 

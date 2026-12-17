@@ -51,6 +51,7 @@
 #include "graphics/shader/recompiler/ir/ShaderIR.h"
 #include "graphics/shader/recompiler/ir/passes/ResourceMaterialization.h"
 #include "graphics/shader/shader.h"
+#include "graphics/shader/vertexRawBounds.h"
 #include "kernel/eventQueue.h"
 #include "kernel/memory.h"
 #include "kernel/pthread.h"
@@ -1767,8 +1768,23 @@ static void EmitIndirectDraw(const CommandSink& vk_buffer, const DrawIndirectSou
 
 static uint64_t VertexBufferDescriptorSize(const ShaderVertexInputBuffer& buffer,
                                            const ShaderVertexInputInfo& info) {
-	if (buffer.stride != 0 || buffer.num_records == 0) {
-		return static_cast<uint64_t>(buffer.stride) * buffer.num_records;
+	if (buffer.num_records == 0) {
+		return 0;
+	}
+	if (buffer.attr_num > 0 && VertexRawBounds::Enabled()) {
+		const auto& first = info.resources[buffer.attr_indices[0]];
+		if (VertexRawBounds::ByteExtent(true, first.OutOfBounds(), first.SwizzleEnabled())) {
+			static std::atomic_bool logged {false};
+			if (!logged.exchange(true, std::memory_order_relaxed)) {
+				LOGF("VertexInput: using opt-in byte bounds for unswizzled mode 3 "
+				     "(stride=%" PRIu32 ", byte extent=%" PRIu32 ")\n",
+				     buffer.stride, buffer.num_records);
+			}
+			return VertexRawBounds::Size(buffer.stride, buffer.num_records, true);
+		}
+	}
+	if (buffer.stride != 0) {
+		return VertexRawBounds::Size(buffer.stride, buffer.num_records, false);
 	}
 
 	uint64_t size = 0;

@@ -1063,6 +1063,9 @@ add_executable(ime_dialog_tests EXCLUDE_FROM_ALL
 )
 target_include_directories(ime_dialog_tests PRIVATE ${inc_headers})
 
+add_executable(vertex_raw_bounds_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/VertexRawBoundsTests.cpp")
+target_include_directories(vertex_raw_bounds_tests PRIVATE "${KYTY_SOURCE_DIR}")
+
 add_executable(range_set_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/RangeSetTests.cpp")
 target_link_libraries(range_set_tests fmt::fmt common)
 target_include_directories(range_set_tests PRIVATE ${inc_headers})
