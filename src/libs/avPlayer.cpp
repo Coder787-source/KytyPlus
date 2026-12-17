@@ -29,6 +29,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <unordered_map>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -1942,6 +1943,43 @@ struct AvPlayerInternal {
 	uint32_t                 minimum_bandwidth = 0;
 	uint32_t                 maximum_bandwidth = 0;
 	std::unique_ptr<Source>  source;
+	std::recursive_mutex     api_mutex;
+	uint32_t                api_calls = 0;
+	bool                    closing = false;
+};
+
+static std::mutex g_players_mutex;
+static std::unordered_map<AvPlayerInternal*, std::shared_ptr<AvPlayerInternal>> g_players;
+
+// A guest worker may poll a player while another thread closes it. Lookup and
+// retain the object before dereferencing the opaque handle. Serialize source
+// mutation and close, while allowing synchronous guest callbacks to reenter.
+class PlayerLease {
+public:
+	explicit PlayerLease(AvPlayerInternal* handle) {
+		{
+			std::lock_guard lock(g_players_mutex);
+			const auto found = g_players.find(handle);
+			if (found != g_players.end()) player = found->second;
+		}
+		if (player) {
+			lock = std::unique_lock(player->api_mutex);
+			if (!player->closing) {
+				++player->api_calls;
+				active = true;
+			}
+		}
+	}
+	~PlayerLease() {
+		if (active && --player->api_calls == 0 && player->closing) {
+			player->source.reset();
+		}
+	}
+	AvPlayerInternal* Get() const { return active ? player.get() : nullptr; }
+private:
+	std::shared_ptr<AvPlayerInternal> player;
+	std::unique_lock<std::recursive_mutex> lock;
+	bool active = false;
 };
 
 static bool valid_allocators(const AvPlayerMemAllocator& m) {
@@ -1963,13 +2001,18 @@ static AvPlayerInternal* create_player(const AvPlayerMemAllocator&     mem,
 	if (!valid_allocators(mem)) {
 		return nullptr;
 	}
-	auto* h          = new AvPlayerInternal;
+	auto owned = std::make_shared<AvPlayerInternal>();
+	auto* h          = owned.get();
 	h->mem           = mem;
 	h->file          = file;
 	h->event         = event;
 	h->auto_start    = auto_start || event.event_callback == nullptr;
 	h->video_buffers = std::clamp(video_buffers <= 0 ? 2 : video_buffers, 2, 16);
 	h->post_init.demux_video_buffer_size = 4 * 1024 * 1024;
+	{
+		std::lock_guard lock(g_players_mutex);
+		g_players.emplace(h, std::move(owned));
+	}
 	return h;
 }
 static int add_source(AvPlayerInternal* h, const std::string& filename, AvPlayerSourceType type) {
@@ -1989,6 +2032,7 @@ static int add_source(AvPlayerInternal* h, const std::string& filename, AvPlayer
 	s->SetSync(h->sync_mode);
 	h->source = std::move(s);
 	emit_event(h->event, AVPLAYER_EVENT_STATE_READY);
+	if (h->closing) return AVPLAYER_ERROR_OPERATION_FAILED;
 	if (h->auto_start) {
 		auto rc = h->source->Start();
 		if (rc == 0) {
@@ -2059,6 +2103,8 @@ int KYTY_SYSV_ABI AvPlayerInitEx(const void* init_ex, AvPlayerInternal** handle)
 }
 int KYTY_SYSV_ABI AvPlayerPostInit(AvPlayerInternal* h, const void* post_init) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	if (h == nullptr) {
 		return AVPLAYER_ERROR_INVALID_PARAMS;
 	}
@@ -2070,6 +2116,8 @@ int KYTY_SYSV_ABI AvPlayerPostInit(AvPlayerInternal* h, const void* post_init) {
 }
 int KYTY_SYSV_ABI AvPlayerAddSource(AvPlayerInternal* h, const char* filename) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	if (h == nullptr || filename == nullptr) {
 		return AVPLAYER_ERROR_INVALID_PARAMS;
 	}
@@ -2079,6 +2127,8 @@ int KYTY_SYSV_ABI AvPlayerAddSource(AvPlayerInternal* h, const char* filename) {
 int KYTY_SYSV_ABI AvPlayerAddSourceEx(AvPlayerInternal* h, uint32_t uri_type,
                                       const void* source_details) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	if (h == nullptr || uri_type != AvPlayerUriTypeSource || source_details == nullptr) {
 		return AVPLAYER_ERROR_INVALID_PARAMS;
 	}
@@ -2097,11 +2147,15 @@ int KYTY_SYSV_ABI AvPlayerAddSourceEx(AvPlayerInternal* h, uint32_t uri_type,
 }
 int KYTY_SYSV_ABI AvPlayerStreamCount(AvPlayerInternal* h) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	return h == nullptr ? AVPLAYER_ERROR_INVALID_PARAMS
 	                    : (h->source == nullptr ? 0 : h->source->StreamCount());
 }
 int KYTY_SYSV_ABI AvPlayerGetStreamInfo(AvPlayerInternal* h, uint32_t stream_id, void* info) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	if (h == nullptr || info == nullptr) {
 		return AVPLAYER_ERROR_INVALID_PARAMS;
 	}
@@ -2111,6 +2165,8 @@ int KYTY_SYSV_ABI AvPlayerGetStreamInfo(AvPlayerInternal* h, uint32_t stream_id,
 }
 int KYTY_SYSV_ABI AvPlayerGetStreamInfoEx(AvPlayerInternal* h, uint32_t stream_id, void* info) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	if (h == nullptr || info == nullptr) {
 		return AVPLAYER_ERROR_INVALID_PARAMS;
 	}
@@ -2120,22 +2176,30 @@ int KYTY_SYSV_ABI AvPlayerGetStreamInfoEx(AvPlayerInternal* h, uint32_t stream_i
 }
 int KYTY_SYSV_ABI AvPlayerEnableStream(AvPlayerInternal* h, uint32_t stream_id) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	return h == nullptr || h->source == nullptr ? AVPLAYER_ERROR_INVALID_PARAMS
 	                                            : h->source->Enable(stream_id);
 }
 int KYTY_SYSV_ABI AvPlayerDisableStream(AvPlayerInternal* h, uint32_t stream_id) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	return h == nullptr || h->source == nullptr ? AVPLAYER_ERROR_INVALID_PARAMS
 	                                            : h->source->Disable(stream_id);
 }
 int KYTY_SYSV_ABI AvPlayerChangeStream(AvPlayerInternal* h, uint32_t old_stream_id,
                                        uint32_t new_stream_id) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	return h == nullptr || h->source == nullptr ? AVPLAYER_ERROR_INVALID_PARAMS
 	                                            : h->source->Change(old_stream_id, new_stream_id);
 }
 int KYTY_SYSV_ABI AvPlayerStart(AvPlayerInternal* h) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	if (h == nullptr || h->source == nullptr) {
 		return AVPLAYER_ERROR_INVALID_PARAMS;
 	}
@@ -2147,6 +2211,8 @@ int KYTY_SYSV_ABI AvPlayerStart(AvPlayerInternal* h) {
 }
 int KYTY_SYSV_ABI AvPlayerStartEx(AvPlayerInternal* h, const void* start_info_ex) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	if (h == nullptr || h->source == nullptr) {
 		return AVPLAYER_ERROR_INVALID_PARAMS;
 	}
@@ -2162,6 +2228,8 @@ int KYTY_SYSV_ABI AvPlayerStartEx(AvPlayerInternal* h, const void* start_info_ex
 }
 int KYTY_SYSV_ABI AvPlayerStop(AvPlayerInternal* h) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	if (h == nullptr || h->source == nullptr) {
 		return AVPLAYER_ERROR_INVALID_PARAMS;
 	}
@@ -2169,6 +2237,8 @@ int KYTY_SYSV_ABI AvPlayerStop(AvPlayerInternal* h) {
 }
 int KYTY_SYSV_ABI AvPlayerPause(AvPlayerInternal* h) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	if (h == nullptr || h->source == nullptr) {
 		return AVPLAYER_ERROR_INVALID_PARAMS;
 	}
@@ -2180,6 +2250,8 @@ int KYTY_SYSV_ABI AvPlayerPause(AvPlayerInternal* h) {
 }
 int KYTY_SYSV_ABI AvPlayerResume(AvPlayerInternal* h) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	if (h == nullptr || h->source == nullptr) {
 		return AVPLAYER_ERROR_INVALID_PARAMS;
 	}
@@ -2189,6 +2261,8 @@ int KYTY_SYSV_ABI AvPlayerResume(AvPlayerInternal* h) {
 }
 int KYTY_SYSV_ABI AvPlayerSetLooping(AvPlayerInternal* h, Bool loop) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	if (h == nullptr || h->source == nullptr) {
 		return AVPLAYER_ERROR_INVALID_PARAMS;
 	}
@@ -2197,6 +2271,8 @@ int KYTY_SYSV_ABI AvPlayerSetLooping(AvPlayerInternal* h, Bool loop) {
 }
 int KYTY_SYSV_ABI AvPlayerSetTrickSpeed(AvPlayerInternal* h, int32_t trick_speed) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	if (h == nullptr || h->source == nullptr) {
 		return AVPLAYER_ERROR_INVALID_PARAMS;
 	}
@@ -2210,6 +2286,8 @@ int KYTY_SYSV_ABI AvPlayerSetTrickSpeed(AvPlayerInternal* h, int32_t trick_speed
 }
 int KYTY_SYSV_ABI AvPlayerSetAvSyncMode(AvPlayerInternal* h, uint32_t sync_mode) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	if (h == nullptr) {
 		return AVPLAYER_ERROR_INVALID_PARAMS;
 	}
@@ -2226,6 +2304,8 @@ int KYTY_SYSV_ABI AvPlayerSetAvailableBandwidth(AvPlayerInternal* h, uint32_t st
                                                 uint32_t minimum_bandwidth,
                                                 uint32_t maximum_bandwidth) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	if (h == nullptr || (minimum_bandwidth != 0 && maximum_bandwidth != 0 &&
 	                     minimum_bandwidth > maximum_bandwidth)) {
 		return AVPLAYER_ERROR_INVALID_PARAMS;
@@ -2237,6 +2317,8 @@ int KYTY_SYSV_ABI AvPlayerSetAvailableBandwidth(AvPlayerInternal* h, uint32_t st
 }
 Bool KYTY_SYSV_ABI AvPlayerGetVideoData(AvPlayerInternal* h, AvPlayerFrameInfo* video_info) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	if (h == nullptr || h->source == nullptr || video_info == nullptr) {
 		return 0;
 	}
@@ -2257,6 +2339,8 @@ Bool KYTY_SYSV_ABI AvPlayerGetVideoData(AvPlayerInternal* h, AvPlayerFrameInfo* 
 }
 Bool KYTY_SYSV_ABI AvPlayerGetVideoDataEx(AvPlayerInternal* h, AvPlayerFrameInfoEx* video_info) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	if (h == nullptr || h->source == nullptr || video_info == nullptr) {
 		return 0;
 	}
@@ -2266,6 +2350,8 @@ Bool KYTY_SYSV_ABI AvPlayerGetVideoDataEx(AvPlayerInternal* h, AvPlayerFrameInfo
 }
 Bool KYTY_SYSV_ABI AvPlayerGetAudioData(AvPlayerInternal* h, AvPlayerFrameInfo* audio_info) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	if (h == nullptr || h->source == nullptr || audio_info == nullptr) {
 		return 0;
 	}
@@ -2275,14 +2361,20 @@ Bool KYTY_SYSV_ABI AvPlayerGetAudioData(AvPlayerInternal* h, AvPlayerFrameInfo* 
 }
 Bool KYTY_SYSV_ABI AvPlayerIsActive(AvPlayerInternal* h) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	return h != nullptr && (h->source == nullptr || h->source->Active());
 }
 uint64_t KYTY_SYSV_ABI AvPlayerCurrentTime(AvPlayerInternal* h) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	return h == nullptr || h->source == nullptr ? 0 : h->source->CurrentTime();
 }
 int KYTY_SYSV_ABI AvPlayerJumpToTime(AvPlayerInternal* h, uint64_t time_ms) {
 	PRINT_NAME();
+	PlayerLease lease(h);
+	h = lease.Get();
 	if (h == nullptr || h->source == nullptr) {
 		return AVPLAYER_ERROR_INVALID_PARAMS;
 	}
@@ -2295,12 +2387,20 @@ int KYTY_SYSV_ABI AvPlayerJumpToTime(AvPlayerInternal* h, uint64_t time_ms) {
 }
 int KYTY_SYSV_ABI AvPlayerClose(AvPlayerInternal* h) {
 	PRINT_NAME();
-	if (h == nullptr) {
-		return AVPLAYER_ERROR_INVALID_PARAMS;
+	std::shared_ptr<AvPlayerInternal> player;
+	{
+		std::lock_guard lock(g_players_mutex);
+		const auto found = g_players.find(h);
+		if (found == g_players.end()) return AVPLAYER_ERROR_INVALID_PARAMS;
+		player = std::move(found->second);
+		g_players.erase(found);
 	}
 	Diag::Print("sceAvPlayerClose(0x%016" PRIx64 ")", reinterpret_cast<uint64_t>(h));
-	h->source.reset();
-	delete h;
+	std::lock_guard lock(player->api_mutex);
+	player->closing = true;
+	// If Close is reentered by one of this player's synchronous callbacks,
+	// defer destruction until the outermost API call returns.
+	if (player->api_calls == 0) player->source.reset();
 	return 0;
 }
 int KYTY_SYSV_ABI AvPlayerSetLogCallback(void* callback, void* user_data) {

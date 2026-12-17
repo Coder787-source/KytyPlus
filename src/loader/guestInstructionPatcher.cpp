@@ -126,6 +126,7 @@ enum class InstructionReplacement {
 	InsertQ,
 	ReadProcessorId,
 	CacheLineWriteBack,
+	CacheLineZero,
 	ReadTimeStampCounter
 };
 
@@ -144,6 +145,7 @@ InstructionPatchCounts& ReplacementCounts(GuestInstructionPatchResult& result,
 		case InstructionReplacement::InsertQ: return result.insertq;
 		case InstructionReplacement::ReadProcessorId: return result.rdpid;
 		case InstructionReplacement::ReadTimeStampCounter: return result.rdtsc;
+		case InstructionReplacement::CacheLineZero: return result.clzero;
 		default: return result.clwb;
 	}
 }
@@ -1027,6 +1029,8 @@ void CollectAmdInstructions(const DecodedFunction&                   function,
 			replacement = InstructionReplacement::ReadProcessorId;
 		} else if (!host_features.clwb && instruction.mnemonic == ZYDIS_MNEMONIC_CLWB) {
 			replacement = InstructionReplacement::CacheLineWriteBack;
+		} else if (!host_features.clzero && instruction.mnemonic == ZYDIS_MNEMONIC_CLZERO) {
+			replacement = InstructionReplacement::CacheLineZero;
 		} else {
 			continue;
 		}
@@ -1193,6 +1197,18 @@ void RelocateGuestInstructions(PatchModule* module, const DecodedFunction& funct
 						GenerateReciprocalSquareRoot(*decoded, generator);
 					} else if (replacement == InstructionReplacement::ExtractQ) {
 						GenerateExtractQ(*decoded, generator);
+					} else if (replacement == InstructionReplacement::CacheLineZero) {
+						// CLZERO uses the containing 64-byte guest cache line, without changing flags or RAX.
+						generator.lea(rsp, ptr[rsp - GuestRedZoneSize]);
+						generator.pushfq();
+						generator.push(rax);
+						generator.and_(rax, -64);
+						for (int offset = 0; offset < 64; offset += 8) {
+							generator.mov(qword[rax + offset], 0);
+						}
+						generator.pop(rax);
+						generator.popfq();
+						generator.lea(rsp, ptr[rsp + GuestRedZoneSize]);
 					} else if (replacement == InstructionReplacement::ReadTimeStampCounter) {
 						GenerateReadTimeStampCounter(*decoded, tsc_multiplier, generator);
 					} else {
@@ -1665,8 +1681,14 @@ GuestInstructionHostFeatures GetGuestInstructionHostFeatures() {
 			Xbyak::util::Cpu::getCpuidEx(7, 0, leaf);
 			rdpid = (leaf[2] & (1u << 22)) != 0;
 		}
+		Xbyak::util::Cpu::getCpuid(0x80000000u, leaf);
+		bool clzero = false;
+		if (leaf[0] >= 0x80000008u) {
+			Xbyak::util::Cpu::getCpuid(0x80000008u, leaf);
+			clzero = (leaf[1] & 1u) != 0;
+		}
 		return GuestInstructionHostFeatures {cpu.has(Xbyak::util::Cpu::tSSE4a), rdpid,
-		                                     cpu.has(Xbyak::util::Cpu::tCLWB)};
+		                                     cpu.has(Xbyak::util::Cpu::tCLWB), clzero};
 	}();
 	return features;
 }

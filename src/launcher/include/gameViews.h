@@ -41,6 +41,10 @@ public:
 		if (!key.isEmpty()) {
 			m_source.loadFromData(GameContent::ReadFile(key, QStringLiteral("sce_sys/pic0.png"),
 			                                            GameContent::MaxImageSize));
+			if (m_source.isNull()) {
+				m_source.loadFromData(GameContent::ReadFile(key, QStringLiteral("sce_sys/pic1.png"),
+				                                            GameContent::MaxImageSize));
+			}
 		}
 		UpdateScaledBackground();
 		update();

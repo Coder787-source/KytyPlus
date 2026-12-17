@@ -12,6 +12,7 @@
 #include "gpu_blit_shaders/gpu_video_out_overlay_spv.h"
 #include "graphics/guest_gpu/graphicsRun.h"
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/host_gpu/deviceCompat.h"
 #include "graphics/host_gpu/renderer/cache/streamBuffer.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
@@ -568,6 +569,20 @@ void Swapchain::Create() {
 		case Config::PresentMode::Fifo:
 		default: create_info.presentMode = vk::PresentModeKHR::eFifo; break;
 	}
+	// RTX 50 on Windows: reports of the entire host locking up used Mailbox.
+	// Use FIFO by default for this device family, not a change to global defaults.
+#if defined(_WIN32)
+	if (create_info.presentMode == vk::PresentModeKHR::eMailbox) {
+		const auto& props = graphics.GetPhysicalDeviceProperties();
+		const auto mode = DeviceCompat::ParseQuirkMode(std::getenv("KYTY_BLACKWELL_FIFO"));
+		if (DeviceCompat::ResolveQuirk(mode, DeviceCompat::BlackwellFifoAutomatic(
+		        props.vendorID, props.deviceID, true))) {
+			create_info.presentMode = vk::PresentModeKHR::eFifo;
+			LOGF("Vulkan presentation: Mailbox replaced by FIFO for Windows Blackwell stability "
+			     "(KYTY_BLACKWELL_FIFO=0 overrides)\n");
+		}
+	}
+#endif
 	if (std::find(surface.present_modes.begin(), surface.present_modes.end(),
 	              create_info.presentMode) == surface.present_modes.end()) {
 		LOGF("warning: requested present mode is unavailable; falling back to Fifo\n");

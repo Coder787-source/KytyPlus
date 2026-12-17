@@ -8,7 +8,6 @@ on:
   pull_request:
 
 env:
-  KYTY_BUILD_ORIGIN: ${{ github.repository != 'Coder787-source/KytyPlus' && 'Fork' || github.event_name == 'push' && 'Official' || 'Source' }}
   KYTY_BUILD_REPOSITORY: ${{ github.repository }}
   # One-shot automatic release from main. Later versions require a new opt-in.
   # A pushed vN.M tag remains an explicit release request.
@@ -302,7 +301,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release ^
             -DBUILD_TESTING=OFF ^
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON ^
-            -DKYTY_BUILD_ORIGIN=%KYTY_BUILD_ORIGIN% ^
+            -DKYTY_BUILD_ORIGIN=${{ github.repository != 'Coder787-source/KytyPlus' && 'Fork' || (needs.metadata.outputs.publish_release == 'true' || needs.metadata.outputs.complete_platforms == 'true') && 'Official' || 'Source' }} ^
             -DKYTY_BUILD_REPOSITORY=%KYTY_BUILD_REPOSITORY% ^
             -DKYTY_RELEASE_TAG=${{ needs.metadata.outputs.release_tag }} ^
             -DCMAKE_C_COMPILER=clang-cl ^
@@ -415,7 +414,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTING=OFF \
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
-            -DKYTY_BUILD_ORIGIN="$KYTY_BUILD_ORIGIN" \
+            -DKYTY_BUILD_ORIGIN="${{ github.repository != 'Coder787-source/KytyPlus' && 'Fork' || (needs.metadata.outputs.publish_release == 'true' || needs.metadata.outputs.complete_platforms == 'true') && 'Official' || 'Source' }}" \
             -DKYTY_BUILD_REPOSITORY="$KYTY_BUILD_REPOSITORY" \
             -DKYTY_RELEASE_TAG="${{ needs.metadata.outputs.release_tag }}" \
             -DCMAKE_OSX_ARCHITECTURES=x86_64 \
@@ -713,7 +712,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTING=OFF \
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
-            -DKYTY_BUILD_ORIGIN="$KYTY_BUILD_ORIGIN" \
+            -DKYTY_BUILD_ORIGIN="${{ github.repository != 'Coder787-source/KytyPlus' && 'Fork' || (needs.metadata.outputs.publish_release == 'true' || needs.metadata.outputs.complete_platforms == 'true') && 'Official' || 'Source' }}" \
             -DKYTY_BUILD_REPOSITORY="$KYTY_BUILD_REPOSITORY" \
             -DKYTY_RELEASE_TAG="${{ needs.metadata.outputs.release_tag }}" \
             -DCMAKE_C_COMPILER=clang \

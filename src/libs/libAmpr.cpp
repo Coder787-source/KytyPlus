@@ -3858,6 +3858,26 @@ static int KYTY_SYSV_ABI AmmCommandBufferMapAsPrt(void* command_buffer, uint64_t
 	return result;
 }
 
+// Release the physical pages without removing the partial-residency VA reservation.
+static int KYTY_SYSV_ABI AmmCommandBufferUnmapToPrt(void* command_buffer, uint64_t va,
+                                                   uint64_t size) {
+	PRINT_NAME();
+	if (command_buffer == nullptr || !ValidateAmmPrtArgs(va, size)) {
+		return LibKernel::KERNEL_ERROR_EINVAL;
+	}
+	const uint32_t record[] = {
+	    0x228u, static_cast<uint32_t>(va >> 14),
+	    static_cast<uint32_t>((size >> 14 << 5) | ((va >> 46) & 3))};
+	CommandBufferState::AmmMapCommand command {};
+	command.kind = AmmCommandKind::MapAsPrt;
+	command.va = va;
+	command.size = size;
+	int result = OK;
+	AppendAmmMapRecord(reinterpret_cast<uint64_t>(command_buffer), command,
+	                   sizeof(record), record, &result);
+	return result;
+}
+
 static int KYTY_SYSV_ABI AmmCommandBufferAllocatePaForPrt(void* command_buffer, uint64_t va,
                                                          uint64_t size, int32_t type, int32_t prot) {
 	PRINT_NAME();
@@ -4187,6 +4207,7 @@ LIB_DEFINE(InitAmpr_1) {
 	LIB_FUNC("kOfZlhbVAkc", Ampr::AmmCommandBufferMapDirectWithGpuMaskId);
 	LIB_FUNC("ZJCgt+aPHAU", Ampr::AmmCommandBufferMapAsPrt);
 	LIB_FUNC("d3lKWPM6odc", Ampr::AmmCommandBufferAllocatePaForPrt);
+	LIB_FUNC("3A2X6OCHtnA", Ampr::AmmCommandBufferUnmapToPrt);
 	LIB_FUNC("M-VFI2DJWQA", Ampr::AmmCommandBufferUnmap);
 	LIB_FUNC("lwS-7y3jcBI", Ampr::AmmSubmitCommandBuffer);
 	LIB_FUNC("NnKhlMJtIsI", Ampr::AmmSubmitCommandBufferAndGetId);

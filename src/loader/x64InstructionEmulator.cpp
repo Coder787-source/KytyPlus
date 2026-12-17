@@ -711,6 +711,11 @@ static bool TryEmulateCpuExtensions(Context& context) {
 		}
 		// RDPID and guest RDTSCP observe the same host TSC_AUX; only RDPID's destination changes.
 		context.Gpr(static_cast<uint8_t>(index)) = auxiliary;
+	} else if (instruction.mnemonic == ZYDIS_MNEMONIC_CLZERO) {
+		// AMD CLZERO clears the aligned cache line containing the implicit RAX address.
+		// Perform real stores so normal guest-memory protection and dirty tracking apply.
+		const auto address = static_cast<uint64_t>(context.Gpr(0)) & ~uint64_t{63};
+		std::memset(reinterpret_cast<void*>(address), 0, 64);
 	} else if (instruction.mnemonic == ZYDIS_MNEMONIC_CLWB &&
 	           operands[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
 		ZydisRegisterContext registers {};

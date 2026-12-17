@@ -278,6 +278,20 @@ void TestInvariantAndDivergentPhi() {
         "divergent phi was accepted");
 }
 
+// A divergent phi does not need its potentially huge arms recursively validated.
+void TestNonInvariantPhiSkipsArmWalk() {
+  Fixture fixture(3);
+  Value chain(0u);
+  for (uint32_t depth = 0; depth < 200000u; ++depth)
+    chain = fixture.Emit(ValueOpcode::IAdd32, {chain, Value(1u)});
+  auto &phi = fixture.BlockAt(2).AppendNewInst(ValueOpcode::Phi);
+  phi.SetFlags(Type::U32);
+  phi.AddPhiOperand(&fixture.BlockAt(0), chain);
+  phi.AddPhiOperand(&fixture.BlockAt(1), Value(9u));
+  Check(!ValidateRuntimeValue(fixture.program, Value(&phi), RuntimeValueType::Integer),
+        "non-invariant phi was accepted as a runtime integer");
+}
+
 void TestControlDependentStandaloneLoadStaysTyped() {
   Fixture fixture(3);
   const auto memory = fixture.AddMemory(ResourceKind::ScalarAddress);
@@ -865,6 +879,7 @@ int main() {
     TestShaderBaseAndUserData();
     TestCarryAndBitFields();
     TestInvariantAndDivergentPhi();
+    TestNonInvariantPhiSkipsArmWalk();
     TestControlDependentStandaloneLoadStaysTyped();
     TestRuntime64BitDescriptorOps();
     TestUniformFirstLaneSamplerLod();

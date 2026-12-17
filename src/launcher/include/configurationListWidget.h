@@ -105,6 +105,8 @@ private:
 	ConfigurationItem*            m_selected_item = nullptr;
 	bool                          m_run_enabled   = true;
 	bool                          m_precompile_running = false;
+	int                           m_grid_icon_width = 224;
+	int                           m_list_icon_width = 48;
 	Ui::ConfigurationListWidget*  m_ui            = nullptr;
 	QString                       m_settings_file;
 	QString                       m_runtime_directory;

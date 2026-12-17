@@ -23,7 +23,7 @@ namespace Common {
 
 static std::string BuildFatalReport(const char* title, std::string_view text, const char* file,
                                     int line) {
-	return fmt::format("--- Build ---\n{}\n{}\n{} in {}:{}\n", KYTY_BUILD_LABEL, title, text, file,
+	return fmt::format("--- Build ---\n{}\nRevision: {}\n{}\n{} in {}:{}\n", KYTY_BUILD_LABEL, KYTY_GIT_REVISION, title, text, file,
 	                   line);
 }
 

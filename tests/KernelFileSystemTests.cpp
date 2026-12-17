@@ -245,6 +245,78 @@ void TestMutexHandoff() {
         "mutex remains usable after waiter cancellation");
 }
 
+struct CondWaiter {
+  Libs::LibKernel::PthreadCond *cond;
+  Libs::LibKernel::PthreadMutex *mutex;
+  Libs::LibKernel::Pthread thread = nullptr;
+  std::vector<uint8_t> stack = std::vector<uint8_t>(1024 * 1024);
+  std::atomic<bool> entered{false}, parked{false}, resume{false};
+  int result = -1;
+};
+
+thread_local CondWaiter *current_cond_waiter = nullptr;
+
+void KYTY_SYSV_ABI ParkCondWaiter(int, void *) {
+  auto &waiter = *current_cond_waiter;
+  waiter.parked = true;
+  WaitForMutexTest([&] { return waiter.resume.load(); });
+}
+
+void *KYTY_SYSV_ABI RunCondWaiter(void *arg) {
+  using namespace Libs::LibKernel;
+  auto &waiter = *static_cast<CondWaiter *>(arg);
+  current_cond_waiter = &waiter;
+  Check(PthreadMutexLock(waiter.mutex) == OK, "condition waiter owns mutex");
+  waiter.entered = true;
+  waiter.result = PthreadCondWait(waiter.cond, waiter.mutex);
+  Check(PthreadMutexUnlock(waiter.mutex) == OK, "condition waiter reacquires mutex");
+  return nullptr;
+}
+
+void TestCondDestroyWhileNotified() {
+  using namespace Libs::LibKernel;
+  Loader::SymbolDatabase symbols;
+  Libs::InitLibKernel_1(&symbols);
+  const auto *install_symbol = symbols.FindByNid("WkwEd3N7w0Y", Loader::SymbolType::Func);
+  const auto *remove_symbol = symbols.FindByNid("Qhv5ARAoOEc", Loader::SymbolType::Func);
+  Check(install_symbol != nullptr && remove_symbol != nullptr, "condition signal exports resolve");
+  const auto install = reinterpret_cast<int(KYTY_SYSV_ABI *)(int, void *)>(install_symbol->vaddr);
+  const auto remove = reinterpret_cast<int(KYTY_SYSV_ABI *)(int)>(remove_symbol->vaddr);
+  Check(install(30, reinterpret_cast<void *>(ParkCondWaiter)) == OK, "install condition test signal");
+
+  PthreadCond cond = nullptr;
+  PthreadMutex mutex = nullptr;
+  Check(PthreadCondDestroy(nullptr) == KERNEL_ERROR_EINVAL &&
+            PthreadCondDestroy(&cond) == KERNEL_ERROR_EINVAL &&
+            PthreadCondInit(&cond, nullptr, "CondNotified") == OK &&
+            PthreadMutexInit(&mutex, nullptr, "CondNotified") == OK,
+        "initialize condition lifetime fixture");
+  CondWaiter waiter{&cond, &mutex};
+  PthreadAttr attr = nullptr;
+  Check(PthreadAttrInit(&attr) == OK &&
+            PthreadAttrSetstack(&attr, waiter.stack.data(), waiter.stack.size()) == OK &&
+            PthreadCreate(&waiter.thread, &attr, RunCondWaiter, &waiter, "CondTest") == OK &&
+            PthreadAttrDestroy(&attr) == OK,
+        "create guest condition waiter");
+  WaitForMutexTest([&] { return waiter.entered.load(); });
+  // Acquiring its mutex proves the worker registered its wait and released the mutex.
+  Check(PthreadMutexLock(&mutex) == OK &&
+            PthreadCondDestroy(&cond) == KERNEL_ERROR_EBUSY,
+        "condition cannot be destroyed with a registered waiter");
+  // Park the worker inside pending-signal dispatch, outside the condition lock.
+  PthreadQueuePendingSignal(waiter.thread, 30);
+  WaitForMutexTest([&] { return waiter.parked.load(); });
+  // Signal dequeues the waiter but the worker has not returned to the condition lock.
+  Check(PthreadCondSignal(&cond) == OK &&
+            PthreadCondDestroy(&cond) == KERNEL_ERROR_EBUSY,
+        "notified condition waiter retains the condition's lifetime");
+  waiter.resume = true;
+  Check(PthreadMutexUnlock(&mutex) == OK &&
+            PthreadJoin(waiter.thread, nullptr) == OK && waiter.result == OK &&
+            PthreadCondDestroy(&cond) == OK && cond == nullptr &&
+            PthreadMutexDestroy(&mutex) == OK && remove(30) == OK,
+        "condition is released only after the notified waiter leaves");
+}
 int dispatched_signals = 0;
 
 void KYTY_SYSV_ABI CountDispatchedSignal(int, void *) { dispatched_signals++; }
@@ -2881,6 +2953,7 @@ int main(int argc, char** argv) {
   }
 
   TestMutexHandoff();
+  TestCondDestroyWhileNotified();
   TestStaticRwlockDestroy();
   TestPendingSignalDispatch();
   if (argc == 2 && std::string_view(argv[1]) == "--mutex-only") {

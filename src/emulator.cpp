@@ -51,13 +51,14 @@ static void PrintSystemInfo() {
 #endif
 
 	LOGF("Build\n"
-	     "  version: %s\n\n"
+	     "  version: %s\n"
+	     "  revision: %s\n\n"
 	     "Host\n"
 	     "  os:      %s\n"
 	     "  cpu:     %s\n"
 	     "  threads: %u\n"
 	     "  Intel CPU compatibility (AMD instruction patch): %s\n\n",
-	     KYTY_BUILD_LABEL, platform_name, info.ProcessorName.c_str(),
+	     KYTY_BUILD_LABEL, KYTY_GIT_REVISION, platform_name, info.ProcessorName.c_str(),
 	     std::thread::hardware_concurrency(), Config::GetAmdCpuDecision().c_str());
 }
 

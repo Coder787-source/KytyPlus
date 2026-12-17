@@ -375,11 +375,9 @@ private:
 			return finish(true);
 		}
 		if (op == ValueOpcode::Phi) {
-			if (m_type == RuntimeValueType::Integer && !ValidateArguments(*inst, false)) {
-				return finish(false);
-			}
 			const auto invariant = ResolveInvariantPhi(m_program, value);
-			if (invariant.IsEmpty()) {
+			if (invariant.IsEmpty() ||
+			    (m_type == RuntimeValueType::Integer && !ValidateArguments(*inst, false))) {
 				return finish(false);
 			}
 			return finish(Validate(invariant));

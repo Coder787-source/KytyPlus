@@ -43,6 +43,18 @@ void TestJobRunsAtBatchStart() {
 }
 
 // Re-initializing a batch buffer drops the jobs added to it and never started.
+void TestRejectedJobDoesNotRun() {
+	std::array<uint8_t, 8> batch_buffer{};
+	Ajm::AjmBatchInfo info{};
+	Check(Ajm::AjmBatchInitialize(batch_buffer.data(), batch_buffer.size(), &info) == OK, "initialize small batch");
+	bool ran = false;
+	Check(Ajm::AjmQueueJob(&info, 64, "oversized", [&] { ran = true; }) == Ajm::AJM_ERROR_JOB_CREATION,
+	      "reject oversized batch job");
+	Check(!ran && info.offset == 0, "rejected job must not run or use space");
+	uint32_t batch = 0;
+	Check(Ajm::AjmBatchStart(0, &info, 0, nullptr, &batch) == OK && !ran, "rejected job cannot run later");
+}
+
 void TestInitializeDropsUnstartedJobs() {
 	std::array<uint8_t, 4096> batch_buffer {};
 	Ajm::AjmBatchInfo         info {};
@@ -118,7 +130,7 @@ int main() {
 		std::printf("AjmDeferTests: skipped (KYTY_AJM_DEFER=0)\n");
 		return 0;
 	}
-	TestJobRunsAtBatchStart();
+	TestJobRunsAtBatchStart(); TestRejectedJobDoesNotRun();
 	TestInitializeDropsUnstartedJobs();
 	std::printf("AjmDeferTests: all passed\n");
 	return 0;

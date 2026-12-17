@@ -233,6 +233,13 @@ void TestNvidiaArchitecture() {
 	Expect(GuessNvidiaArchitecture(0x10de, 0x2504) == NvidiaArchitecture::Ampere, "RTX 3060 is Ampere");
 	Expect(GuessNvidiaArchitecture(0x10de, 0x20b0) == NvidiaArchitecture::Ampere, "A100 is Ampere");
 	Expect(GuessNvidiaArchitecture(0x10de, 0x2684) == NvidiaArchitecture::Ada, "RTX 4090 is Ada");
+	Expect(BlackwellFifoAutomatic(0x10de, 0x2b85, true) &&
+	       !BlackwellFifoAutomatic(0x10de, 0x2b85, false) &&
+	       !BlackwellFifoAutomatic(0x10de, 0x2684, true) &&
+	       !BlackwellFifoAutomatic(0x1002, 0x2b85, true),
+	       "only Windows Blackwell defaults to FIFO");
+	Expect(!ResolveQuirk(QuirkMode::Off, BlackwellFifoAutomatic(0x10de, 0x2b85, true)),
+	       "explicit FIFO workaround opt-out");
 	Expect(GuessNvidiaArchitecture(0x10de, 0x2b85) == NvidiaArchitecture::Blackwell,
 	       "RTX 5090 is Blackwell");
 	Expect(GuessNvidiaArchitecture(0x10de, 0x1b80) == NvidiaArchitecture::PascalOrOlder,

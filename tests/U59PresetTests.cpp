@@ -218,9 +218,11 @@ void TestAstroPresets() {
 			Check(env.values["KYTY_SUBMISSION_MODE"] == "queued" &&
 			          env.values["KYTY_SUBMISSION_COALESCE"] == "1" &&
 			          env.values["KYTY_SMALL_CPU_RULE"] == "1" &&
-			          !env.values.contains("KYTY_PIPELINE_SKIP"), "ordered submission without draw skipping");
+			          (!env.values.contains("KYTY_PIPELINE_SKIP") || env.values["KYTY_PIPELINE_SKIP"] == "0"),
+                      "ordered submission without draw skipping");
 			if (id != "PPSA01325") {
-				Check(env.values["KYTY_FAULT_AHEAD_ADAPT"] == "auto", "automatic fault window");
+				Check(env.values["KYTY_FAULT_AHEAD_ADAPT"] == (id == "PPSA21564" ? "64" : "auto"),
+                      "title-specific fault window");
 			}
 			const auto custom = LoadGamePreset(exe, id, [](const std::string& key) {
 				return key == "KYTY_CP_RECORDER" || key == "KYTY_SMALL_CPU_RULE";

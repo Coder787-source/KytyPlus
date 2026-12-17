@@ -98,6 +98,38 @@ int main(int argc, char **argv) {
   Check(ShowsPanel(image.pixelColor(card.topLeft() + QPoint(4, 40))),
         "the card panel does not back its padding");
 
+  // The same model must follow list sorting, including when the grid is visible.
+  auto *second = new QTreeWidgetItem(list, {QStringLiteral("A second game")});
+  second->setIcon(GAME_NAME_COLUMN, QIcon(cover));
+  list->setSortingEnabled(true);
+  list->sortItems(GAME_NAME_COLUMN, Qt::AscendingOrder);
+  QApplication::processEvents();
+  Check(grid->model()->index(0, GAME_NAME_COLUMN).data().toString() == QStringLiteral("A second game"),
+        "grid does not follow list sorting");
+  list->sortItems(GAME_NAME_COLUMN, Qt::DescendingOrder);
+  QApplication::processEvents();
+  Check(grid->model()->index(0, GAME_NAME_COLUMN).data().toString() == QStringLiteral("Game"),
+        "grid does not follow descending list sorting");
+  delete second;
+
+  grid->setIconSize(QSize(128, 128));
+  grid->doItemsLayout();
+  QApplication::processEvents();
+  Check(grid->visualRect(grid->model()->index(0, GAME_NAME_COLUMN)).width() == 128 + 16,
+        "resizing a grid icon does not resize its card");
+  grid->setIconSize(QSize(64, 64));
+  grid->doItemsLayout();
+
+  QTemporaryDir fallbackGame;
+  Check(QDir(fallbackGame.path()).mkpath(QStringLiteral("sce_sys")), "cannot create fallback sce_sys");
+  Check(pic0.save(fallbackGame.filePath(QStringLiteral("sce_sys/pic1.png"))), "cannot write pic1.png");
+  views->SetBackgroundImage(fallbackGame.path());
+  QApplication::processEvents();
+  Check(ShowsBackground(views->grab().toImage().pixelColor(empty)),
+        "game with pic1 but no pic0 has no background");
+  views->SetBackgroundImage(game.path());
+  QApplication::processEvents();
+
   PaintCounter counter;
   grid->viewport()->installEventFilter(&counter);
   item->setText(GAME_SIZE_COLUMN, QStringLiteral("1.00 GB"));

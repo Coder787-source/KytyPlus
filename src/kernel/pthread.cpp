@@ -568,6 +568,7 @@ struct PthreadCondPrivate {
 	std::mutex              m;
 	KernelClockid           clock_id = KERNEL_CLOCK_REALTIME;
 	std::vector<Pthread>    waiters;
+	size_t                 active_waiters = 0; // protected by m, including notified waiters
 };
 
 static void CondAddWaiter(PthreadCondPrivate* cond, Pthread thread) {
@@ -575,6 +576,7 @@ static void CondAddWaiter(PthreadCondPrivate* cond, Pthread thread) {
 	EXIT_IF(thread == nullptr);
 
 	cond->waiters.push_back(thread);
+	++cond->active_waiters;
 }
 
 static void CondRemoveWaiter(PthreadCondPrivate* cond, Pthread thread) {
@@ -582,6 +584,8 @@ static void CondRemoveWaiter(PthreadCondPrivate* cond, Pthread thread) {
 	EXIT_IF(thread == nullptr);
 
 	std::erase(cond->waiters, thread);
+	EXIT_IF(cond->active_waiters == 0);
+	--cond->active_waiters;
 }
 
 static void CondWakeWaiter(PthreadCondPrivate* cond, Pthread thread) {
@@ -1958,9 +1962,26 @@ int KYTY_SYSV_ABI PthreadMutexattrSetprotocol([[maybe_unused]] PthreadMutexattr*
 	return KERNEL_ERROR_EINVAL;
 }
 
+static bool TracePthreadObject(const char* name, uint64_t& count) {
+	if (Log::IsSilent() || name == nullptr || name[0] == '\0') {
+		return false;
+	}
+	static const bool full_trace = [] {
+		const auto* value = std::getenv("KYTY_PTHREAD_FULL_TRACE");
+		return value != nullptr && std::strcmp(value, "1") == 0;
+	}();
+	if (full_trace || (std::strcmp(name, "SceLibc_Mtx") != 0 &&
+	                   std::strcmp(name, "SceLibc_Cnd") != 0)) {
+		return true;
+	}
+	return ++count <= 32 || (count % 4096) == 0;
+}
+
 static int PthreadMutexInitNamed(PthreadMutex* mutex, const PthreadMutexattr* attr,
                                  const char* name, int static_type) {
-	if (name != nullptr && name[0] != '\0') {
+	thread_local uint64_t trace_count = 0;
+	const bool trace = TracePthreadObject(name, trace_count);
+	if (trace) {
 		PRINT_NAME();
 	}
 
@@ -1995,7 +2016,7 @@ static int PthreadMutexInitNamed(PthreadMutex* mutex, const PthreadMutexattr* at
 		pthread_mutexattr_destroy(&static_attr.p);
 	}
 
-	if (name != nullptr && name[0] != '\0') {
+	if (trace) {
 		LOGF("\tmutex init: %s, %d\n", new_mutex->name.c_str(), result);
 	}
 
@@ -3048,31 +3069,31 @@ int KYTY_SYSV_ABI PthreadCondBroadcast(PthreadCond* cond) {
 }
 
 int KYTY_SYSV_ABI PthreadCondDestroy(PthreadCond* cond) {
-	PRINT_NAME();
-
-	if (cond == nullptr) {
+	if (cond == nullptr || *cond == nullptr) {
 		return KERNEL_ERROR_EINVAL;
 	}
-
-	EXIT_NOT_IMPLEMENTED(*cond == nullptr);
-
-	int result = 0;
-
-	LOGF("\tcond destroy: %s, %d\n", (*cond)->name.c_str(), result);
-
-	delete *cond;
-	*cond = nullptr;
-
-	switch (result) {
-		case 0: return OK;
-		case EINVAL: return KERNEL_ERROR_EINVAL;
-		case EBUSY: return KERNEL_ERROR_EBUSY;
-		default: return KERNEL_ERROR_EINVAL;
+	auto* value = *cond;
+	{
+		std::scoped_lock lock(value->m);
+		if (value->active_waiters != 0) {
+			LOGF("\tcond destroy: %s, busy\n", value->name.c_str());
+			return KERNEL_ERROR_EBUSY;
+		}
 	}
+	thread_local uint64_t trace_count = 0;
+	if (TracePthreadObject(value->name.c_str(), trace_count)) {
+		PRINT_NAME();
+		LOGF("\tcond destroy: %s, 0\n", value->name.c_str());
+	}
+	*cond = nullptr;
+	delete value;
+	return OK;
 }
 
 static int PthreadCondInitNamed(PthreadCond* cond, const PthreadCondattr* attr, const char* name) {
-	if (name != nullptr && name[0] != '\0') {
+	thread_local uint64_t trace_count = 0;
+	const bool trace = TracePthreadObject(name, trace_count);
+	if (trace) {
 		PRINT_NAME();
 	}
 
@@ -3092,7 +3113,7 @@ static int PthreadCondInitNamed(PthreadCond* cond, const PthreadCondattr* attr, 
 
 	int result = 0;
 
-	if (name != nullptr && name[0] != '\0') {
+	if (trace) {
 		LOGF("\tcond init: %s, cond=0x%016" PRIx64 ", caller=0x%016" PRIx64 ", %d\n",
 		     new_cond->name.c_str(), reinterpret_cast<uint64_t>(cond),
 		     reinterpret_cast<uint64_t>(__builtin_return_address(0)), result);
@@ -3290,7 +3311,19 @@ int KYTY_SYSV_ABI PthreadCondTimedwaitAbs(PthreadCond* cond, PthreadMutex* mutex
 
 int KYTY_SYSV_ABI PthreadCondWait(PthreadCond* cond, PthreadMutex* mutex) {
 	HleWait::Scope hle_wait_scope(HleWait::CondWait); // wholecp measurement (KYTY_HLE_WAIT_STATS)
-	PRINT_NAME();
+	// A busy title can wait tens of thousands of times during startup. Retain
+	// bounded samples without touching the silent path or changing waiter behavior.
+	if (PRINT_NAME_ENABLED) {
+		static const bool full_trace = [] {
+			const auto* value = std::getenv("KYTY_PTHREAD_FULL_TRACE");
+			return value != nullptr && std::strcmp(value, "1") == 0;
+		}();
+		thread_local uint64_t calls = 0;
+		++calls;
+		if (full_trace || calls <= 32 || (calls % 4096) == 0) {
+			PRINT_NAME();
+		}
+	}
 	GThreadStats::FpProbe();
 
 	auto* pthread_static_objects = g_pthread_context->GetPthreadStaticObjects();

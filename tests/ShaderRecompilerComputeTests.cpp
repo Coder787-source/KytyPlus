@@ -824,8 +824,9 @@ struct RenderExecutorTestAccess {
   // a recorded clear consumes the dispatch.
   static bool UpdateComputeMetaClears(RenderExecutor &executor,
                                       const ShaderComputeInputInfo &input,
-                                      const CommandBuffer &buffer) {
-    return executor.UpdateComputeMetaClears(input, buffer);
+                                      const CommandBuffer &buffer,
+                                      bool *keep_dispatch = nullptr) {
+    return executor.UpdateComputeMetaClears(input, buffer, keep_dispatch);
   }
 
   static TextureBinding
@@ -11517,6 +11518,33 @@ public:
             write_only_consumed &&
                 texture_cache.IsMetaCleared(write_only_meta, 0),
             "a metadata write-only fill did not record a clear");
+
+    constexpr uint64_t mixed_meta = 0x0000000204202200ull;
+    constexpr uint64_t ordinary_buffer = 0x0000000204202300ull;
+    TextureCacheTestAccess::RegisterHtileMeta(texture_cache, mixed_meta);
+    ShaderRecompiler::IR::CompiledShaderInfo mixed_program{};
+    ShaderRecompiler::IR::ResourceSnapshot mixed_snapshot;
+    auto mixed_input = MakeInput(mixed_meta, false, true, mixed_program, mixed_snapshot);
+    (void)MakeInput(ordinary_buffer, false, true, mixed_program, mixed_snapshot);
+    bool keep = false;
+    Require(name, "ordinary writes retained",
+            RenderExecutorTestAccess::UpdateComputeMetaClears(executor, mixed_input, command, &keep) && keep,
+            "a metadata clear discarded a separate buffer write");
+
+    ShaderRecompiler::IR::CompiledShaderInfo side_program{};
+    ShaderRecompiler::IR::ResourceSnapshot side_snapshot;
+    const auto side_input = MakeInput(mixed_meta, false, true, side_program, side_snapshot);
+    side_program.has_address_writes = true;
+    keep = false;
+    Require(name, "address writes retained",
+            RenderExecutorTestAccess::UpdateComputeMetaClears(executor, side_input, command, &keep) && keep,
+            "a metadata clear discarded address writes");
+    side_program.has_address_writes = false;
+    side_program.info.images.push_back({.written = true});
+    keep = false;
+    Require(name, "image writes retained",
+            RenderExecutorTestAccess::UpdateComputeMetaClears(executor, side_input, command, &keep) && keep,
+            "a metadata clear discarded image writes");
     scheduler.Finish();
     std::printf("[host]    %-32s ok\n", name);
   }
@@ -53598,6 +53626,20 @@ GraphicsCase GraphicsSmoothRawInputAlias() {
   return test;
 }
 
+GraphicsCase GraphicsSmoothConstantInput() {
+  auto test = GraphicsSmoothRawInputAlias();
+  test.name = "GraphicsSmoothConstantInput";
+  // Vertices at x=2 and y=4 produce nontrivial barycentric weights. An input
+  // equal at every vertex has zero P10 and P20, so it interpolates to P0 exactly.
+  test.vertices[6] = 0x40000000u;
+  test.vertices[13] = 0x40800000u;
+  for (const auto vertex : {3u, 9u, 15u}) {
+    test.vertices[vertex] = 0x3dcccccdu;
+  }
+  test.expected_pixel = {0x3dcccccdu, 0x3dcccccdu, 0x3dcccccdu, 0x3dcccccdu};
+  return test;
+}
+
 GraphicsCase GraphicsSmoothFlatInputAlias(bool flat_first, bool provoking_last = false) {
   auto test = GraphicsSmoothRawInputAlias();
   test.name = provoking_last
@@ -55771,6 +55813,7 @@ std::vector<GraphicsCase> MakeGraphicsCases() {
       GraphicsPackedHalfInputAlias(false),
       GraphicsPackedHalfInputAlias(true),
       GraphicsSmoothRawInputAlias(),
+      GraphicsSmoothConstantInput(),
       GraphicsSmoothFlatInputAlias(false),
       GraphicsSmoothFlatInputAlias(true),
       GraphicsSmoothFlatInputAlias(false, true),
@@ -63237,6 +63280,7 @@ int main(int argc, char **argv) {
     RunGraphicsCase(&vulkan, GraphicsPackedHalfInputAlias(false));
     RunGraphicsCase(&vulkan, GraphicsPackedHalfInputAlias(true));
     RunGraphicsCase(&vulkan, GraphicsSmoothRawInputAlias());
+    RunGraphicsCase(&vulkan, GraphicsSmoothConstantInput());
     RunGraphicsCase(&vulkan, GraphicsSmoothFlatInputAlias(false));
     RunGraphicsCase(&vulkan, GraphicsSmoothFlatInputAlias(true));
     RunGraphicsCase(&vulkan, GraphicsSmoothFlatInputAlias(false, true));

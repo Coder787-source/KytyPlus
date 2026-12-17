@@ -4062,6 +4062,22 @@ void TestCpuExtensionContexts() {
 		      "CLWB changed guest memory");
 	};
 	const auto address = reinterpret_cast<uintptr_t>(data);
+	{
+		std::fill_n(data - 64, 192, 0xa5);
+		std::array<uint64_t, 16> expected;
+		for (size_t reg = 0; reg < expected.size(); ++reg) context.Gpr(reg) = expected[reg] = sentinel | reg;
+		context.Gpr(0) = expected[0] = address + 31;
+		context.Flags() = 0x897;
+		instruction[0] = 0x0f; instruction[1] = 0x01; instruction[2] = 0xfc;
+		context.Rip() = mapping;
+		Check(test, EmulateInstructionContext(&context.native), "CLZERO fallback was rejected");
+		Check(test, static_cast<uint64_t>(context.Rip()) == mapping + 3, "CLZERO advanced RIP incorrectly");
+		check_state(expected);
+		Check(test, std::all_of(data, data + 64, [](uint8_t b) { return b == 0; }), "CLZERO did not clear aligned line");
+		Check(test, std::all_of(data - 64, data, [](uint8_t b) { return b == 0xa5; }) &&
+		            std::all_of(data + 64, data + 128, [](uint8_t b) { return b == 0xa5; }), "CLZERO changed adjacent lines");
+		std::memset(data, 0xa5, 64);
+	}
 	flush({0x66, 0x0f, 0xae, 0x37}, 7, address);                 // [rdi]
 	flush({0x66, 0x0f, 0xae, 0x74, 0x24, 0xf8}, 4, address + 8); // [rsp-8]
 	flush({0x66, 0x41, 0x0f, 0xae, 0x34, 0x24}, 12, address);    // [r12]
@@ -5160,6 +5176,42 @@ void TestCpuExtensionPatches() {
 	          std::all_of(data.begin(), data.end(),
 	                      [](uint64_t value) { return value == 0x123456789abcdef0ull; }),
 	      "CLWB direct fallback changed memory or used an unexpected trap path");
+
+	// Force the non-AMD host path even when running on an AMD development machine.
+	code.reset();
+	code.mov(code.rax, code.rdi);
+	code.add(code.rax, 31);
+	code.stc();
+	code.pushfq();
+	code.pop(code.r10);
+	code.mov(code.qword[code.rsi], code.r10);
+	code.db(0x0f);
+	code.db(0x01);
+	code.db(0xfc); // CLZERO [RAX], aligned down to 64 bytes
+	code.mov(code.qword[code.rsi + 8], code.rax);
+	code.pushfq();
+	code.pop(code.r10);
+	code.mov(code.qword[code.rsi + 16], code.r10);
+	code.ret();
+	Check(test, Xbyak::GetError() == 0, "failed to generate CLZERO fixture");
+	register_module(code_size);
+	const auto zero_patch =
+	    Loader::PatchGuestInstructions(mapping, code.getSize(), starts, false, true, {}).clzero;
+	Check(test, zero_patch.found == 1 && zero_patch.native == 1 && zero_patch.trapped == 0,
+	      "CLZERO did not select its native replacement");
+	alignas(64) std::array<uint64_t, 24> cache_lines {};
+	cache_lines.fill(0x123456789abcdef0ull);
+	std::array<uint64_t, 3> zero_result {};
+	const auto before_zero_traps = g_instruction_traps;
+	function(cache_lines.data() + 8, zero_result.data());
+	Check(test, g_instruction_traps == before_zero_traps &&
+	                zero_result[0] == zero_result[2] &&
+	                zero_result[1] == reinterpret_cast<uintptr_t>(cache_lines.data() + 8) + 31,
+	      "CLZERO replacement changed flags or RAX, or took an unexpected exception");
+	for (size_t i = 0; i < cache_lines.size(); ++i) {
+		Check(test, cache_lines[i] == (i >= 8 && i < 16 ? 0 : 0x123456789abcdef0ull),
+		      "CLZERO did not zero exactly the addressed aligned 64-byte cache line");
+	}
 	std::printf("[host]    %-48s ok\n", test);
 }
 

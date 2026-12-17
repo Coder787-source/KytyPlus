@@ -68,6 +68,7 @@
 #include <QDBusPendingCallWatcher>
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <vector>
@@ -230,6 +231,23 @@ ConfigurationListWidget::ConfigurationListWidget(QWidget* parent)
 	m_ui->cfgs_list->setColumnWidth(GAME_COMMENT_COLUMN, 240);
 	m_ui->cfgs_list->sortItems(GAME_NAME_COLUMN, Qt::AscendingOrder);
 	SetupGameGrid(m_ui->cfgs_list, m_ui->cfgs_grid);
+	auto* sort_button = new QToolButton(this);
+	sort_button->setText(tr("Sort"));
+	sort_button->setToolTip(tr("Sort games in list or grid view"));
+	sort_button->setPopupMode(QToolButton::InstantPopup);
+	auto* sort_menu = new QMenu(sort_button);
+	sort_button->setMenu(sort_menu);
+	m_ui->horizontalLayout->insertWidget(m_ui->horizontalLayout->indexOf(m_ui->grid_size_slider), sort_button);
+	for (int column : {GAME_NAME_COLUMN, GAME_SERIAL_COLUMN, GAME_VERSION_COLUMN, GAME_SIZE_COLUMN, GAME_STATUS_COLUMN}) {
+		auto* action = sort_menu->addAction(m_ui->cfgs_list->headerItem()->text(column));
+		connect(action, &QAction::triggered, this, [this, column] {
+			const auto order = m_ui->cfgs_list->sortColumn() == column &&
+			                   m_ui->cfgs_list->header()->sortIndicatorOrder() == Qt::AscendingOrder
+			                       ? Qt::DescendingOrder : Qt::AscendingOrder;
+			m_ui->cfgs_list->sortItems(column, order);
+			WriteSettings();
+		});
+	}
 	m_ui->cfgs_grid->setContextMenuPolicy(Qt::CustomContextMenu);
 
 	connect(m_ui->refresh_action, &QAction::triggered, this,
@@ -259,7 +277,11 @@ ConfigurationListWidget::ConfigurationListWidget(QWidget* parent)
 		        ShowContextMenu(m_ui->cfgs_list->itemFromIndex(m_ui->cfgs_grid->indexAt(pos)));
 	        });
 	connect(m_ui->grid_view_button, &QToolButton::toggled, this, [this](bool grid) {
-		m_ui->grid_size_slider->setVisible(grid);
+		{
+			const QSignalBlocker blocker(m_ui->grid_size_slider);
+			m_ui->grid_size_slider->setRange(grid ? 128 : 32, grid ? 448 : 160);
+			m_ui->grid_size_slider->setValue(grid ? m_grid_icon_width : m_list_icon_width);
+		}
 		auto* view = grid ? static_cast<QAbstractItemView*>(m_ui->cfgs_grid) : m_ui->cfgs_list;
 		m_ui->game_views->setCurrentWidget(view);
 		view->setCurrentIndex(view->currentIndex().siblingAtColumn(GAME_NAME_COLUMN));
@@ -277,11 +299,19 @@ ConfigurationListWidget::ConfigurationListWidget(QWidget* parent)
 	        &ConfigurationListWidget::ApplyCompatibility);
 
 	ReadSettings();
-	m_ui->grid_size_slider->setVisible(m_ui->grid_view_button->isChecked());
-	const int grid_size = m_ui->grid_size_slider->value();
-	m_ui->cfgs_grid->setIconSize(QSize(grid_size, grid_size));
+	connect(m_ui->cfgs_list->header(), &QHeaderView::sortIndicatorChanged, this,
+	        [this](int, Qt::SortOrder) { WriteSettings(); });
+	m_ui->grid_size_slider->setVisible(true);
 	connect(m_ui->grid_size_slider, &QSlider::valueChanged, this, [this](int width) {
-		m_ui->cfgs_grid->setIconSize(QSize(width, width));
+		if (m_ui->grid_view_button->isChecked()) {
+			m_grid_icon_width = width;
+			m_ui->cfgs_grid->setIconSize(QSize(width, width));
+			m_ui->cfgs_grid->doItemsLayout();
+		} else {
+			m_list_icon_width = width;
+			m_ui->cfgs_list->setIconSize(QSize(width, width));
+			m_ui->cfgs_list->doItemsLayout();
+		}
 		if (!m_ui->grid_size_slider->isSliderDown()) {
 			WriteSettings();
 		}
@@ -435,7 +465,10 @@ void ConfigurationListWidget::WriteSettings() {
 	s->setValue(CONF_GAME_DIRS, m_game_dirs);
 	s->setValue(CONF_ADDONS_DIR, m_addons_dir);
 	s->setValue("grid_view", m_ui->grid_view_button->isChecked());
-	s->setValue("grid_icon_width", m_ui->grid_size_slider->value());
+	s->setValue("grid_icon_width", m_grid_icon_width);
+	s->setValue("list_icon_width", m_list_icon_width);
+	s->setValue("sort_column", m_ui->cfgs_list->sortColumn());
+	s->setValue("sort_descending", m_ui->cfgs_list->header()->sortIndicatorOrder() == Qt::DescendingOrder);
 	s->remove(CONF_GAME_DIR);
 	s->endGroup();
 
@@ -484,9 +517,20 @@ void ConfigurationListWidget::ReadSettings() {
 	ConfigurationEditDialog::ReadSettings(*s);
 
 	s->beginGroup(CONF_LAUNCHER);
-	m_ui->grid_view_button->setChecked(s->value("grid_view", false).toBool());
-	m_ui->grid_size_slider->setValue(
-	    s->value("grid_icon_width", m_ui->grid_size_slider->value()).toInt());
+	m_grid_icon_width = std::clamp(s->value("grid_icon_width", 224).toInt(), 128, 448);
+	m_list_icon_width = std::clamp(s->value("list_icon_width", 48).toInt(), 32, 160);
+	const bool grid = s->value("grid_view", false).toBool();
+	m_ui->grid_view_button->setChecked(grid);
+	{
+		const QSignalBlocker blocker(m_ui->grid_size_slider);
+		m_ui->grid_size_slider->setRange(grid ? 128 : 32, grid ? 448 : 160);
+		m_ui->grid_size_slider->setValue(grid ? m_grid_icon_width : m_list_icon_width);
+	}
+	m_ui->cfgs_grid->setIconSize(QSize(m_grid_icon_width, m_grid_icon_width));
+	m_ui->cfgs_list->setIconSize(QSize(m_list_icon_width, m_list_icon_width));
+	m_ui->cfgs_list->sortItems(std::clamp(s->value("sort_column", GAME_NAME_COLUMN).toInt(),
+	                                    GAME_NAME_COLUMN, GAME_COMMENT_COLUMN),
+	                         s->value("sort_descending", false).toBool() ? Qt::DescendingOrder : Qt::AscendingOrder);
 	m_game_dirs = NormalizeGameDirectories(SettingsStringList(s->value(CONF_GAME_DIRS)));
 	if (m_game_dirs.isEmpty()) {
 		m_game_dirs = NormalizeGameDirectories(SettingsStringList(s->value(CONF_GAME_DIR)));

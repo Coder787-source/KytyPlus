@@ -233,6 +233,13 @@ constexpr bool ResolveQuirk(QuirkMode mode, bool automatic) {
 	return mode == QuirkMode::On || (mode == QuirkMode::Auto && automatic);
 }
 
+// Windows Blackwell reports include whole-host hangs specifically during Mailbox
+// presentation. FIFO is the conservative automatic mode; an explicit opt-out
+// permits controlled testing without changing other GPUs or operating systems.
+constexpr bool BlackwellFifoAutomatic(uint32_t vendor, uint32_t device, bool windows) {
+	return windows && GuessNvidiaArchitecture(vendor, device) == NvidiaArchitecture::Blackwell;
+}
+
 constexpr const char* QuirkModeName(QuirkMode mode) {
 	return mode == QuirkMode::On ? "on" : mode == QuirkMode::Off ? "off" : "auto";
 }

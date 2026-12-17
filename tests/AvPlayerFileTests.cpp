@@ -265,6 +265,28 @@ void CheckTwoVideoBuffers() {
 }
 
 int main() {
+	// A stale guest audio worker must not dereference an object after Close.
+	{
+		GuestHeap heap;
+		const AvPlayerMemAllocator mem{&heap, GuestAllocate, GuestDeallocate, GuestAllocate, GuestDeallocate};
+		auto* player = create_player(mem, {}, {}, false, 2);
+		Check(player != nullptr, "create registered player");
+		std::atomic<bool> ready{false}, stop{false};
+		std::thread poller([&] {
+			AvPlayerFrameInfo frame{};
+			ready.store(true);
+			while (!stop.load()) {
+				Check(AvPlayerGetAudioData(player, &frame) == 0, "no source during concurrent close");
+			}
+		});
+		while (!ready.load()) std::this_thread::yield();
+		Check(AvPlayerClose(player) == 0, "close registered player");
+		stop.store(true);
+		poller.join();
+		AvPlayerFrameInfo frame{};
+		Check(AvPlayerGetAudioData(player, &frame) == 0 && !AvPlayerIsActive(player), "reject stale player handle");
+		Check(AvPlayerClose(player) == AVPLAYER_ERROR_INVALID_PARAMS, "reject duplicate close");
+	}
 	// The late-frame skip is a title-preset setting since int22 (unset: off); the test covers it on.
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 	_putenv_s("KYTY_AVPLAYER_DROP_LATE", "1");

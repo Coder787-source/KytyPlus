@@ -14,6 +14,7 @@
 #include "graphics/guest_gpu/hardwareContext.h"
 #include "graphics/guest_gpu/pm4.h"
 #include "graphics/guest_gpu/tile.h"
+#include "graphics/host_gpu/hostMemory.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/renderer/sync.h"
@@ -761,7 +762,7 @@ static bool get_shader_program_address_register(uint8_t type, uint32_t* lo_offse
 }
 
 static int patch_program_address_register(ShaderRegister* regs, uint32_t num_regs, uint8_t type,
-                                          uint64_t base) {
+                                          uint64_t base, uint64_t previous_base = 0) {
 	uint32_t lo_offset = 0;
 	if (!get_shader_program_address_register(type, &lo_offset)) {
 		return OK;
@@ -784,7 +785,10 @@ static int patch_program_address_register(ShaderRegister* regs, uint32_t num_reg
 
 		const auto shader_offset = (static_cast<uint64_t>(regs[lo_index].value) << 8u) |
 		                           ((static_cast<uint64_t>(regs[hi_index].value) & 0xffu) << 40u);
-		const auto addr          = base + shader_offset;
+		if (shader_offset < previous_base || shader_offset - previous_base > 0x0000ffffffffffffull - base) {
+			return GRAPHICS5_ERROR_INVALID_SHADER_PROGRAM;
+		}
+		const auto addr = base + (shader_offset - previous_base);
 
 		regs[lo_index].value = static_cast<uint32_t>((addr >> 8u) & 0xffffffffu);
 		regs[hi_index].value &= 0xffffff00u;
@@ -833,49 +837,119 @@ static void patch_shader_register_address(ShaderRegister* regs, uint32_t num_reg
 
 int KYTY_SYSV_ABI AgcCreateShader(Shader** dst, void* header, const volatile void* code) {
 	PRINT_NAME();
-
-	EXIT_NOT_IMPLEMENTED(dst == nullptr);
-	EXIT_NOT_IMPLEMENTED(header == nullptr);
-	EXIT_NOT_IMPLEMENTED(code == nullptr);
+	if (dst == nullptr || header == nullptr || code == nullptr) {
+		return GRAPHICS5_ERROR_INVALID_SHADER_PROGRAM;
+	}
 
 	LOGF("\t header = 0x%016" PRIx64 "\n"
 	     "\t code   = 0x%016" PRIx64 "\n",
 	     reinterpret_cast<uint64_t>(header), reinterpret_cast<uint64_t>(code));
 
+	// The guest can create a shader from the same mutable binary header more
+	// than once (WWE 2K26 does so when loading an interactive scene). A
+	// relocated pointer is already an address, not a field-relative offset.
+	// Metadata may live outside header_size; do not reintroduce that bound.
 	static std::mutex relocation_mutex;
 	std::lock_guard lock(relocation_mutex);
-	auto* h = static_cast<Shader*>(header);
-
-	auto update_addr = [](auto& m) {
-		if (m != nullptr) {
-			m = reinterpret_cast<typename std::remove_reference<decltype(m)>::type>(
-			    reinterpret_cast<uintptr_t>(m) + reinterpret_cast<uintptr_t>(&m));
+	const bool guest_memory_active = LibKernel::Memory::VirtualRangesGeneration() != 0;
+	const auto accessible = [&](uintptr_t addr, uint64_t bytes) {
+		bytes = std::max<uint64_t>(bytes, 1);
+		if (addr == 0 || UINTPTR_MAX - addr < bytes) {
+			return false;
 		}
+		return guest_memory_active ? LibKernel::Memory::IsCommittedSpan(addr, bytes)
+		                           : HostMemoryRangeIsReadable(addr, bytes);
 	};
-
-	update_addr(h->cx_registers);
-	update_addr(h->sh_registers);
-	update_addr(h->user_data);
-	update_addr(h->specials);
-	update_addr(h->input_semantics);
-	update_addr(h->output_semantics);
-	if (h->user_data != nullptr) {
-		update_addr(h->user_data->direct_resource_offset);
-		update_addr(h->user_data->sharp_resource_offset[0]);
-		update_addr(h->user_data->sharp_resource_offset[1]);
-		update_addr(h->user_data->sharp_resource_offset[2]);
-		update_addr(h->user_data->sharp_resource_offset[3]);
+	auto* h = static_cast<Shader*>(header);
+	const auto base = reinterpret_cast<uint64_t>(code);
+	if (!accessible(reinterpret_cast<uintptr_t>(h), sizeof(Shader)) ||
+	    h->file_header != 0x34333231 || h->version != 0x00000018 ||
+	    (base & 0xFFFF0000000000FFull) != 0) {
+		return GRAPHICS5_ERROR_INVALID_SHADER_PROGRAM;
 	}
 
-	h->code = code;
+	const auto previous_base = reinterpret_cast<uint64_t>(h->code);
+	const bool previous_code = previous_base != 0 &&
+	                           (previous_base & 0xFFFF0000000000FFull) == 0 &&
+	                           accessible(previous_base, 1);
+	Shader relocated = *h;
+	bool registers_absolute = false;
+	const auto relocate = [&](auto& out, const auto& field, uint64_t bytes,
+	                          bool* was_absolute = nullptr) {
+		if (field == nullptr) {
+			return true; // Optional tables can be absent.
+		}
+		const auto raw = reinterpret_cast<uintptr_t>(field);
+		const auto origin = reinterpret_cast<uintptr_t>(&field);
+		// Unsigned addition also correctly handles negative, two's-complement
+		// displacements used by fields pointing earlier in the same mapping.
+		const auto resolved = origin + raw;
+		const bool raw_valid = accessible(raw, bytes);
+		const bool relative_valid = accessible(resolved, bytes);
+		if (raw_valid && (previous_code || !relative_valid)) {
+			out = field;
+			if (was_absolute != nullptr) {
+				*was_absolute = true;
+			}
+			return true;
+		}
+		if (!relative_valid) {
+			return false;
+		}
+		out = reinterpret_cast<std::remove_reference_t<decltype(out)>>(resolved);
+		return true;
+	};
 
-	EXIT_NOT_IMPLEMENTED(h->file_header != 0x34333231);
-	EXIT_NOT_IMPLEMENTED(h->version != 0x00000018);
+	if (!relocate(relocated.cx_registers, h->cx_registers,
+	              sizeof(ShaderRegister) * h->num_cx_registers) ||
+	    !relocate(relocated.sh_registers, h->sh_registers,
+	              sizeof(ShaderRegister) * h->num_sh_registers, &registers_absolute) ||
+	    !relocate(relocated.user_data, h->user_data, sizeof(ShaderUserData)) ||
+	    !relocate(relocated.specials, h->specials, h->special_sizes_bytes) ||
+	    !relocate(relocated.input_semantics, h->input_semantics,
+	              sizeof(ShaderSemantic) * h->num_input_semantics) ||
+	    !relocate(relocated.output_semantics, h->output_semantics,
+	              sizeof(ShaderSemantic) * h->num_output_semantics)) {
+		return GRAPHICS5_ERROR_INVALID_SHADER_PROGRAM;
+	}
 
-	auto base = reinterpret_cast<uint64_t>(code);
+	ShaderUserData user_data {};
+	if (relocated.user_data != nullptr) {
+		const auto& original = *relocated.user_data;
+		user_data = original;
+		if (!relocate(user_data.direct_resource_offset, original.direct_resource_offset,
+		              sizeof(uint16_t) * original.direct_resource_count)) {
+			return GRAPHICS5_ERROR_INVALID_SHADER_PROGRAM;
+		}
+		for (uint32_t i = 0; i < 4; ++i) {
+			if (!relocate(user_data.sharp_resource_offset[i], original.sharp_resource_offset[i],
+			              sizeof(ShaderSharp) * original.sharp_resource_count[i])) {
+				return GRAPHICS5_ERROR_INVALID_SHADER_PROGRAM;
+			}
+		}
+	}
+
+	// Rebase an already patched program address only when its code allocation
+	// changes. Never add the code base a second time.
+	if (registers_absolute && !previous_code) {
+		return GRAPHICS5_ERROR_INVALID_SHADER_PROGRAM;
+	}
+	if (!registers_absolute || previous_base != base) {
+		const auto result = patch_program_address_register(relocated.sh_registers,
+		                                                   relocated.num_sh_registers,
+		                                                   relocated.type, base,
+		                                                   registers_absolute ? previous_base : 0);
+		if (result != OK) {
+			return result;
+		}
+	}
+	if (relocated.user_data != nullptr) {
+		*relocated.user_data = user_data;
+	}
+	relocated.code = code;
+	*h = relocated;
 
 	LOGF("\t base   = 0x%016" PRIx64 "\n", base);
-
 	ShaderMappedData map;
 	map.type                = static_cast<Prospero::ShaderBinaryType>(h->type);
 	map.user_data           = h->user_data;
@@ -883,21 +957,9 @@ int KYTY_SYSV_ABI AgcCreateShader(Shader** dst, void* header, const volatile voi
 	map.num_input_semantics = h->num_input_semantics;
 	map.code_size_bytes     = h->shader_size;
 	map.scratch_size_dwords = h->scratch_size_dw_per_thread;
-
 	ShaderMapUserData(base, map);
-
-	EXIT_NOT_IMPLEMENTED((base & 0xFFFF0000000000FFull) != 0);
-
-	auto patch_result =
-	    patch_program_address_register(h->sh_registers, h->num_sh_registers, h->type, base);
-	if (patch_result != OK) {
-		return patch_result;
-	}
-
 	*dst = h;
-
 	dbg_dump_shader(h);
-
 	return OK;
 }
 

@@ -1402,6 +1402,10 @@ bool RenderExecutor::UpdateComputeMetaClears(const ShaderComputeInputInfo& input
 		}
 	}
 
+	// Metadata bookkeeping may still be recorded, but consuming a dispatch is legal
+	// only if *every* externally visible write was represented by that bookkeeping.
+	// Otherwise counters, indirect arguments, image stores and queue signals disappear.
+	bool preserve_dispatch = false;
 	bool cleared = false;
 	if (!program.info.has_bitwise_xor) {
 		for (uint32_t i = 0; i < program.info.buffers.size(); i++) {
@@ -1426,6 +1430,10 @@ bool RenderExecutor::UpdateComputeMetaClears(const ShaderComputeInputInfo& input
 					}
 				}
 				cleared |= meta_cleared;
+				if (!meta_cleared || resource.indirect_root != ShaderRecompiler::IR::BufferResource::NoIndirectBuffer ||
+				    !resource.indirect_resources.empty()) {
+					preserve_dispatch = true;
+				}
 				// KYTY_CMASK_MSAA (usa-ratt/KytyPS5-GT7 8a0b6058f): a colour target keeps its
 				// CMASK at the same address as this HTile: the fill still runs for it.
 				if (meta_cleared && keep_dispatch != nullptr && CmaskMsaaEnabled() &&
@@ -1434,6 +1442,18 @@ bool RenderExecutor::UpdateComputeMetaClears(const ShaderComputeInputInfo& input
 				}
 			}
 		}
+	}
+	// Most compute dispatches never clear metadata. Inspect their other resource
+	// classes only if we would otherwise consume the dispatch.
+	if (cleared && (preserve_dispatch || program.has_address_writes || program.info.uses_dma ||
+	                program.info.bda_writes ||
+	                std::ranges::any_of(program.info.images, [](const auto& image) { return image.written; }) ||
+	                ShaderRecompiler::IR::FindBinding(program.bindings,
+	                    ShaderRecompiler::IR::DescriptorBindingKind::Gds) != nullptr)) {
+		if (keep_dispatch == nullptr) {
+			return false; // Callers without the keep flag must never consume mixed writes.
+		}
+		*keep_dispatch = true;
 	}
 	return cleared;
 }

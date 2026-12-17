@@ -67,6 +67,7 @@ int main() {
 	const auto map = Find<int (KYTY_SYSV_ABI*)(void*, uint64_t, uint64_t)>(symbols, "ZJCgt+aPHAU");
 	const auto allocate = Find<int (KYTY_SYSV_ABI*)(void*, uint64_t, uint64_t, int32_t, int32_t)>(
 	    symbols, "d3lKWPM6odc");
+	const auto unmap_to_prt = Find<int (KYTY_SYSV_ABI*)(void*, uint64_t, uint64_t)>(symbols, "3A2X6OCHtnA");
 	const auto unmap = Find<int (KYTY_SYSV_ABI*)(void*, uint64_t, uint64_t)>(symbols, "M-VFI2DJWQA");
 	const auto donate = Find<int (KYTY_SYSV_ABI*)(int64_t,int64_t,uint64_t,uint64_t,int32_t,int64_t*)>(
 	    symbols, "Q07J7XpvhrU");
@@ -122,7 +123,15 @@ int main() {
 	      "exhaustion preserves mapped neighboring pages");
 	Check(reset(h) == 0 && allocate(h, base+3*page, page, type, prot) == 0, "append hole case");
 	Check(run().result == KERNEL_ERROR_EACCES, "reject unreserved PRT allocation");
-	Check(reset(h) == 0 && map(h, base, page) == 0 && run().result == 0, "return backed page to PRT");
+	Check(reset(h) == 0 && unmap_to_prt(h, base + 1, page) == KERNEL_ERROR_EINVAL &&
+	      unmap_to_prt(h, base, 0) == KERNEL_ERROR_EINVAL && offset(h) == 0, "reject invalid unmap-to-PRT");
+	Check(unmap_to_prt(h, base, page) == 0 && offset(h) == 12 &&
+	      data[0] == 0x228u && data[1] == static_cast<uint32_t>(base >> 14) &&
+	      data[2] == static_cast<uint32_t>((page >> 14 << 5) | ((base >> 46) & 3)),
+	      "encode unmap-to-PRT");
+	Check(run().result == 0, "return backed page to PRT");
+	Check(KernelVirtualQuery(reinterpret_cast<const void*>(base), 0, &info, sizeof(info)) == 0 &&
+	      info.is_gpu_prt && !info.is_committed && !info.is_direct, "unmap keeps unbacked PRT reservation");
 	Check(reset(h) == 0 && allocate(h, base+2*page, page, type, prot) == 0 &&
 	      run().result == 0, "reuse freed automatic page");
 	Check(reset(h) == 0 && unmap(h, base, 3*page) == 0 && run().result == 0, "unmap PRT and backing");
@@ -162,11 +171,37 @@ int main() {
 	    reinterpret_cast<uintptr_t>(regs) - reinterpret_cast<uintptr_t>(&header_shader->sh_registers));
 	auto* code = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(shader_memory) + 0x400);
 	*code = 0xbf810000u;
+	// WWE submits the same binary header twice, including its nested user
+	// data table. Repeated creation must preserve both original pointers and
+	// the patched code address, including when code is relocated later.
+	auto* user_data = reinterpret_cast<ShaderUserData*>(static_cast<uint8_t*>(shader_memory) + 0x280);
+	*user_data = {};
+	auto* direct = reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(shader_memory) + 0x340);
+	*direct = 3;
+	user_data->direct_resource_count = 1;
+	user_data->direct_resource_offset = reinterpret_cast<uint16_t*>(
+	    reinterpret_cast<uintptr_t>(direct) - reinterpret_cast<uintptr_t>(&user_data->direct_resource_offset));
+	header_shader->user_data = reinterpret_cast<ShaderUserData*>(
+	    reinterpret_cast<uintptr_t>(user_data) - reinterpret_cast<uintptr_t>(&header_shader->user_data));
 	ShaderInit();
 	Shader* created = nullptr;
 	Check(Gen5::AgcCreateShader(&created, header_shader, code) == 0 && created == header_shader &&
 	      created->sh_registers == regs && regs[0].value == (reinterpret_cast<uint64_t>(code) >> 8u),
 	      "field-relative pixel shader metadata must not be rejected by fixed header-size bounds");
+	Check(created->user_data == user_data && user_data->direct_resource_offset == direct,
+	      "first creation relocates nested metadata");
+	const auto original_program = regs[0].value;
+	Check(Gen5::AgcCreateShader(&created, header_shader, code) == 0 &&
+	      created->user_data == user_data && user_data->direct_resource_offset == direct &&
+	      created->sh_registers == regs && regs[0].value == original_program,
+	      "same shader header can be submitted twice without pointer or code double relocation");
+	auto* code2 = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(shader_memory) + 0x500);
+	*code2 = *code;
+	Check(Gen5::AgcCreateShader(&created, header_shader, code2) == 0 &&
+	      regs[0].value == (reinterpret_cast<uint64_t>(code2) >> 8u) &&
+	      created->user_data == user_data && user_data->direct_resource_offset == direct,
+	      "rebase already relocated program while retaining metadata");
+
 	// TMNT's wrapper calls Update before its explicit UserService initialization.
 	// Exercise the actual guest NIDs and the rearmed login notification, then
 	// verify the primary user and player number remain consistent.
