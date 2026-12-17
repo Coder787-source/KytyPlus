@@ -75,7 +75,7 @@ jobs:
               jq -e --arg sha "$SOURCE_SHA" --arg name "$name" --arg digest "sha256:$digest" \
                 --argjson run "$SOURCE_RUN" \
                 '.workflow_run.id == $run and .workflow_run.head_sha == $sha and .name == $name and .expired == false and .digest == $digest'
-            gh api -H 'Accept: application/octet-stream' "$repo/actions/artifacts/$id/zip" > "$file"
+            gh api -H 'Accept: application/json' "$repo/actions/artifacts/$id/zip" > "$file"
             printf '%s  %s\n' "$digest" "$file" | sha256sum --check -
             unzip -tq "$file"
           }
