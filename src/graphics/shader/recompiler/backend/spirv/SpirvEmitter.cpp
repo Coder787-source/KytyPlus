@@ -379,7 +379,13 @@ Emitter::SpirvRequirements Emitter::AnalyzeProgramRequirements(const IR::Program
 					}
 					requirements.function_scratch = true;
 				} else if (address_access == IR::AddressAccess::Write) {
-					Fail(program, "writable FLAT/GLOBAL addresses require GPU ownership tracking");
+					if (!program.info.bda_writes || program.stage != ShaderType::Compute ||
+					    (memory.kind != IR::ResourceKind::Flat &&
+					     memory.kind != IR::ResourceKind::Global)) {
+						Fail(program, "writable FLAT/GLOBAL addresses require GPU ownership tracking");
+					}
+					requirements.buffer_writes = true;
+					requirements.coherent_buffers |= memory.coherent;
 				} else {
 					// Descriptor stores can alias coherent physical-address loads.
 					requirements.coherent_buffers |= memory.coherent;

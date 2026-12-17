@@ -3500,6 +3500,26 @@ void TestDmaAddressMaterialization() {
   ApplyResourceSpecialization(fixture.program, specialization);
 }
 
+void TestWritableFlatAddressOwnership() {
+  for (const auto kind : {ResourceKind::Flat, ResourceKind::Global}) {
+    for (const bool enabled : {false, true}) {
+      Fixture fixture;
+      const auto address = fixture.Address(fixture.UserData(0), fixture.UserData(1), 4);
+      MemoryInfo memory;
+      memory.kind = kind;
+      memory.address_is_full = kind == ResourceKind::Flat;
+      fixture.Emit(ValueOpcode::StoreAddressU32,
+                   {address, Value(0u), Value(0u), Value(0x12345678u), Value(true)},
+                   fixture.AddMemory(memory, 4));
+      BuildSrtPlan(fixture.program);
+      TrackResources(fixture.program, false, enabled);
+      Check(fixture.program.info.uses_dma && fixture.program.has_address_writes &&
+                fixture.program.info.bda_writes == enabled,
+            "address stores did not honor BDA write ownership");
+    }
+  }
+}
+
 void TestDynamicFlatAddressesUseDma() {
   Fixture fixture;
   const auto low_root = fixture.UserData(0);
@@ -4507,6 +4527,7 @@ int main() {
     Run("buffer store active value", TestBufferStoreUsesItsOwnActiveValue);
     Run("DMA address materialization", TestDmaAddressMaterialization);
     Run("dynamic FLAT address", TestDynamicFlatAddressesUseDma);
+    Run("writable FLAT/GLOBAL ownership", TestWritableFlatAddressOwnership);
     Run("buffer swizzle specialization", TestBufferSwizzleSpecialization);
     Run("conditional buffer materialization", TestConditionalBufferMaterialization);
     Run("conservative buffer reachability", TestConservativeBufferReachability);

@@ -1746,6 +1746,11 @@ void CheckAmprAsyncOrdering(Loader::SymbolDatabase &symbols, uint32_t file_id) {
   const auto destroy = reinterpret_cast<Unary>(find("GuchCTefuZw"));
   const auto set_buffer = reinterpret_cast<SetBuffer>(find("N-FSPA4S3nI"));
   const auto wait_address = reinterpret_cast<WaitAddress>(find("DLfoNxTFNVk"));
+  using MeasureWaitAddress = int (KYTY_SYSV_ABI *)(volatile uint64_t *, uint64_t, uint8_t, uint8_t);
+  using Offset = uint64_t (KYTY_SYSV_ABI *)(void *);
+  const auto measure_wait = reinterpret_cast<MeasureWaitAddress>(find("0BMj1hgG+kE"));
+  const auto measure_wait_alias = reinterpret_cast<MeasureWaitAddress>(find("jIlc4p5dSD0"));
+  const auto offset = reinterpret_cast<Offset>(find("GnxKOHEawhk"));
   const auto write_address = reinterpret_cast<WriteAddress>(find("sJXyWHjP-F8"));
   const auto read_file = reinterpret_cast<ReadFile>(find("mQ16-QdKv7k"));
   const auto submit_apr = reinterpret_cast<SubmitApr>(find("ASoW5WE-UPo"));
@@ -1754,6 +1759,31 @@ void CheckAmprAsyncOrdering(Loader::SymbolDatabase &symbols, uint32_t file_id) {
     std::array<uint64_t, 5> header {};
     std::array<uint32_t, 256> data {};
   };
+  // Verify both native exports and exact-capacity recording, including invalid inputs.
+  for (const auto [value, size] : {std::pair{uint64_t{0}, 8}, std::pair{uint64_t{1}, 12},
+                                   std::pair{uint64_t{UINT32_MAX}, 12},
+                                   std::pair{uint64_t{1} << 32, 16}}) {
+    Buffer probe;
+    auto *header = probe.header.data();
+    uint64_t fence = 0;
+    Check(construct(header) == OK &&
+              construct_apr(header, &probe.header[3], &probe.header[4]) == OK &&
+              set_buffer(header, probe.data.data(), size) == OK,
+          "initialize exact-capacity wait command");
+    Check(measure_wait(&fence, value, 6, 1) == size &&
+              measure_wait_alias(&fence, value, 0, 0) == size &&
+              wait_address(header, &fence, value, 0, 0) == OK &&
+              offset(header) == static_cast<uint64_t>(size),
+          "wait on address must fit its measured command size");
+    const auto invalid = Libs::LibKernel::KERNEL_ERROR_EINVAL;
+    auto *misaligned = reinterpret_cast<uint64_t *>(reinterpret_cast<char *>(&fence) + 4);
+    Check(measure_wait(misaligned, value, 0, 0) == invalid &&
+              measure_wait(&fence, value, 7, 0) == invalid &&
+              measure_wait(&fence, value, 0, 2) == invalid &&
+              wait_address(header, &fence, value, 0, 2) == invalid,
+          "reject invalid wait address and flags");
+    destroy(header);
+  }
   std::array<Buffer, 3> buffers;
   for (auto &buffer : buffers) {
     construct(buffer.header.data());

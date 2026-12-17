@@ -248,6 +248,10 @@ struct ArchiveFile::Private {
 	std::shared_ptr<ArchiveReader> reader;
 	ArchiveReader::Entry           entry;
 	uint64_t                       position = 0;
+	// Immutable archive members can safely reuse a small read-ahead window.
+	std::vector<uint8_t> read_ahead;
+	uint64_t read_ahead_begin = 0;
+	uint32_t read_ahead_valid = 0;
 };
 
 ArchiveFile::ArchiveFile(std::unique_ptr<Private> p): m_p(std::move(p)) {}
@@ -277,7 +281,36 @@ void ArchiveFile::Read(void* data, uint32_t size, uint32_t* bytes_read) {
 	if (data != nullptr && size != 0 && m_p->position < Size()) {
 		const auto requested =
 		    static_cast<uint32_t>(std::min<uint64_t>(size, Size() - m_p->position));
-		if (chunk.size() < std::min(chunk_size, requested)) {
+		// Asset databases frequently issue tens of thousands of tiny positioned reads.
+		// A worker round-trip for every 24/56-byte read dominates the actual I/O.
+		// Cache at most 16 KiB per open member and preserve the guest cursor exactly.
+		constexpr uint32_t small_read = 4096;
+		constexpr uint32_t window_size = 16u * 1024u;
+		if (requested <= small_read) {
+			const auto contains = [&] {
+				return m_p->position >= m_p->read_ahead_begin &&
+				       m_p->position - m_p->read_ahead_begin <= m_p->read_ahead_valid &&
+				       requested <= m_p->read_ahead_valid - (m_p->position - m_p->read_ahead_begin);
+			};
+			if (!contains()) {
+				const auto window = static_cast<uint32_t>(
+				    std::min<uint64_t>(window_size, Size() - m_p->position));
+				m_p->read_ahead.resize(window);
+				m_p->read_ahead_begin = m_p->position;
+				const auto got = ArchiveIoThread::Instance().Read(
+				    *m_p->reader, m_p->entry.id, m_p->position, window, m_p->read_ahead.data());
+				m_p->read_ahead_valid = got <= window ? static_cast<uint32_t>(got) : 0;
+			}
+			if (contains()) {
+				const auto offset = m_p->position - m_p->read_ahead_begin;
+				std::memcpy(data, m_p->read_ahead.data() + offset, requested);
+				m_p->position += requested;
+				read = requested;
+			}
+			// If read-ahead encountered damage or a short read beyond the requested
+			// bytes, fall back to the original exact-sized read and error semantics.
+		}
+		if (read < requested && chunk.size() < std::min(chunk_size, requested)) {
 			chunk.resize(std::min(chunk_size, requested));
 		}
 		while (read < requested) {

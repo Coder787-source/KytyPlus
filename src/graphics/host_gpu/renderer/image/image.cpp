@@ -838,9 +838,8 @@ uint32_t Image::CopyRows(uint64_t row_size, uint32_t rows, uint64_t capacity) no
 	return static_cast<uint32_t>(std::min<uint64_t>(rows, capacity / row_size));
 }
 
-void Image::CopyImageWithBuffer(Image& source, Buffer& buffer, TileManager& tiler) {
+bool Image::CopyImageWithBuffer(Image& source, Buffer& buffer, TileManager& tiler) {
 	KYTY_GPU_OP_SITE("image.copy_via_buffer");
-	NoteContentWrite();
 	EXIT_IF(buffer.Handle() == nullptr || source.backing.samples != 1 || backing.samples != 1);
 	m_scheduler.EndRendering();
 	const uint32_t levels = std::min(source.backing.mip_levels, backing.mip_levels);
@@ -856,10 +855,13 @@ void Image::CopyImageWithBuffer(Image& source, Buffer& buffer, TileManager& tile
 	                                       : info.bytes_per_block;
 	const uint32_t source_block      = source.info.IsBlock() ? 4u : 1u;
 	const uint32_t destination_block = info.IsBlock() ? 4u : 1u;
-	EXIT_IF(levels == 0 || source_bytes == 0 || source_bytes != destination_bytes ||
-	        source_block != destination_block);
 	const auto source_transform = source.info.GetColorTransform();
 	const auto target_transform = info.GetColorTransform();
+	if (levels == 0 || source_bytes == 0 || destination_bytes == 0 ||
+	    (source_transform != target_transform && source_bytes != destination_bytes)) {
+		return false;
+	}
+	bool copied = false;
 
 	vk::BufferMemoryBarrier2 barrier {};
 	barrier.srcStageMask        = vk::PipelineStageFlagBits2::eTransfer;
@@ -883,7 +885,7 @@ void Image::CopyImageWithBuffer(Image& source, Buffer& buffer, TileManager& tile
 	// overlap in the buffer or in the destination image, and every region's bytes are copied
 	// exactly as the former one-region-per-round loop copied them.
 	// KYTY_COPY_VIA_BUFFER_BATCH=0 restores one region per round.
-	const uint64_t offset_alignment = std::lcm<uint64_t>(source_bytes, 16);
+	const uint64_t offset_alignment = std::lcm(std::lcm<uint64_t>(source_bytes, destination_bytes), uint64_t {16});
 	const size_t   max_regions      = CopyViaBufferBatchEnabled() ? SIZE_MAX : 1;
 	std::vector<vk::BufferImageCopy> source_copies;
 	std::vector<vk::BufferImageCopy> destination_copies;
@@ -926,21 +928,27 @@ void Image::CopyImageWithBuffer(Image& source, Buffer& buffer, TileManager& tile
 	// KYTY_SKIP_INVALID (usa-ratt/KytyPS5-GT7 42e9c7e38): each level's extent within both images,
 	// as CopyImage: the source's extent alone wrote past a smaller destination. A block-compressed
 	// source is cut on a block boundary (a partial block only where it ends both images).
-	const bool clamp_to_destination = Common::SkipInvalidEnabled();
+	const uint64_t row_alignment = std::lcm<uint64_t>(source_bytes, destination_bytes);
 	for (uint32_t level = 0; level < levels; level++) {
-		const auto fit = [&](uint32_t source_size, uint32_t destination_size) {
-			const uint32_t source_texels = std::max(source_size >> level, 1u);
-			if (!clamp_to_destination) {
-				return source_texels;
-			}
-			const uint32_t destination_texels = std::max(destination_size >> level, 1u);
-			const uint32_t texels             = std::min(source_texels, destination_texels);
-			return source_texels == destination_texels ? texels
-			                                           : texels / source_block * source_block;
+		const auto src_width = std::max(source.backing.extent.width >> level, 1u);
+		const auto dst_width = std::max(backing.extent.width >> level, 1u);
+		const auto src_height = std::max(source.backing.extent.height >> level, 1u);
+		const auto dst_height = std::max(backing.extent.height >> level, 1u);
+		const auto blocks = [](uint32_t extent, uint32_t block) {
+			return (uint64_t {extent} + block - 1u) / block;
 		};
-		const auto width             = fit(source.backing.extent.width, backing.extent.width);
-		const auto height            = fit(source.backing.extent.height, backing.extent.height);
-		if (width == 0 || height == 0) {
+		// Vulkan buffer copies interpret their extents in each image's own texels.
+		// Match bytes per row and block rows, not texel counts, for cross-format copies.
+		const auto row_available = std::min(blocks(src_width, source_block) * source_bytes,
+		                                    blocks(dst_width, destination_block) * destination_bytes);
+		const auto row_size = row_available / row_alignment * row_alignment;
+		const auto source_width = static_cast<uint32_t>(std::min<uint64_t>(
+		    src_width, row_size / source_bytes * source_block));
+		const auto destination_width = static_cast<uint32_t>(std::min<uint64_t>(
+		    dst_width, row_size / destination_bytes * destination_block));
+		const auto block_rows = static_cast<uint32_t>(std::min(blocks(src_height, source_block),
+		                                                        blocks(dst_height, destination_block)));
+		if (row_size == 0 || block_rows == 0) {
 			continue;
 		}
 		const auto source_depth      = source.backing.image_type == vk::ImageType::e3D
@@ -950,32 +958,35 @@ void Image::CopyImageWithBuffer(Image& source, Buffer& buffer, TileManager& tile
 		                                   ? std::max(backing.extent.depth >> level, 1u)
 		                                   : backing.layers;
 		const auto slices            = std::min(source_depth, destination_depth);
-		const auto block_rows        = (height + source_block - 1) / source_block;
-		const auto row_size =
-		    static_cast<uint64_t>((width + source_block - 1) / source_block) * source_bytes;
 		const auto rows_per_copy = CopyRows(row_size, block_rows, buffer.Size());
-		EXIT_IF(slices == 0 || rows_per_copy == 0);
+		if (slices == 0 || rows_per_copy == 0) {
+			continue;
+		}
 		for (uint32_t slice = 0; slice < slices; slice++) {
 			for (uint32_t block_row = 0; block_row < block_rows; block_row += rows_per_copy) {
 				const auto          copy_rows   = std::min(rows_per_copy, block_rows - block_row);
-				const auto          y           = block_row * source_block;
-				const auto          copy_height = std::min(copy_rows * source_block, height - y);
+				const auto          source_y = block_row * source_block;
+				const auto          destination_y = block_row * destination_block;
+				const auto          source_height = std::min(copy_rows * source_block, src_height - source_y);
+				const auto          destination_height = std::min(copy_rows * destination_block, dst_height - destination_y);
 				const auto          copy_size   = row_size * copy_rows;
 				vk::BufferImageCopy source_copy {};
 				source_copy.imageSubresource = {
 				    source_aspect, level,
 				    source.backing.image_type == vk::ImageType::e3D ? 0u : slice, 1};
-				source_copy.imageOffset           = {0, static_cast<int32_t>(y),
+				source_copy.imageOffset           = {0, static_cast<int32_t>(source_y),
 				                                     source.backing.image_type == vk::ImageType::e3D
 				                                         ? static_cast<int32_t>(slice)
 				                                         : 0};
-				source_copy.imageExtent           = {width, copy_height, 1};
+				source_copy.imageExtent           = {source_width, source_height, 1};
 				auto destination_copy             = source_copy;
 				destination_copy.imageSubresource = {
 				    destination_aspect, level,
 				    backing.image_type == vk::ImageType::e3D ? 0u : slice, 1};
 				destination_copy.imageOffset.z =
 				    backing.image_type == vk::ImageType::e3D ? static_cast<int32_t>(slice) : 0;
+				destination_copy.imageOffset.y = static_cast<int32_t>(destination_y);
+				destination_copy.imageExtent = {destination_width, destination_height, 1};
 				auto offset = (used + offset_alignment - 1) / offset_alignment * offset_alignment;
 				if (source_copies.size() >= max_regions || offset > buffer.Size() ||
 				    copy_size > buffer.Size() - offset) {
@@ -987,12 +998,17 @@ void Image::CopyImageWithBuffer(Image& source, Buffer& buffer, TileManager& tile
 				source_copies.push_back(source_copy);
 				destination_copies.push_back(destination_copy);
 				used = offset + copy_size;
+				copied = true;
 			}
 		}
 	}
 	flush_round();
 	Transit(vk::ImageLayout::eGeneral,
 	        vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eTransferRead, {}, command.Identity());
+	if (copied) {
+		NoteContentWrite();
+	}
+	return copied;
 }
 
 void Image::CopyMip(Image& source, uint32_t mip, uint32_t layer) {

@@ -22,6 +22,7 @@
 #include <chrono>
 #include <climits>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -37,6 +38,16 @@ LIB_NAME("libkernel", "libkernel");
 
 constexpr int      DESCRIPTOR_MIN = 3;
 constexpr uint64_t DIR_BLOCK_SIZE = 512;
+
+// Keep high-frequency positioned read diagnostics opt-in. The counters and all
+// error logging remain active even when individual successful reads are quiet.
+static bool TracePositionedReads() {
+	static const bool enabled = [] {
+		const auto* value = std::getenv("KYTY_TRACE_FILE_READS");
+		return value != nullptr && value[0] == '1';
+	}();
+	return enabled;
+}
 
 enum class SpecialFile {
 	None,
@@ -878,7 +889,7 @@ int64_t KYTY_SYSV_ABI KernelPread(int d, void* buf, size_t nbytes, int64_t offse
 		FillRandomBuffer(buf, nbytes);
 		Profiler::CountLoadingEvent(Profiler::LoadingEvent::PreadReadBytes, nbytes);
 
-		LOGF("\tRead %" PRIu64 " random bytes (pos = %" PRId64 ") from: %s\n",
+		if (TracePositionedReads()) LOGF("\tRead %" PRIu64 " random bytes (pos = %" PRId64 ") from: %s\n",
 		     static_cast<uint64_t>(nbytes), offset, Common::PathToString(file->real_name).c_str());
 
 		return static_cast<int64_t>(nbytes);
@@ -917,7 +928,7 @@ int64_t KYTY_SYSV_ABI KernelPread(int d, void* buf, size_t nbytes, int64_t offse
 		return KERNEL_ERROR_EIO;
 	}
 
-	LOGF("\tRead %u bytes (pos = %" PRId64 ") from: %s\n", bytes_read, offset,
+	if (TracePositionedReads()) LOGF("\tRead %u bytes (pos = %" PRId64 ") from: %s\n", bytes_read, offset,
 	     Common::PathToString(file->real_name).c_str());
 
 	return bytes_read;
@@ -1020,7 +1031,7 @@ int64_t KYTY_SYSV_ABI KernelPreadv(int d, const KernelIovec* iov, int iovcnt, in
 	if (!file->f.Seek(position)) {
 		return KERNEL_ERROR_EIO;
 	}
-	LOGF("\tReadv %" PRId64 " bytes (pos = %" PRId64 ", iovcnt = %d) from: %s\n", bytes_read,
+	if (TracePositionedReads()) LOGF("\tReadv %" PRId64 " bytes (pos = %" PRId64 ", iovcnt = %d) from: %s\n", bytes_read,
 	     offset, iovcnt, Common::PathToString(file->real_name).c_str());
 	return bytes_read;
 }

@@ -4523,7 +4523,7 @@ bool TextureCache::CopyImage(ImageId destination_id, ImageId source_id, const ch
 	     (source.backing.image_type != vk::ImageType::e1D &&
 	      destination.backing.image_type != vk::ImageType::e1D)) &&
 	    (source.backing.format == destination.backing.format ||
-	     (!source_depth && !dest_depth &&
+	     (!source_depth && !dest_depth && source.info.IsBlock() == destination.info.IsBlock() &&
 	      vk::blockSize(source.backing.format) == vk::blockSize(destination.backing.format)));
 	// Lossless paths copy raw texel bits; the D16 path converts through unorm16.
 	bool        lossless = true;
@@ -4541,8 +4541,24 @@ bool TextureCache::CopyImage(ImageId destination_id, ImageId source_id, const ch
 		if (source.backing.samples != 1 || destination.backing.samples != 1) {
 			EXIT("TextureCache: cross-format multisample image copy is unsupported\n");
 		}
+		const bool layout_differs = source.info.bytes_per_block != destination.info.bytes_per_block ||
+		                            source.info.IsBlock() != destination.info.IsBlock();
+		// A format alias with different block geometry cannot safely inherit the
+		// source's native texel layout. Retile its owned bytes into the guest cache.
+		if (layout_differs && AliasBytesEnabled() && !source.depth_id && !destination.depth_id &&
+		    source.info.data.address == destination.info.data.address) {
+			const auto moved = MaterializeOwnedBytes(destination.info.data, source_id, {}, "cross-format-alias");
+			if (moved != 0 || !source.IsGpuModified()) {
+				destination.MarkBufferModified();
+				return false;
+			}
+		}
 		auto& copy_buffer = m_buffer_cache.GetUtilityBuffer(MemoryUsage::DeviceLocal);
-		destination.CopyImageWithBuffer(source, copy_buffer, m_tiler);
+		if (!destination.CopyImageWithBuffer(source, copy_buffer, m_tiler)) {
+			// Keep the source owner intact; do not claim uncopied texels.
+			return false;
+		}
+		lossless = !layout_differs;
 		Profiler::CountFrameEvent(Profiler::FrameEvent::ImageCopyViaBuffer);
 		path = "via-buffer";
 	}
@@ -8781,10 +8797,16 @@ void TextureCache::SyncAliasFromOwner(ImageId id) {
 			                     .c_str(),
 			                 image.info.data.address, image.info.data.size);
 		}
+		const auto previous_serial = image.ContentSerial();
 		const bool lossless = CopyImage(id, other_id, "alias-sync");
 		// CopyImage marks the alias buffer-owned instead of copying when the owner's bytes are
 		// in the buffer: then nothing was copied.
-		const bool copied = !image.IsBufferModified();
+		const bool copied = !image.IsBufferModified() &&
+		                    image.ContentSerial() != previous_serial;
+		if (!copied) {
+			trace_sync(image.IsBufferModified() ? "buffer-owned" : "unavailable-copy", 0);
+			return;
+		}
 		CommitGpuWrite(image);
 		if ((lossless || (copied && AliasSyncDepthPlane(image, m_slot_images[other_id]))) &&
 		    AliasSyncSkipEnabled()) {

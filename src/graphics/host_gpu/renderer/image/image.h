@@ -131,7 +131,7 @@ public:
 	void CopyDepthStencilImage(Image& source);
 	void Resolve(Image& source, const ImageSubresourceRange& source_range,
 	             const ImageSubresourceRange& destination_range);
-	void CopyImageWithBuffer(Image& source, Buffer& buffer, TileManager& tiler);
+	bool CopyImageWithBuffer(Image& source, Buffer& buffer, TileManager& tiler);
 	void CopyMip(Image& source, uint32_t mip, uint32_t layer);
 	// KYTY_BLOCK_SUBRESOURCE_WRITES: copies an uncompressed single-level image whose texels are
 	// this block-compressed image's blocks at (mip, layer) into that subresource.

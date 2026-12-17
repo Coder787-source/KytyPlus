@@ -1428,11 +1428,12 @@ static bool AppendWriteAddressRecord(uint64_t command_buffer, uint64_t address, 
 	return CommitCommandBufferRecord(command_buffer, &state, record_size);
 }
 
-// All counter, timestamp and wait records are 0x20 bytes, matching the
-// sceAmprMeasureCommandSize* results for these commands.
+// Other counter and timestamp command sizes retain their existing encoding.
+// Address waits use the literal-dependent size measured by the guest.
 constexpr uint64_t SYNC_RECORD_SIZE = 0x20;
 
-static bool AppendSyncRecord(uint64_t command_buffer, const CommandBufferState::SyncCommand& cmd) {
+static bool AppendSyncRecord(uint64_t command_buffer, const CommandBufferState::SyncCommand& cmd,
+                             uint64_t record_size = SYNC_RECORD_SIZE) {
 	std::scoped_lock      lock(g_command_buffer_mutex);
 	CommandBufferIterator it;
 	if (!GetOrCreateCommandBufferStateLocked(command_buffer, &it)) {
@@ -1440,16 +1441,16 @@ static bool AppendSyncRecord(uint64_t command_buffer, const CommandBufferState::
 	}
 
 	auto& state = it->second;
-	if (!EnsureCommandBufferRecordSpace(command_buffer, &state, SYNC_RECORD_SIZE)) {
+	if (!EnsureCommandBufferRecordSpace(command_buffer, &state, record_size)) {
 		return false;
 	}
 
 	auto record          = cmd;
 	record.record_offset = state.write_offset;
 	std::memset(reinterpret_cast<void*>(state.buffer + state.write_offset), 0,
-	            static_cast<size_t>(SYNC_RECORD_SIZE));
+	            static_cast<size_t>(record_size));
 	state.sync_commands.push_back(record);
-	return CommitCommandBufferRecord(command_buffer, &state, SYNC_RECORD_SIZE);
+	return CommitCommandBufferRecord(command_buffer, &state, record_size);
 }
 
 // Process-wide AMPR counter bank and wait machinery.
@@ -2969,6 +2970,16 @@ static uint64_t KYTY_SYSV_ABI MeasureCommandSizeFixed32(uint64_t, uint64_t, uint
 	return 0x20;
 }
 
+// Upstream KytyPS5 2b18f08: both exports measure the exact encoded wait length.
+static int KYTY_SYSV_ABI MeasureCommandSizeWaitOnAddress(volatile uint64_t* address, uint64_t value,
+                                                         uint8_t compare, uint8_t flush) {
+	if (address == nullptr || (reinterpret_cast<uint64_t>(address) & 7u) != 0 ||
+	    compare > 6u || flush > 1u) {
+		return LibKernel::KERNEL_ERROR_EINVAL;
+	}
+	return value == 0 ? 8 : value <= UINT32_MAX ? 12 : 16;
+}
+
 static uint64_t KYTY_SYSV_ABI MeasureCommandSizeWriteAddress(volatile uint64_t*, uint64_t value) {
 	PRINT_NAME();
 
@@ -3306,8 +3317,8 @@ static const char* SyncKindName(CommandBufferState::SyncKind kind) {
 static std::array<std::atomic<uint64_t>, 6> g_sync_recorded {};
 
 static int AppendSyncCommand(void* command_buffer, const CommandBufferState::SyncCommand& command,
-                             int append_error) {
-	if (!AppendSyncRecord(reinterpret_cast<uint64_t>(command_buffer), command)) {
+                             int append_error, uint64_t record_size = SYNC_RECORD_SIZE) {
+	if (!AppendSyncRecord(reinterpret_cast<uint64_t>(command_buffer), command, record_size)) {
 		return append_error;
 	}
 	const auto kind = static_cast<size_t>(command.kind);
@@ -3325,14 +3336,12 @@ static int AppendSyncCommand(void* command_buffer, const CommandBufferState::Syn
 
 static int KYTY_SYSV_ABI CommandBufferWaitOnAddress(void*              command_buffer,
                                                     volatile uint64_t* address, uint64_t reference,
-                                                    uint8_t compare, uint8_t /*flush*/) {
+                                                    uint8_t compare, uint8_t flush) {
 	PRINT_NAME();
 
-	if (command_buffer == nullptr || address == nullptr) {
+	const auto size = MeasureCommandSizeWaitOnAddress(address, reference, compare, flush);
+	if (command_buffer == nullptr || size < 0) {
 		return LibKernel::KERNEL_ERROR_EINVAL;
-	}
-	if (!CounterBank::IsValidCompare(compare)) {
-		return AppendUnsupportedSyncCommand(command_buffer, true, "WaitOnAddress", 0, 0, compare, 0);
 	}
 
 	CommandBufferState::SyncCommand command {};
@@ -3340,7 +3349,8 @@ static int KYTY_SYSV_ABI CommandBufferWaitOnAddress(void*              command_b
 	command.op      = compare;
 	command.value   = reference;
 	command.address = reinterpret_cast<uint64_t>(address);
-	return AppendSyncCommand(command_buffer, command, LibKernel::KERNEL_ERROR_EFAULT);
+	return AppendSyncCommand(command_buffer, command, LibKernel::KERNEL_ERROR_EFAULT,
+	                         static_cast<uint64_t>(size));
 }
 
 static int KYTY_SYSV_ABI CommandBufferWaitOnCounter(void* command_buffer, uint8_t counter_index,
@@ -4032,7 +4042,8 @@ LIB_DEFINE(InitAmpr_1) {
 	LIB_FUNC("32AcaTaBPSY", Ampr::MeasureCommandSizeWriteAddressFromCounterOnCompletion);
 	LIB_FUNC("vxC58+DRk-U", Ampr::MeasureCommandSizeWriteAddressFromCounterPairOnCompletion);
 	LIB_FUNC("4muPEJ-x5N8", Ampr::MeasureCommandSizeWriteCounterOnCompletion);
-	LIB_FUNC("0BMj1hgG+kE", Ampr::MeasureCommandSizeFixed32);
+	LIB_FUNC("0BMj1hgG+kE", Ampr::MeasureCommandSizeWaitOnAddress);
+	LIB_FUNC("jIlc4p5dSD0", Ampr::MeasureCommandSizeWaitOnAddress);
 	LIB_FUNC("ClnsFLLLcss", Ampr::MeasureCommandSizeFixed32);
 	LIB_FUNC("4fgtGfXDrFc", Ampr::MeasureCommandSizeWriteAddress);
 	LIB_FUNC("gAtc79UTt5E", Ampr::MeasureCommandSizeFixed32);

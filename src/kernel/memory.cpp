@@ -2629,9 +2629,15 @@ uint64_t ClampRangeSize(uint64_t vaddr, uint64_t size) {
 		     vaddr, size);
 	}
 	if (clamped_size != size) {
-		LOGF("Memory: clamped buffer range addr=0x%016" PRIx64 " size=0x%016" PRIx64
-		     " to 0x%016" PRIx64 "\n",
-		     vaddr, size, clamped_size);
+		// Continuous out-of-range guest descriptors can produce millions of identical
+		// warnings. Retain representative diagnostics without serializing every draw.
+		static std::atomic<uint64_t> clamps {0};
+		const auto count = clamps.fetch_add(1, std::memory_order_relaxed) + 1;
+		if (count <= 32 || (count & (count - 1)) == 0) {
+			LOGF("Memory: clamped buffer range addr=0x%016" PRIx64 " size=0x%016" PRIx64
+			     " to 0x%016" PRIx64 " (count=%" PRIu64 ")\n",
+			     vaddr, size, clamped_size, count);
+		}
 	}
 	return clamped_size;
 }

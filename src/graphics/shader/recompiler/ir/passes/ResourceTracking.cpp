@@ -4785,6 +4785,11 @@ private:
 			}
 			if (address_info.access == AddressAccess::Write) {
 				m_program.has_address_writes = true;
+				// Track FLAT/GLOBAL compute writes using the existing BDA ownership protocol.
+				if (m_bda_writes && m_program.stage == ShaderType::Compute &&
+				    (memory.kind == ResourceKind::Flat || memory.kind == ResourceKind::Global)) {
+					m_info.bda_writes = true;
+				}
 			}
 			// Upstream c174ade18: the flattened-SRT slots of a base read straight from the SRT, so
 			// the renderer can back its pages before a compute dispatch (KYTY_BACK_ADDRESS_BASES).

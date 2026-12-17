@@ -5500,34 +5500,39 @@ void TestTlsStubsPreserveFlags() {
 	const char*    test      = "TlsStubsPreserveFlags";
 	const uint64_t stub_size = Loader::Jit::SafeCall::GetSize();
 	constexpr uint64_t CODE_SIZE = 0x1000;
-	constexpr uint8_t  REG       = 1;
 	const auto         mapping   = Libs::LibKernel::Memory::AllocateProgramMemory(
 	    0x0000000906000000ull, stub_size + CODE_SIZE, Common::VirtualMemory::Mode::ExecuteReadWrite,
 	    "tls_stub_test");
 	Check(test, mapping != 0, "failed to allocate TLS stub test code");
 	auto* safe_call = new (reinterpret_cast<void*>(mapping)) Loader::Jit::SafeCall;
 	safe_call->SetFunc(TlsStubTestAddress);
-	const auto stub_address = mapping + Loader::Jit::TlsRegStub::GetOffset(REG);
-	auto*      stub         = new (reinterpret_cast<void*>(stub_address)) Loader::Jit::TlsRegStub;
-	stub->SetFunc(mapping);
-	stub->SetOutputReg(REG);
-
 	using Fixture  = uint64_t(KYTY_SYSV_ABI*)(uint64_t*);
 	bool preserved = true;
+	for (const uint8_t reg : {uint8_t{1}, uint8_t{12}, uint8_t{13}, uint8_t{15}}) {
+		const auto stub_address = mapping + Loader::Jit::TlsRegStub::GetOffset(reg);
+		auto* stub = new (reinterpret_cast<void*>(stub_address)) Loader::Jit::TlsRegStub;
+		stub->SetFunc(mapping);
+		stub->SetOutputReg(reg);
 	for (const auto [input, status]: {std::pair {uint8_t {0x7f}, uint64_t {0x890}},
 	                                  std::pair {uint8_t {0xff}, uint64_t {0x055}}}) {
 		Xbyak::CodeGenerator code(CODE_SIZE, reinterpret_cast<void*>(mapping + stub_size));
 		code.push(code.rbx);
+		code.push(code.r12);
+		code.push(code.r13);
+		code.push(code.r15);
 		code.mov(code.rbx, code.rdi);
 		code.mov(code.rax, 0x5555555555555555ull);
 		code.mov(code.al, input);
 		code.add(code.al, 1);
 		code.mov(code.r11, stub_address);
 		code.call(code.r11);
-		code.mov(code.qword[code.rbx], code.rcx);
+		code.mov(code.qword[code.rbx], Xbyak::Reg64(reg));
 		code.mov(code.qword[code.rbx + 8], code.rax);
 		code.pushf();
 		code.pop(code.rax);
+		code.pop(code.r15);
+		code.pop(code.r13);
+		code.pop(code.r12);
 		code.pop(code.rbx);
 		code.ret();
 		Check(test, Xbyak::GetError() == 0, "failed to generate TLS stub fixture");
@@ -5538,6 +5543,7 @@ void TestTlsStubsPreserveFlags() {
 		const auto rax   = (0x5555555555555555ull & ~0xffull) | static_cast<uint8_t>(input + 1u);
 		preserved &= (flags & 0x8d5u) == status && registers[0] == 0x123456789abcull &&
 		             registers[1] == rax;
+	}
 	}
 	Libs::LibKernel::Memory::FreeGuestMemory(mapping, stub_size + CODE_SIZE);
 	Check(test, preserved, "TLS stubs changed the caller's flags or registers");

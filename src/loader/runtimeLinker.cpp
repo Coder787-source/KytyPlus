@@ -1367,7 +1367,7 @@ static void PatchProgram(Program* program, uint64_t address, uint64_t size) {
 		//   call <handler>
 		//   mov <reg>,rax
 		//   nop ...
-		const uint8_t tls_pattern[5]       = {0x64, 0x48, 0x8B, 0x00, 0x25};
+		const uint8_t tls_sib = 0x25;
 		const uint8_t zero_displacement[4] = {};
 
 		EXIT_IF(Jit::Call9::GetSize() != 9);
@@ -1388,12 +1388,12 @@ static void PatchProgram(Program* program, uint64_t address, uint64_t size) {
 			}
 
 			const uint8_t modrm = inst_ptr[3];
-			if (memcmp(inst_ptr, tls_pattern, 3) == 0 && (modrm & 0xc7u) == 0x04u &&
-			    inst_ptr[4] == tls_pattern[4] &&
+			if (inst_ptr[0] == 0x64 && (inst_ptr[1] == 0x48 || inst_ptr[1] == 0x4c) && inst_ptr[2] == 0x8b && (modrm & 0xc7u) == 0x04u &&
+			    inst_ptr[4] == tls_sib &&
 			    memcmp(inst_ptr + 5, zero_displacement, sizeof(zero_displacement)) == 0) {
 				LOGF("Patch tls at addr: [%016" PRIx64 "]\n", reinterpret_cast<uint64_t>(inst_ptr));
 
-				const auto reg = (modrm >> 3u) & 7u;
+				const auto reg = ((modrm >> 3u) & 7u) | ((inst_ptr[1] & 4u) << 1u);
 				EXIT_NOT_IMPLEMENTED(reg == 4u);
 
 				// A raw scan can encounter a 0x66 in the preceding instruction, so do not
@@ -2607,7 +2607,7 @@ void RuntimeLinker::SetupTlsHandler(Program* program) {
 
 	code->SetFunc(TlsMainGetAddr);
 
-	for (uint8_t reg = 1; reg < 8; reg++) {
+	for (uint8_t reg = 1; reg < 16; reg++) {
 		if (reg == 4) {
 			continue;
 		}

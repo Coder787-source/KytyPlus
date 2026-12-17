@@ -1630,7 +1630,8 @@ void StoreIndirectBuffer(ValueEmitContext& ctx, const IR::Inst& inst, uint32_t c
 // KYTY_INDIRECT_FORMAT_STORES: one 8, 16 or 32-bit piece of a formatted store through BDA at the
 // byte address `guest`; 8 and 16-bit pieces replace their bits of the dword atomically.
 static void StoreIndirectFormattedPiece(ValueEmitContext& ctx, uint32_t guest, uint32_t in_bounds,
-                                        uint32_t bits, uint32_t value) {
+                                        uint32_t bits, uint32_t value, bool raw_address = false,
+                                        bool coherent = false) {
 	auto&      state   = ctx.state;
 	const auto aligned = Binary(state, spv::OpBitwiseAnd, TypeU64(state), guest,
 	                            ConstantDeviceAddress(state, ~uint64_t {3}));
@@ -1651,13 +1652,31 @@ static void StoreIndirectFormattedPiece(ValueEmitContext& ctx, uint32_t guest, u
 	// goes to the store log (KYTY_BDA_STORE_LOG) as raw stores do, instead of being dropped.
 	const BdaStoreLogValue log {bits == 32u ? value : shifted,
 	                            bits == 32u ? ConstantU32(state, ~0u) : mask};
-	const bool use_log = GetCodegenOptions().bda_store_log && GetCodegenOptions().indirect_format_stores_log;
+	const bool use_log = GetCodegenOptions().bda_store_log &&
+	                     (raw_address || GetCodegenOptions().indirect_format_stores_log);
 	(void)WriteBdaIfMapped(ctx, aligned, in_bounds, TypeU32(state), ConstantU32(state, 0),
 	                       [&](uint32_t host) {
 		                       const auto pointer = state.builder.AllocateId();
 		                       state.builder.AddFunction(spv::OpConvertUToPtr,
 		                                                 TypePhysicalU32Pointer(state), pointer, host);
-		                       if (bits == 32u) {
+		                       if (bits == 32u && coherent) {
+			                       const auto block = state.builder.DecoratedType(
+			                           spv::OpTypeStruct,
+			                           {{spv::OpMemberDecorate, {0, spv::DecorationOffset, 0}},
+			                            {spv::OpMemberDecorate, {0, spv::DecorationCoherent}},
+			                            {spv::OpDecorate, {spv::DecorationBlock}}},
+			                           TypeU32(state));
+			                       const auto base = state.builder.AllocateId();
+			                       state.builder.AddFunction(
+			                           spv::OpConvertUToPtr,
+			                           TypePointer(state, spv::StorageClassPhysicalStorageBuffer, block),
+			                           base, host);
+			                       const auto member = state.builder.AllocateId();
+			                       state.builder.AddFunction(spv::OpAccessChain,
+			                           TypePhysicalU32Pointer(state), member, base, ConstantU32(state, 0));
+			                       state.builder.AddFunction(spv::OpStore, member, value,
+			                           spv::MemoryAccessAlignedMask | spv::MemoryAccessVolatileMask, 4u);
+		                       } else if (bits == 32u) {
 			                       state.builder.AddFunction(spv::OpStore, pointer, value,
 			                                                 spv::MemoryAccessAlignedMask, 4u);
 		                       } else {
@@ -4000,6 +4019,45 @@ void EmitLoadMemory(ValueEmitContext& ctx, const IR::Inst& inst) {
 	ctx.Define(inst, value);
 }
 
+static void StoreAddress(ValueEmitContext& ctx, const IR::Inst& inst, const IR::MemoryInfo& mem,
+                         uint32_t bits) {
+	auto& state = ctx.state;
+	EmitIfCondition(state, ctx.Arg(inst, inst.NumArgs() - 1), [&]() {
+		const auto address = GuestAddress(ctx, inst, mem);
+		const auto data = ctx.Arg(inst, inst.NumArgs() - 2);
+		const auto store_piece = [&](uint32_t guest, uint32_t width, uint32_t value) {
+			const auto in_range = Binary(
+			    state, spv::OpULessThan, TypeBool(state), guest,
+			    ConstantDeviceAddress(state, uint64_t {BufferCache::CACHING_NUMPAGES}
+			                                     * BufferCache::CACHING_PAGESIZE));
+			StoreIndirectFormattedPiece(ctx, guest, in_range, width, value, true, mem.coherent);
+		};
+		if (bits == 8u) {
+			store_piece(address, bits, data);
+			return;
+		}
+		const auto aligned = Binary(
+		    state, spv::OpIEqual, TypeBool(state),
+		    Binary(state, spv::OpBitwiseAnd, TypeU64(state), address,
+		           ConstantDeviceAddress(state, bits / 8u - 1u)),
+		    ConstantDeviceAddress(state, 0));
+		EmitIfCondition(state, aligned, [&]() { store_piece(address, bits, data); });
+		// Resolve unaligned stores byte by byte so a page-crossing store cannot
+		// write beyond the translated host allocation.
+		EmitIfCondition(state, Unary(state, spv::OpLogicalNot, TypeBool(state), aligned), [&]() {
+			for (uint32_t byte = 0; byte < bits / 8u; ++byte) {
+				const auto guest = Binary(state, spv::OpIAdd, TypeU64(state), address,
+				                          ConstantDeviceAddress(state, byte));
+				const auto value = Binary(state, spv::OpShiftRightLogical, TypeU32(state), data,
+				                          ConstantU32(state, byte * 8u));
+				EmitIfCondition(state,
+				                Binary(state, spv::OpUGreaterThanEqual, TypeBool(state), guest, address),
+				                [&]() { store_piece(guest, 8u, value); });
+			}
+		});
+	});
+}
+
 void EmitStoreMemory(ValueEmitContext& ctx, const IR::Inst& inst) {
 	if (ctx.state.lds_slot_plan && ctx.Memory(inst).kind == IR::ResourceKind::Lds) {
 		StoreLdsSlot(ctx, inst);
@@ -4010,7 +4068,10 @@ void EmitStoreMemory(ValueEmitContext& ctx, const IR::Inst& inst) {
 	const auto  buffer_components = IR::BufferComponentCount(op);
 	const auto  shared_components = IR::SharedComponentCount(op);
 	const auto  type              = inst.Arg(inst.NumArgs() - 2).GetType();
-	if (buffer_components == 2u && BufferPairAtomic(ctx, inst))
+	const auto address_info = IR::AddressOpcodeInfoOf(op);
+	if (address_info.access == IR::AddressAccess::Write && mem.kind != IR::ResourceKind::Scratch)
+		StoreAddress(ctx, inst, mem, address_info.data_bits);
+	else if (buffer_components == 2u && BufferPairAtomic(ctx, inst))
 		StoreBufferPair(ctx, inst);
 	else if (buffer_components != 0u && mem.kind == IR::ResourceKind::IndirectBuffer && mem.formatted)
 		StoreIndirectFormatted(ctx, inst, buffer_components);

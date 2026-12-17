@@ -384,6 +384,23 @@ int main() {
       std::equal(slice.begin(), slice.end(), payload.begin() + 64 * 1024 - 19),
       "preserve data across compression block boundary");
 
+  // The small-read cache must preserve cursor semantics across cache misses,
+  // backwards seeks and a sequence spanning multiple read-ahead windows.
+  Check(file.Seek(0), "seek to cached-read sequence");
+  std::array<uint8_t, 56> tiny{};
+  for (size_t pos = 0; pos + tiny.size() <= std::min<size_t>(payload.size(), 96 * 1024);
+       pos += tiny.size()) {
+    file.Read(tiny.data(), static_cast<uint32_t>(tiny.size()), &bytes_read);
+    Check(bytes_read == tiny.size() &&
+              std::equal(tiny.begin(), tiny.end(), payload.begin() + pos) &&
+              file.Tell() == pos + tiny.size(),
+          "small positioned archive read preserves data and cursor");
+  }
+  Check(file.Seek(17), "seek backwards from a read-ahead window");
+  file.Read(tiny.data(), static_cast<uint32_t>(tiny.size()), &bytes_read);
+  Check(bytes_read == tiny.size() && std::equal(tiny.begin(), tiny.end(), payload.begin() + 17),
+        "backwards seek invalidates a nonmatching read-ahead window");
+
   Check(file.Seek(payload.size() - 9), "seek near member end");
   file.Read(slice.data(), static_cast<uint32_t>(slice.size()), &bytes_read);
   Check(bytes_read == 9, "truncate read at member end");
