@@ -27,7 +27,7 @@ Community and maintainer test results for KytyPlus. Submit a legally obtained ga
 
 ## Native (PS5)
 
-Each row records the latest available result for a game on one operating system family. Historical results without a confirmed operating system are marked Unknown and cannot replace a platform-specific result. Older results, especially those before v7.2, should be retested. The [v7.1 snapshot](https://github.com/Coder787-source/KytyPlus/blob/v7.1/COMPATIBILITY.md) contains the original historical entries.
+Each row records the latest available result for a game on one operating system family. Older results, especially those before v7.2, should be retested. The [v7.1 snapshot](https://github.com/Coder787-source/KytyPlus/blob/v7.1/COMPATIBILITY.md) contains the original historical entries.
 
 <!-- Retired compatibility reports: 26 -->
 
@@ -36,18 +36,18 @@ Each row records the latest available result for a game on one operating system 
 | Astro Bot | PPSA21564 | macOS | Does not boot (M4 Pro; KosmicKrisp DMEM mapping failure, MoltenVK shaderCullDistance startup rejection). | v7.5 | [#30 update](https://github.com/Coder787-source/KytyPlus/issues/30#issuecomment-7771662597) |
 | Astro Bot | PPSA21564 | Windows | Ingame (playable-ish) (Windows 11, Radeon 780M, delta time; other levels untested). | v7.5 | [#32](https://github.com/Coder787-source/KytyPlus/issues/32) |
 | Astro's Playroom | PPSA01325 | Windows | Does not boot (reported patch/launcher issue; no gameplay verified in this report). | v3.8 | [#13](https://github.com/Coder787-source/KytyPlus/issues/13) |
-| Crash Bandicoot 4: It's About Time | PPSA02433 | Unknown | Ingame (broken) (intro cutscene chain plays end-to-end; gameplay starts but is broken - crashes or corrupt visuals; upstream v0.0.5.5 gets farther than KytyPlus - #88) | v3.8 | maintainer (Radeon 840M) + [#88](https://github.com/KytyPS5/KytyPS5/issues/88) |
+| Crash Bandicoot 4: It's About Time | PPSA02433 | Windows | Ingame (broken) (intro cutscene chain plays end-to-end; gameplay starts but is broken - crashes or corrupt visuals; upstream v0.0.5.5 gets farther than KytyPlus - #88) | v3.8 | maintainer (Radeon 840M) + [#88](https://github.com/KytyPS5/KytyPS5/issues/88) |
 | Dead Cells | PPSA15554 | Windows | Playable | v4.1 | [#3](https://github.com/Coder787-source/KytyPlus/issues/3) |
 | Demon's Souls | PPSA01341 | Windows | Ingame (broken) (tutorial reached, about 1 FPS). | v5.7 | [#17 update](https://github.com/Coder787-source/KytyPlus/issues/17#issuecomment-6519253610) |
 | Dynasty Warriors: Origins | PPSA15972 | Windows | Ingame (broken) (game 01.008.000; audio works on retest with file logging, about 1 FPS at the inn). | v7.5 | [#33 update](https://github.com/Coder787-source/KytyPlus/issues/33#issuecomment-7788335550) |
 | Gran Turismo 7 | PPSA01317 | Windows | Other (PKG installation failure; game not tested in gameplay). | 0.3.0 | [#20](https://github.com/Coder787-source/KytyPlus/issues/20) |
 | Halloween |  | Windows | Other (startup/boot crash; exact reached screen and game ID unconfirmed). | v7.5 | [#33](https://github.com/Coder787-source/KytyPlus/issues/33) |
-| Klonoa Phantasy Reverie Series | PPSA04795 | Unknown | Playable (historical recording; now unavailable). | v3.9 | [#WBa1htjsqc8](https://www.youtube.com/watch?v=WBa1htjsqc8&t=2s) |
+| Klonoa Phantasy Reverie Series | PPSA04795 | Windows | Playable (historical recording; now unavailable). | v3.9 | [#WBa1htjsqc8](https://www.youtube.com/watch?v=WBa1htjsqc8&t=2s) |
 | LEGO Voyagers | PPSA23732 | macOS | Other (macOS M1; starts with music but black screen; no visible gameplay confirmed). | v5.7 | [#18 update](https://github.com/Coder787-source/KytyPlus/issues/18#issuecomment-6506723878) |
 | Marvel's Wolverine | PPSA03671 | Windows | Ingame (broken) (maintainer local experimental build; gameplay reached at roughly 1–2 FPS; not a released-build result). | Local experimental build (v7.5 era) | maintainer local test |
-| Minecraft | PPSA17221 | Unknown | Playable | v4.0 | maintainer |
-| Silent Hill 2 Remake | PPSA08709 | Unknown | Other (interactive content-warning screen; stable 4-min run, single-digit FPS, first iGPU result; could boot further but untested, upstream baseline: crash at boot/splash #210, #77) | v3.5 | maintainer (Radeon 840M) |
-| Smurfs Kart | PPSA14050 | Unknown | Reaches menu (in-menu display works; black screen when race starts; historical recording now unavailable). | v3.9 | [#HI2zP3J08RQ](https://www.youtube.com/watch?v=HI2zP3J08RQ) |
+| Minecraft | PPSA17221 | Windows | Playable | v4.0 | maintainer |
+| Silent Hill 2 Remake | PPSA08709 | Windows | Other (interactive content-warning screen; stable 4-min run, single-digit FPS, first iGPU result; could boot further but untested, upstream baseline: crash at boot/splash #210, #77) | v3.5 | maintainer (Radeon 840M) |
+| Smurfs Kart | PPSA14050 | Windows | Reaches menu (in-menu display works; black screen when race starts; historical recording now unavailable). | v3.9 | [#HI2zP3J08RQ](https://www.youtube.com/watch?v=HI2zP3J08RQ) |
 | Sonic Superstars | PPSA06888 | Windows | Playable | Source build (game 01.001.008; see notes) | [#12](https://github.com/Coder787-source/KytyPlus/issues/12) |
 | Undisputed | PPSA21915 | Windows | Ingame (broken) (game 01.000.000; audio and HUD work, about 56 native FPS with FG off, arena and boxers invisible). | v7.5 | [#33 update](https://github.com/Coder787-source/KytyPlus/issues/33#issuecomment-7788842760) |
 
