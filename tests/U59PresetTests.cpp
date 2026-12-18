@@ -179,8 +179,9 @@ void TestWolverinePreset() {
 		const auto wolverine_env = EnvFrom(wolverine.entries);
 		Check(wolverine.status == Status::Loaded &&
 		          wolverine_env.values.at("KYTY_AMPR_ASYNC") == "1" &&
+		          wolverine_env.values.at("KYTY_BACK_ADDRESS_BASES") == "1" &&
 		          !wolverine_env.values.contains("KYTY_SMALL_CPU_RULE"),
-		      "Wolverine's packaged preset enables async AMPR without importing Astro defaults");
+		      "Wolverine enables async AMPR and address backing without importing Astro defaults");
 		const auto explicit_ampr = LoadGamePreset(exe, "PPSA03671", [](const std::string& key) {
 			return key == "KYTY_AMPR_ASYNC";
 		});
@@ -224,6 +225,86 @@ void TestGtaViPreset() {
 	}
 	std::filesystem::remove_all(root, ec);
 	std::puts("U59PresetTests: GTA VI AMPR preset passed");
+}
+
+void TestWwePreset() {
+	const auto root = std::filesystem::temp_directory_path() /
+	                  ("kyty_wwe_preset_tests_" + std::to_string(KYTY_TEST_PID));
+	const auto source = std::filesystem::path(KYTY_U59_PRESET_DIR);
+	const auto unset = [](const std::string&) { return false; };
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+	for (const auto& exe: {root / "flat", root / "KytyPlus.app" / "Contents" / "MacOS"}) {
+		const auto dir = exe.filename() == "flat" ? exe / "presets"
+		                                               : exe.parent_path() / "Resources" / "presets";
+		std::filesystem::create_directories(exe, ec);
+		Check(!ec, "WWE executable path");
+		std::filesystem::create_directories(dir, ec);
+		Check(!ec, "WWE packaged preset path");
+		const auto file = TitleFileName("PPSA34299");
+		std::filesystem::copy_file(source / file, dir / file, ec);
+		Check(!ec, "install WWE preset");
+		const auto preset = LoadGamePreset(exe, "PPSA34299", unset);
+		const auto env = EnvFrom(preset.entries);
+		Check(preset.status == Status::Loaded && env.values.size() == 4 &&
+		          env.values.at("KYTY_BINDLESS") == "1" &&
+		          env.values.at("KYTY_RUNTIME_IMAGES") == "1" &&
+		          env.values.at("KYTY_BINDLESS_SAMPLERS") == "1" &&
+		          env.values.at("KYTY_SRT_UNRESOLVED_ALL") == "1",
+		      "WWE enables runtime descriptor paths and diagnostics only");
+		const auto explicit_runtime = LoadGamePreset(exe, "PPSA34299", [](const std::string& key) {
+			return key == "KYTY_RUNTIME_IMAGES";
+		});
+		Check(!EnvFrom(explicit_runtime.entries).values.contains("KYTY_RUNTIME_IMAGES"),
+		      "WWE preserves an explicit runtime-image setting");
+		Check(LoadGamePreset(exe, "PPSA34300", unset).status == Status::Missing,
+		      "unrelated titles do not receive the WWE preset");
+	}
+	std::filesystem::remove_all(root, ec);
+	std::puts("U59PresetTests: WWE runtime descriptor preset passed");
+}
+
+void TestDwoAndHalloweenPresets() {
+	const auto root = std::filesystem::temp_directory_path() /
+	                  ("kyty_dwo_halloween_tests_" + std::to_string(KYTY_TEST_PID));
+	const auto source = std::filesystem::path(KYTY_U59_PRESET_DIR);
+	const auto unset = [](const std::string&) { return false; };
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+	for (const auto& exe: {root / "flat", root / "KytyPlus.app" / "Contents" / "MacOS"}) {
+		const auto dir = exe.filename() == "flat" ? exe / "presets"
+		                                               : exe.parent_path() / "Resources" / "presets";
+		std::filesystem::create_directories(exe, ec);
+		Check(!ec, "executable path");
+		std::filesystem::create_directories(dir, ec);
+		Check(!ec, "packaged preset path");
+		for (const auto* id : {"PPSA15972", "PPSA29340"}) {
+			const auto file = TitleFileName(id);
+			std::filesystem::copy_file(source / file, dir / file, ec);
+			Check(!ec, "install title preset");
+		}
+		const auto dwo = LoadGamePreset(exe, "PPSA15972", unset);
+		const auto dwo_env = EnvFrom(dwo.entries);
+		Check(dwo.status == Status::Loaded && dwo_env.values.size() == 3 &&
+		          dwo_env.values.at("KYTY_PIPELINE_PREFETCH") == "1" &&
+		          dwo_env.values.at("KYTY_PIPELINE_PREFETCH_THREADS") == "4" &&
+		          dwo_env.values.at("KYTY_PIPELINE_PREFETCH_PROGRAMS") == "1",
+		      "DWO cold pipeline prefetch settings");
+		const auto halloween = LoadGamePreset(exe, "PPSA29340", unset);
+		const auto halloween_env = EnvFrom(halloween.entries);
+		Check(halloween.status == Status::Loaded && halloween_env.values.size() == 1 &&
+		          halloween_env.values.at("KYTY_LABEL_MODE") == "split",
+		      "Halloween uses completion-visible labels and command-processor overlay");
+		const auto explicit_label = LoadGamePreset(exe, "PPSA29340", [](const std::string& key) {
+			return key == "KYTY_LABEL_MODE";
+		});
+		Check(!EnvFrom(explicit_label.entries).values.contains("KYTY_LABEL_MODE"),
+		      "Halloween preserves an explicit label mode");
+		Check(LoadGamePreset(exe, "PPSA15973", unset).status == Status::Missing,
+		      "unrelated game does not use the DWO preset");
+	}
+	std::filesystem::remove_all(root, ec);
+	std::puts("U59PresetTests: DWO and Halloween presets passed");
 }
 
 void TestAstroPresets() {
@@ -417,6 +498,8 @@ int main(int argc, char** argv) {
 	}
 	TestWolverinePreset();
 	TestGtaViPreset();
+	TestWwePreset();
+	TestDwoAndHalloweenPresets();
 	TestParse();
 	TestLoad();
 	TestLoadTitle();

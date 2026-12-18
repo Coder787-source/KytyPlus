@@ -1812,7 +1812,13 @@ static void BackAddressBases(RenderContext& context, const ShaderStageRuntime& s
 		}
 		const auto base = flat[low] | uint64_t {flat[high]} << 32u;
 		for (uint64_t index = 0; index <= 2; ++index) {
-			const auto page = base + index * Page;
+			const auto offset = index * Page;
+			// A shader's scalar data may contain a non-address sentinel. Never wrap it
+			// into low guest memory and create a cache buffer for an unrelated mapping.
+			if (base > UINT64_MAX - offset) {
+				break;
+			}
+			const auto page = base + offset;
 			if (context.IsMapped(page, 1)) {
 				(void)context.GetBufferCache().FindBuffer(page, 1);
 			}

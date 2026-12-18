@@ -9,6 +9,22 @@ enum class ExceptionType { Unknown, AccessViolation, IllegalInstruction };
 
 enum class AccessViolationType { Unknown, Read, Write, Execute };
 
+// Windows reports access-violation and guard-page access kinds as 0/1/8,
+// which are not the numeric values of the platform-neutral enum.
+[[nodiscard]] constexpr AccessViolationType DecodeWindowsAccessViolation(uint64_t native_access) {
+	switch (native_access) {
+		case 0: return AccessViolationType::Read;
+		case 1: return AccessViolationType::Write;
+		case 8: return AccessViolationType::Execute;
+		default: return AccessViolationType::Unknown;
+	}
+}
+
+static_assert(DecodeWindowsAccessViolation(0) == AccessViolationType::Read);
+static_assert(DecodeWindowsAccessViolation(1) == AccessViolationType::Write);
+static_assert(DecodeWindowsAccessViolation(8) == AccessViolationType::Execute);
+static_assert(DecodeWindowsAccessViolation(2) == AccessViolationType::Unknown);
+
 struct ExceptionInfo {
 	ExceptionType       type                   = ExceptionType::Unknown;
 	AccessViolationType access_violation_type  = AccessViolationType::Unknown;

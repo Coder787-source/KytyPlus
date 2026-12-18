@@ -49,12 +49,24 @@ void Require(bool value, const char* text) {
 
 std::atomic<int>  g_illegal_hits {0};
 std::atomic<bool> g_skip_ud2 {false};
+std::atomic<uintptr_t> g_expected_guard_address {0};
+std::atomic<unsigned> g_guard_hits {0};
 
 // The runtime path as runtimeLinker installs it. With g_skip_ud2 armed, a UD2 in front of an
 // instruction the CPU supports stands in for that instruction's own #UD: the handler steps over the
 // UD2 and emulates the next instruction in the real exception CONTEXT, which Windows then restores.
 bool Handler(const ExceptionInfo& info) {
+	if (info.type == ExceptionType::AccessViolation && info.native_code == 0x80000001u &&
+	    info.access_violation_type == Common::HostException::AccessViolationType::Read &&
+	    info.access_violation_vaddr == g_expected_guard_address.load(std::memory_order_relaxed)) {
+		g_guard_hits.fetch_add(1, std::memory_order_relaxed);
+		return true;
+	}
 	if (info.type != ExceptionType::IllegalInstruction) {
+		std::fprintf(stderr, "Unexpected test exception: code=%08x at %llx, address=%llx, rsp=%llx\n",
+		             info.native_code, static_cast<unsigned long long>(info.exception_address),
+		             static_cast<unsigned long long>(info.access_violation_vaddr),
+		             static_cast<unsigned long long>(info.rsp));
 		return false;
 	}
 	g_illegal_hits.fetch_add(1, std::memory_order_relaxed);
@@ -466,7 +478,7 @@ constexpr size_t PatchAreaCode       = 64 * 1024;
 constexpr size_t PatchAreaTrampoline = 64 * 1024;
 
 // The patcher as the loader runs it for a host without SSE4a/RDPID/CLWB (an Intel CPU).
-Patched PatchCode(const std::vector<uint8_t>& code, uint8_t* area) {
+Patched PatchCode(const std::vector<uint8_t>& code, uint8_t* area, bool protect_memory = false) {
 	std::memset(area, 0xcc, PatchAreaCode + PatchAreaTrampoline);
 	std::memcpy(area, code.data(), code.size());
 	Loader::RegisterGuestInstructionPatchModule(area, PatchAreaCode, area + PatchAreaCode, PatchAreaTrampoline);
@@ -475,7 +487,7 @@ Patched PatchCode(const std::vector<uint8_t>& code, uint8_t* area) {
 	Patched                                   patched;
 	patched.area   = area;
 	patched.result = Loader::PatchGuestInstructions(reinterpret_cast<uintptr_t>(area), code.size(), starts,
-	                                                false, true, intel);
+	                                                protect_memory, true, intel);
 	Loader::UnregisterGuestInstructionPatchModule(area);
 	FlushInstructionCache(GetCurrentProcess(), area, PatchAreaCode + PatchAreaTrampoline);
 	return patched;
@@ -735,6 +747,73 @@ void TestRedZone(bool sse4a) {
 
 // ---- 6. The automatic --amd-cpu decision -------------------------------------------------------
 
+void TestIndexedRedZoneMemory() {
+	CodePage page(PatchAreaCode + PatchAreaTrampoline);
+	// The dynamic subscript aliases [rsp-8]. Without conservative tracking the
+	// indirect read fails to keep that slot live across the intervening load.
+	const std::vector<uint8_t> code {
+		0x48, 0xc7, 0x44, 0x24, 0xf8, 0x78, 0x56, 0x34, 0x12, // mov qword [rsp-8], 0x12345678
+		0x4c, 0x8b, 0x01,                                     // mov r8, [rcx]
+		0x49, 0xc7, 0xc2, 0xf8, 0xff, 0xff, 0xff,             // mov r10, -8
+		0x4a, 0x8b, 0x04, 0x14,                               // mov rax, [rsp+r10]
+		0x90,                                                 // nop: space for the near jump
+		0xc3                                                  // ret
+	};
+	const auto patched = PatchCode(code, page.base, true);
+	Check(patched.result.red_zone_function_count == 1, "indexed RSP address recognizes red-zone alias");
+	Check(patched.result.patched_memory_instruction_count == 2,
+	      "intervening memory access and indexed stack read both receive protection");
+	auto* input = static_cast<uint64_t*>(VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT,
+	                                                  PAGE_READWRITE));
+	Require(input != nullptr, "allocate guarded source");
+	*input = 0xaabbccddeeff0011ull;
+	DWORD old_protection {};
+	Require(VirtualProtect(input, 4096, PAGE_READWRITE | PAGE_GUARD, &old_protection),
+	        "arm a guard page for the intervening load");
+	g_expected_guard_address.store(reinterpret_cast<uintptr_t>(input));
+	const auto before = g_guard_hits.load();
+	using Fn = uint64_t (*)(const uint64_t*);
+	Check(reinterpret_cast<Fn>(patched.area)(input) == 0x12345678ull,
+	      "red-zone value survives the guard-page exception and indexed relocation");
+	Check(g_guard_hits.load() == before + 1, "intervening load took a real guard-page exception");
+	g_expected_guard_address.store(0);
+	VirtualFree(input, 0, MEM_RELEASE);
+}
+
+void TestFramePointerRedZoneMemory() {
+	CodePage page(PatchAreaCode + PatchAreaTrampoline);
+	const std::vector<uint8_t> code {
+		0x55,                                            // push rbp
+		0x48, 0x89, 0xe5,                               // mov rbp, rsp
+		0x48, 0x83, 0xec, 0x20,                         // sub rsp, 32
+		0x48, 0xc7, 0x45, 0xd8, 0x78, 0x56, 0x34, 0x12, // mov qword [rbp-40], 0x12345678
+		0x4c, 0x8b, 0x01,                               // mov r8, [rcx]
+		0x48, 0x8b, 0x45, 0xd8,                         // mov rax, [rbp-40]
+		0x48, 0x83, 0xc4, 0x20,                         // add rsp, 32
+		0x5d, 0xc3                                      // pop rbp; ret
+	};
+	const auto patched = PatchCode(code, page.base, true);
+	Check(patched.result.red_zone_function_count == 1,
+	      "RBP-relative access below RSP is recognized as red-zone memory");
+	Check(patched.result.patched_memory_instruction_count == 3,
+	      "frame-relative store, intervening load and frame-relative read receive protection");
+	auto* input = static_cast<uint64_t*>(VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT,
+	                                                  PAGE_READWRITE));
+	Require(input != nullptr, "allocate guarded frame-pointer source");
+	*input = 0xaabbccddeeff0011ull;
+	DWORD old_protection {};
+	Require(VirtualProtect(input, 4096, PAGE_READWRITE | PAGE_GUARD, &old_protection),
+	        "arm a guard page for the frame-pointer test");
+	g_expected_guard_address.store(reinterpret_cast<uintptr_t>(input));
+	const auto before = g_guard_hits.load();
+	using Fn = uint64_t (*)(const uint64_t*);
+	Check(reinterpret_cast<Fn>(patched.area)(input) == 0x12345678ull,
+	      "RBP-relative red-zone value survives a real exception");
+	Check(g_guard_hits.load() == before + 1, "frame-pointer test took a real guard-page exception");
+	g_expected_guard_address.store(0);
+	VirtualFree(input, 0, MEM_RELEASE);
+}
+
 void TestVendorDecision() {
 	using Loader::X64InstructionEmulator::IsAmdCpuVendor;
 	Check(IsAmdCpuVendor("AuthenticAMD"), "AuthenticAMD is AMD");
@@ -842,8 +921,15 @@ void TestGuestLoads() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
 	Require(Common::HostException::InstallHandler(Handler), "install the host exception handler");
+	Require(Common::HostException::InstallFirstAccessHandler(Handler), "install guard-page handler");
+	if (argc == 2 && std::strcmp(argv[1], "--red-zone-aliases") == 0) {
+		TestIndexedRedZoneMemory();
+		TestFramePointerRedZoneMemory();
+		std::printf("Red-zone alias tests: %d failures\n", g_failures);
+		return g_failures == 0 ? 0 : 1;
+	}
 	const bool sse4a = HostHasSse4a();
 	TestVendorDecision();
 	TestEmulatorRandomized(sse4a);
@@ -852,6 +938,8 @@ int main() {
 	TestPatchedInsertqKeepsTrap();
 	TestReciprocalSquareRoot();
 	TestRedZone(sse4a);
+	TestIndexedRedZoneMemory();
+	TestFramePointerRedZoneMemory();
 	TestGuestLoads();
 	if (g_failures != 0) {
 		std::fprintf(stderr, "AmdCpuEmulationTests: %d checks failed\n", g_failures);

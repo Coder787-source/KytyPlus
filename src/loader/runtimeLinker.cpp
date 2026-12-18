@@ -1100,11 +1100,12 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 		Log::WriteToConsoleAndLog(report);
 		std::fflush(stdout);
 	}
+	const auto access_kind = magic_enum::enum_name(info->access_violation_type);
 	EXIT("Unhandled host exception: type=%u code=%u pc=0x%016" PRIx64 " (%s)"
-	     " access=%u address=0x%016" PRIx64 "\n",
+	     " access=%u address=0x%016" PRIx64 " access_kind=%.*s\n",
 	     static_cast<unsigned>(info->type), info->native_code, info->exception_address,
 	     pc_module.c_str(), static_cast<unsigned>(info->access_violation_type),
-	     info->access_violation_vaddr);
+	     info->access_violation_vaddr, static_cast<int>(access_kind.size()), access_kind.data());
 }
 static void EncodeId64(uint16_t in_id, std::string* out_id) {
 	static const char* str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-";

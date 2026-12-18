@@ -111,12 +111,10 @@ static bool DescribeException(PEXCEPTION_POINTERS exception, ExceptionInfo& info
 
 	if (exception_record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
 		info.type = ExceptionType::AccessViolation;
-		switch (exception_record->ExceptionInformation[0]) {
-			case 0: info.access_violation_type = AccessViolationType::Read; break;
-			case 1: info.access_violation_type = AccessViolationType::Write; break;
-			case 8: info.access_violation_type = AccessViolationType::Execute; break;
-			default: info.access_violation_type = AccessViolationType::Unknown; break;
+		if (exception_record->NumberParameters < 2) {
+			return false;
 		}
+		info.access_violation_type = DecodeWindowsAccessViolation(exception_record->ExceptionInformation[0]);
 		info.access_violation_vaddr = exception_record->ExceptionInformation[1];
 	} else if (exception_record->ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION) {
 		info.type = ExceptionType::IllegalInstruction;
@@ -184,8 +182,7 @@ static LONG WINAPI FirstExceptionFilter(PEXCEPTION_POINTERS exception) noexcept 
 		info.native_code            = record->ExceptionCode;
 		info.native_context         = exception->ContextRecord;
 		info.type                   = ExceptionType::AccessViolation;
-		info.access_violation_type  = record->ExceptionInformation[0] == 1 ? AccessViolationType::Write
-		                                                                   : AccessViolationType::Read;
+		info.access_violation_type  = DecodeWindowsAccessViolation(record->ExceptionInformation[0]);
 		info.access_violation_vaddr = record->ExceptionInformation[1];
 		const auto* context         = exception->ContextRecord;
 		info.rax = context->Rax;

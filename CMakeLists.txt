@@ -3111,6 +3111,7 @@ if(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
 	target_include_directories(amd_cpu_emulation_tests PRIVATE ${inc_headers})
 	if(BUILD_TESTING)
 		add_test(NAME amd_cpu_emulation COMMAND $<TARGET_FILE:amd_cpu_emulation_tests>)
+		add_test(NAME guest_red_zone_aliases COMMAND $<TARGET_FILE:amd_cpu_emulation_tests> --red-zone-aliases)
 		set_tests_properties(amd_cpu_emulation PROPERTIES TIMEOUT 120)
 		add_dependencies(kyty_tests amd_cpu_emulation_tests)
 	endif()
@@ -3162,7 +3163,10 @@ set(KYTY_ASTRO_PRESETS
 	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA21564.json"
 	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA21567.json"
 	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA03671.json"
-	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA38500.json")
+	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA38500.json"
+	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA34299.json"
+	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA15972.json"
+	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA29340.json")
 install(FILES ${KYTY_ASTRO_PRESETS} DESTINATION presets)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.json" DESTINATION .)
 add_custom_target(kyty_astro_presets

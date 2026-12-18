@@ -19,6 +19,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 #include <xbyak/xbyak.h>
@@ -103,6 +104,8 @@ struct DecodedCodeInstruction {
 	RedZoneMask                                              red_zone_def {};
 	RedZoneMask                                              red_zone_live {};
 	bool                                                     accesses_memory {};
+	bool                                                     indexed_stack_memory {};
+	bool                                                     unadjustable_stack_usage {};
 	bool                                                     uses_stack_pointer {};
 	bool                                                     has_red_zone_operand {};
 	bool                                                     has_unmodeled_red_zone_operand {};
@@ -203,6 +206,7 @@ DecodedCodeInstruction DecodeCodeInstruction(uintptr_t address, uintptr_t end) {
 		const auto& operand = decoded.operands[index];
 		if (operand.type == ZYDIS_OPERAND_TYPE_REGISTER) {
 			decoded.uses_stack_pointer |= IsStackPointerRegister(operand.reg.value);
+			decoded.unadjustable_stack_usage |= IsStackPointerRegister(operand.reg.value);
 			if (IsStackPointerRegister(operand.reg.value) &&
 			    (operand.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0 &&
 			    decoded.instruction.meta.category != ZYDIS_CATEGORY_CALL &&
@@ -218,10 +222,17 @@ DecodedCodeInstruction DecodeCodeInstruction(uintptr_t address, uintptr_t end) {
 		const bool stack_relative =
 		    IsStackPointerRegister(operand.mem.base) || IsStackPointerRegister(operand.mem.index);
 		decoded.uses_stack_pointer |= stack_relative;
+		// A dynamic RSP-relative address can reference either the red zone or arbitrary memory.
+		// It can be relocated safely only if RSP is used solely as an explicit memory base.
+		const bool indexed_stack = operand.mem.base == ZYDIS_REGISTER_RSP &&
+		                           operand.mem.index != ZYDIS_REGISTER_NONE &&
+		                           index < decoded.instruction.operand_count_visible;
+		decoded.indexed_stack_memory |= indexed_stack;
+		decoded.unadjustable_stack_usage |= stack_relative && !indexed_stack;
 		constexpr ZydisOperandActions MemoryAccessMask =
 		    ZYDIS_OPERAND_ACTION_MASK_READ | ZYDIS_OPERAND_ACTION_MASK_WRITE;
 		if (decoded.instruction.mnemonic != ZYDIS_MNEMONIC_LEA &&
-		    decoded.instruction.mnemonic != ZYDIS_MNEMONIC_NOP && !stack_relative &&
+		    decoded.instruction.mnemonic != ZYDIS_MNEMONIC_NOP && (!stack_relative || indexed_stack) &&
 		    (operand.actions & MemoryAccessMask) != 0) {
 			decoded.accesses_memory = true;
 		}
@@ -268,8 +279,17 @@ DecodedCodeInstruction DecodeCodeInstruction(uintptr_t address, uintptr_t end) {
 	for (u8 index = 0; index < decoded.instruction.operand_count_visible; ++index) {
 		const auto& operand = decoded.operands[index];
 		if (operand.type != ZYDIS_OPERAND_TYPE_MEMORY ||
-		    !IsStackPointerRegister(operand.mem.base) || operand.mem.disp.size == 0 ||
-		    operand.mem.disp.value >= 0) {
+		    !IsStackPointerRegister(operand.mem.base)) {
+			continue;
+		}
+		// An indexed address may alias any red-zone byte, even without a displacement.
+		// Never treat its displacement alone as an exact read or write mask.
+		if (operand.mem.index != ZYDIS_REGISTER_NONE) {
+			decoded.has_red_zone_operand = true;
+			decoded.has_unmodeled_red_zone_operand = true;
+			continue;
+		}
+		if (operand.mem.disp.size == 0 || operand.mem.disp.value >= 0) {
 			continue;
 		}
 
@@ -692,7 +712,173 @@ std::optional<RedZoneMask> TranslateRedZoneMask(const RedZoneMask& mask, s64 sta
 	return translated;
 }
 
+// RBP can name a stack slot below the current RSP even though the instruction
+// contains no explicit RSP operand. Track conventional frame-pointer setup over
+// the decoded CFG. Conflicting stack depths become unknown, never a guessed offset.
+void AnalyzeFramePointerRedZone(DecodedFunction& function) {
+	if (function.instructions.empty() ||
+	    (function.uses_red_zone && function.requires_conservative_red_zone_tracking)) {
+		return;
+	}
+	const auto frame_setup = [](const DecodedCodeInstruction& decoded) -> std::optional<s64> {
+		const auto& op = decoded.operands;
+		if (op[0].type != ZYDIS_OPERAND_TYPE_REGISTER || op[0].reg.value != ZYDIS_REGISTER_RBP) {
+			return std::nullopt;
+		}
+		if (decoded.instruction.mnemonic == ZYDIS_MNEMONIC_MOV &&
+		    op[1].type == ZYDIS_OPERAND_TYPE_REGISTER && op[1].reg.value == ZYDIS_REGISTER_RSP) {
+			return 0;
+		}
+		if (decoded.instruction.mnemonic == ZYDIS_MNEMONIC_LEA &&
+		    op[1].type == ZYDIS_OPERAND_TYPE_MEMORY && op[1].mem.base == ZYDIS_REGISTER_RSP &&
+		    op[1].mem.index == ZYDIS_REGISTER_NONE) {
+			return op[1].mem.disp.value;
+		}
+		return std::nullopt;
+	};
+	if (!std::ranges::any_of(function.instructions, [&](const auto& item) {
+		    return frame_setup(item.second).has_value();
+	    })) {
+		return;
+	}
+
+	// Most functions either have no frame or never address memory through RBP.
+	if (!std::ranges::any_of(function.instructions, [](const auto& item) {
+		    const auto& decoded = item.second;
+		    for (u8 i = 0; i < decoded.instruction.operand_count_visible; ++i) {
+			    const auto& op = decoded.operands[i];
+			    if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.mem.base == ZYDIS_REGISTER_RBP) {
+				    return true;
+			    }
+		    }
+		    return false;
+	    })) {
+		return;
+	}
+
+	struct FrameState {
+		bool anchored {};
+		std::optional<s64> offset;
+		bool operator==(const FrameState&) const = default;
+	};
+
+	std::unordered_map<uintptr_t, FrameState> states;
+	states.reserve(function.instructions.size());
+	std::vector<uintptr_t> work;
+	const auto first = function.instructions.begin()->first;
+	states.emplace(first, FrameState {});
+	work.push_back(first);
+	const auto mark_conservative = [&] {
+		function.uses_red_zone = true;
+		function.requires_conservative_red_zone_tracking = true;
+	};
+	const auto may_alias = [](const DecodedCodeInstruction& decoded, const FrameState& state) {
+		if (!state.anchored) {
+			return false;
+		}
+		for (u8 i = 0; i < decoded.instruction.operand_count_visible; ++i) {
+			const auto& op = decoded.operands[i];
+			if (op.type != ZYDIS_OPERAND_TYPE_MEMORY || op.mem.base != ZYDIS_REGISTER_RBP) {
+				continue;
+			}
+			if (!state.offset || op.mem.index != ZYDIS_REGISTER_NONE) {
+				return true;
+			}
+			const s64 start = *state.offset + op.mem.disp.value;
+			const s64 size = std::max<s64>(op.size / 8, 1);
+			if (start < 0 && start + size > -static_cast<s64>(GuestRedZoneSize)) {
+				return true;
+			}
+		}
+		return false;
+	};
+	while (!work.empty()) {
+		const auto address = work.back();
+		work.pop_back();
+		const auto& decoded = function.instructions.at(address);
+		auto state = states.at(address);
+		if (may_alias(decoded, state)) {
+			mark_conservative();
+			return;
+		}
+
+		if (const auto setup = frame_setup(decoded)) {
+			state = {true, setup};
+		} else {
+			for (u8 i = 0; i < decoded.instruction.operand_count; ++i) {
+				const auto& op = decoded.operands[i];
+				if (op.type == ZYDIS_OPERAND_TYPE_REGISTER &&
+				    ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LONG_64, op.reg.value) ==
+				        ZYDIS_REGISTER_RBP &&
+				    (op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0) {
+					state = {};
+					break;
+				}
+			}
+			if (state.anchored && decoded.changes_stack_pointer) {
+				const auto& op = decoded.operands;
+				if (decoded.instruction.mnemonic == ZYDIS_MNEMONIC_MOV &&
+				    op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && op[0].reg.value == ZYDIS_REGISTER_RSP &&
+				    op[1].type == ZYDIS_OPERAND_TYPE_REGISTER && op[1].reg.value == ZYDIS_REGISTER_RBP) {
+					state.offset = 0;
+				} else if (state.offset && decoded.stack_pointer_delta &&
+				           *decoded.stack_pointer_delta >= INT32_MIN &&
+				           *decoded.stack_pointer_delta <= INT32_MAX &&
+				           *state.offset >= INT32_MIN && *state.offset <= INT32_MAX) {
+					const s64 next = *state.offset - *decoded.stack_pointer_delta;
+					if (next >= INT32_MIN && next <= INT32_MAX) {
+						state.offset = next;
+					} else {
+						state.offset.reset();
+					}
+				} else {
+					state.offset.reset();
+				}
+			}
+		}
+
+		const auto propagate = [&](uintptr_t target) {
+			if (!function.instructions.contains(target)) {
+				return;
+			}
+			const auto [it, inserted] = states.try_emplace(target, state);
+			if (inserted) {
+				work.push_back(target);
+				return;
+			}
+			const FrameState joined {
+			    it->second.anchored || state.anchored,
+			    it->second.anchored && state.anchored && it->second.offset == state.offset
+			        ? state.offset : std::nullopt,
+			};
+			if (joined != it->second) {
+				it->second = joined;
+				work.push_back(target);
+			}
+		};
+		const auto next = address + decoded.instruction.length;
+		const auto target = GetRelativeTarget(decoded);
+		if (decoded.instruction.meta.category == ZYDIS_CATEGORY_COND_BR) {
+			propagate(next);
+			propagate(target);
+		} else if (decoded.instruction.meta.category == ZYDIS_CATEGORY_UNCOND_BR) {
+			propagate(target);
+		} else if (!IsControlFlowTerminator(decoded.instruction)) {
+			propagate(next);
+		}
+	}
+	// The direct CFG cannot establish the stack depth at opaque indirect entries.
+	// An RBP-relative operand there may still name a red-zone slot.
+	for (const auto& [address, decoded]: function.instructions) {
+		if (!states.contains(address) && may_alias(decoded, {true, std::nullopt})) {
+			mark_conservative();
+			return;
+		}
+	}
+}
+
 void AnalyzeRedZoneLiveness(DecodedFunction& function) {
+	AnalyzeFramePointerRedZone(function);
 	if (!function.uses_red_zone) {
 		return;
 	}
@@ -888,7 +1074,9 @@ void CollectRedZoneMemoryInstructions(const DecodedFunction&                   f
 			};
 			continue;
 		}
-		if (decoded.uses_stack_pointer && !decoded.replaces_stack_pointer) {
+		if (decoded.uses_stack_pointer && !decoded.replaces_stack_pointer &&
+		    (!decoded.indexed_stack_memory || decoded.unadjustable_stack_usage ||
+		     decoded.changes_stack_pointer)) {
 			++result.stack_dependent_memory_instruction_count;
 			continue;
 		}
@@ -1221,7 +1409,8 @@ void RelocateGuestInstructions(PatchModule* module, const DecodedFunction& funct
 				} else if (protected_indirect_call) {
 					encoded = GenerateProtectedIndirectCall(*decoded, generator);
 				} else {
-					encoded = EncodeRelocatedInstruction(*decoded, generator);
+					encoded = EncodeRelocatedInstruction(
+					    *decoded, generator, protect_red_zone ? GuestRedZoneSize : 0);
 				}
 				if (protect_red_zone && !decoded->replaces_stack_pointer) {
 					generator.lea(rsp, ptr[rsp + GuestRedZoneSize]);

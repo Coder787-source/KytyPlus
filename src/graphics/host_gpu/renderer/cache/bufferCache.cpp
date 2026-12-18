@@ -784,6 +784,34 @@ void StreamCopyProbeAdd(uint64_t size, uint64_t cycles, uint64_t vaddr) {
 	}
 }
 
+// KYTY_UPLOAD_UNMAPPED_ZERO (default on; 0 restores the old unchecked upload):
+// Original guard: Senaxx 3e8c01a09 via usa-ratt/KytyPS5-GT7.
+// guest resource descriptors may outlive their mappings. Avoid dereferencing a retired
+// guest view, including the reserved staging ring and direct stream paths. This is a
+// compatibility fallback for stale descriptors, not a replacement for guest mapping.
+static bool UploadUnmappedZeroEnabled() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_UPLOAD_UNMAPPED_ZERO");
+		return value == nullptr || std::strcmp(value, "0") != 0;
+	}();
+	return enabled;
+}
+
+// True (and `destination` zeroed, logged) when [address, address + size) is not all mapped.
+static bool ZeroUnmappedUpload(uint8_t* destination, uint64_t address, uint64_t size) {
+	if (!UploadUnmappedZeroEnabled() || LibKernel::Memory::IsCommittedSpan(address, size)) {
+		return false;
+	}
+	static std::atomic<uint32_t> reported {0};
+	if (reported.fetch_add(1, std::memory_order_relaxed) < 16) {
+		LOGF("BufferCache: upload of unmapped guest memory 0x%016" PRIx64 " size=0x%" PRIx64
+		     " reads as zero\n",
+		     address, size);
+	}
+	std::memset(destination, 0, static_cast<size_t>(size));
+	return true;
+}
+
 bool StreamDirectReadEnabled() {
 	static const bool enabled = ParseEnvU64("KYTY_STREAM_DIRECT_READ", 0) != 0;
 	return enabled;
@@ -4200,9 +4228,11 @@ bool BufferCache::SynchronizeBuffer(Buffer& buffer, uint64_t vaddr, uint64_t siz
 		}
 		if (reserved != nullptr && total_size <= reserved_size && guest_copies == copies.size()) {
 			for (auto& copy: copies) {
-				std::memcpy(reserved + copy.srcOffset,
-				            reinterpret_cast<const void*>(buffer.CpuAddress() + copy.dstOffset),
-				            copy.size);
+				const auto address = buffer.CpuAddress() + copy.dstOffset;
+				if (!ZeroUnmappedUpload(reserved + copy.srcOffset, address, copy.size)) {
+					std::memcpy(reserved + copy.srcOffset, reinterpret_cast<const void*>(address),
+					            copy.size);
+				}
 				copy.srcOffset += reserved_offset;
 			}
 			if (!copies.empty()) source = m_staging_buffer.Handle();
@@ -4489,34 +4519,6 @@ vk::Buffer BufferCache::StageUploadDma(vk::Buffer source, std::span<vk::BufferCo
 		});
 	}
 	return m_upload_dma->RingHandle();
-}
-
-// KYTY_UPLOAD_UNMAPPED_ZERO=1 (default off; the GT7 preset; Senaxx 3e8c01a09 via
-// usa-ratt/KytyPS5-GT7): an upload of a buffer range the guest no longer has mapped (AMM maps
-// streaming textures in blocks; a bindless texture resolve uploaded one byte past the 32 KiB
-// block the game had mapped: an access violation in UploadCopies) reads zeros instead. Off by
-// default: one range query per guest copy.
-static bool UploadUnmappedZeroEnabled() {
-	static const bool enabled = [] {
-		const char* value = std::getenv("KYTY_UPLOAD_UNMAPPED_ZERO");
-		return value != nullptr && std::strcmp(value, "0") != 0;
-	}();
-	return enabled;
-}
-
-// True (and `destination` zeroed, logged) when [address, address + size) is not all mapped.
-static bool ZeroUnmappedUpload(uint8_t* destination, uint64_t address, uint64_t size) {
-	if (!UploadUnmappedZeroEnabled() || LibKernel::Memory::IsCommittedSpan(address, size)) {
-		return false;
-	}
-	static std::atomic<uint32_t> reported {0};
-	if (reported.fetch_add(1, std::memory_order_relaxed) < 16) {
-		LOGF("BufferCache: upload of unmapped guest memory 0x%016" PRIx64 " size=0x%" PRIx64
-		     " reads as zero\n",
-		     address, size);
-	}
-	std::memset(destination, 0, static_cast<size_t>(size));
-	return true;
 }
 
 vk::Buffer BufferCache::UploadCopies(Buffer& buffer, std::span<vk::BufferCopy> copies,
@@ -5332,7 +5334,8 @@ void BufferCache::PruneDeferredCopies(const CommandRecorder& recorder) {
 bool BufferCache::TryDeferStreamCopy(uint8_t* mapped, uint64_t vaddr, uint64_t size) {
 	if (!StreamCopyDefer::Enabled() || m_range_memo_verify != 0 || m_binding_memo_verify != 0 ||
 	    !m_stream_buffer.IsCoherent() || !CpCommit::Enabled(CpCommit::Part::StreamRead) ||
-	    !GuestGpu::IsGpuThread()) {
+	    !GuestGpu::IsGpuThread() ||
+	    (UploadUnmappedZeroEnabled() && !LibKernel::Memory::IsCommittedSpan(vaddr, size))) {
 		return false;
 	}
 	const auto& command  = m_scheduler.Current();
@@ -5540,7 +5543,9 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferNow(uint64_t vaddr, uint64
 			auto [mapped, offset] = m_stream_buffer.Map(size, alignment, false);
 			bool read = false;
 			if (mapped != nullptr && StreamDirectReadEnabled()) {
-				std::memcpy(mapped, reinterpret_cast<const void*>(vaddr), size);
+				if (!ZeroUnmappedUpload(mapped, vaddr, size)) {
+					std::memcpy(mapped, reinterpret_cast<const void*>(vaddr), size);
+				}
 				read = true;
 			} else if (mapped != nullptr && TryDeferStreamCopy(mapped, vaddr, size)) {
 				read = true; // KYTY_STREAM_COPY_DEFER: the recorder copies the bytes
