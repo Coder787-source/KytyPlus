@@ -58,8 +58,12 @@ struct Slot {
 };
 
 struct QueueWait {
+	// The command processor publishes the snapshot; the monitor only reads it.
+	// All fields are atomic because it can read while publication is in flight.
+	std::atomic<uint64_t>    version {0};
 	std::atomic<const char*> kind {nullptr};
 	std::atomic<uint64_t>    address {0}, since_ms {0};
+	std::atomic<uint64_t>    expected {0}, observed {0}, mask {0}, compare {0}, size {0};
 };
 
 struct State {
@@ -215,11 +219,25 @@ std::string CpWaitsText(uint64_t now) {
 	std::string text;
 	for (size_t q = 0; q < MaxQueues; q++) {
 		auto&       wait = S().queues[q];
-		const char* kind = wait.kind.load(std::memory_order_acquire);
+		const auto version = wait.version.load(std::memory_order_acquire);
+		if ((version & 1u) != 0) continue;
+		const char* kind = wait.kind.load(std::memory_order_relaxed);
 		if (kind == nullptr) continue;
-		const auto since = wait.since_ms.load(std::memory_order_relaxed);
+		const auto since    = wait.since_ms.load(std::memory_order_relaxed);
+		const auto address  = wait.address.load(std::memory_order_relaxed);
+		const auto expected = wait.expected.load(std::memory_order_relaxed);
+		const auto observed = wait.observed.load(std::memory_order_relaxed);
+		const auto mask     = wait.mask.load(std::memory_order_relaxed);
+		const auto compare  = wait.compare.load(std::memory_order_relaxed);
+		const auto size     = wait.size.load(std::memory_order_relaxed);
+		std::atomic_thread_fence(std::memory_order_acquire);
+		if (version != wait.version.load(std::memory_order_relaxed)) continue;
 		text += fmt::format("{}queue {} {} 0x{:x} for {}", text.empty() ? "" : ", ", q, kind,
-		                    wait.address.load(std::memory_order_relaxed), Seconds(now - std::min(now, since)));
+		                    address, Seconds(now - std::min(now, since)));
+		if (size == 4 || size == 8) {
+			text += fmt::format(" ({}-bit, compare {}, expected 0x{:x}, observed 0x{:x}, mask 0x{:x})",
+			                    size * 8, compare, expected, observed, mask);
+		}
 	}
 	return text;
 }
@@ -419,21 +437,45 @@ void NoteSubmission() {
 	s.submissions.fetch_add(1, std::memory_order_relaxed);
 }
 
-void NoteQueueWait(uint32_t queue, const char* kind, uint64_t address) {
+void NoteQueueWait(uint32_t queue, const char* kind, uint64_t address, uint64_t expected,
+                   uint64_t observed, uint64_t mask, uint64_t compare, uint64_t size) {
 	if (!Enabled() || queue >= MaxQueues) return;
 	auto& wait = S().queues[queue];
-	if (wait.kind.load(std::memory_order_relaxed) == kind && wait.address.load(std::memory_order_relaxed) == address) {
+	const bool same = wait.kind.load(std::memory_order_relaxed) == kind &&
+	                  wait.address.load(std::memory_order_relaxed) == address &&
+	                  wait.expected.load(std::memory_order_relaxed) == expected &&
+	                  wait.mask.load(std::memory_order_relaxed) == mask &&
+	                  wait.compare.load(std::memory_order_relaxed) == compare &&
+	                  wait.size.load(std::memory_order_relaxed) == size;
+	if (same) {
+		// A retry can see a new value without starting a new wait.
+		if (wait.observed.load(std::memory_order_relaxed) != observed)
+			wait.observed.store(observed, std::memory_order_relaxed);
 		return;
 	}
+	const auto version = wait.version.load(std::memory_order_relaxed);
+	wait.version.store(version + 1, std::memory_order_relaxed);
+	std::atomic_thread_fence(std::memory_order_release);
 	wait.address.store(address, std::memory_order_relaxed);
 	wait.since_ms.store(ClockMs(), std::memory_order_relaxed);
-	wait.kind.store(kind, std::memory_order_release);
+	wait.expected.store(expected, std::memory_order_relaxed);
+	wait.observed.store(observed, std::memory_order_relaxed);
+	wait.mask.store(mask, std::memory_order_relaxed);
+	wait.compare.store(compare, std::memory_order_relaxed);
+	wait.size.store(size, std::memory_order_relaxed);
+	wait.kind.store(kind, std::memory_order_relaxed);
+	wait.version.store(version + 2, std::memory_order_release);
 }
 
 void ClearQueueWait(uint32_t queue) {
 	if (!Enabled() || queue >= MaxQueues) return;
 	auto& wait = S().queues[queue];
-	if (wait.kind.load(std::memory_order_relaxed) != nullptr) wait.kind.store(nullptr, std::memory_order_release);
+	if (wait.kind.load(std::memory_order_relaxed) == nullptr) return;
+	const auto version = wait.version.load(std::memory_order_relaxed);
+	wait.version.store(version + 1, std::memory_order_relaxed);
+	std::atomic_thread_fence(std::memory_order_release);
+	wait.kind.store(nullptr, std::memory_order_relaxed);
+	wait.version.store(version + 2, std::memory_order_release);
 }
 
 std::string CheckForTest(uint64_t now_ms) {

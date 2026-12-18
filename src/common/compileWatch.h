@@ -81,7 +81,9 @@ void NoteFlip();
 // The renderer submitted work to Vulkan (the stall line says how long ago).
 void NoteSubmission();
 // A command-processor queue waits (WAIT_REG_MEM, WAIT_FLIP_DONE, ...); kind is a static string.
-void NoteQueueWait(uint32_t queue, const char* kind, uint64_t address);
+void NoteQueueWait(uint32_t queue, const char* kind, uint64_t address, uint64_t expected = 0,
+                   uint64_t observed = 0, uint64_t mask = 0, uint64_t compare = 0,
+                   uint64_t size = 0);
 void ClearQueueWait(uint32_t queue);
 
 // The monitor's decisions and lines, for the tests: one check at now_ms (0 = the clock), returns

@@ -60,6 +60,9 @@ constexpr uint64_t GUEST_ADDRESS_SPACE_END = 0xfc00000000ull;
 // pages replaced its own direct-memory heap at that address.
 constexpr uint64_t kAmmWindowBase = 0x00ec00000000ull;
 constexpr uint64_t kAmmWindowSize = 0x001000000000ull;
+// The effective window is selected before guest memory initialization. Titles
+// with overlapping fixed kernel reservations can use a disjoint AMM window.
+[[nodiscard]] uint64_t GetAmmWindowBase();
 
 struct VirtualQueryInfo {
 	uintptr_t start;

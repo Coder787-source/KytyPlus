@@ -84,6 +84,12 @@ namespace VirtualMemory = Common::VirtualMemory;
 
 LIB_NAME("libkernel", "libkernel");
 
+static uint64_t g_amm_window_base = kAmmWindowBase;
+
+uint64_t GetAmmWindowBase() {
+	return g_amm_window_base;
+}
+
 constexpr int PROT_CPU_READ  = 0x01;
 constexpr int PROT_CPU_WRITE = 0x02;
 constexpr int PROT_CPU_EXEC  = 0x04;
@@ -1605,15 +1611,16 @@ static uint64_t FindGuestFreeRange(uint64_t search_addr, uint64_t size, uint64_t
 	};
 
 	if (search_addr != 0) {
-		// A hint inside the AMM window is not honoured: that window belongs to AMM map commands.
-		if (search_addr < HOST_USER_ALLOC_END) {
-			return find_in(search_addr, HOST_USER_ALLOC_END);
+		// A hint at or above the AMM window is not honoured: that region is reserved for fixed maps.
+		const auto alloc_end = GetAmmWindowBase();
+		if (search_addr < alloc_end) {
+			return find_in(search_addr, alloc_end);
 		}
 		search_addr = 0;
 	}
 	auto addr = find_in(GUEST_DEFAULT_MAP_BASE, HOST_SYSTEM_MANAGED_MAX + 1u);
 	if (addr == 0) {
-		addr = find_in(HOST_USER_MIN, HOST_USER_ALLOC_END);
+		addr = find_in(HOST_USER_MIN, GetAmmWindowBase());
 	}
 	return addr;
 }
@@ -2873,6 +2880,22 @@ static void InitializeMemorySizes() {
 }
 
 void Initialize() {
+	// GTA VI (PPSA38500) reserves fixed CPU ranges at 0xf000000000 and
+	// 0xfa00000000. The default AMM window includes both; its streaming heap
+	// occupied the former before the game's MAP_FIXED | MAP_NO_OVERWRITE
+	// reservation, which returned ENOMEM and triggered the guest's INT 0x41.
+	// Move the entire AMM window down by its own size, preserving its size
+	// and the alignment of every relative offset. Leave the ordinary
+	// allocator below the effective window and retain fixed-map semantics.
+	std::string title_id;
+	g_amm_window_base = kAmmWindowBase;
+	if (Loader::SystemContentParamSfoGetString("TITLE_ID", &title_id) &&
+	    title_id == "PPSA38500") {
+		g_amm_window_base = kAmmWindowBase - kAmmWindowSize;
+		LOGF("GTA VI: AMM window [0x%016" PRIx64 ", 0x%016" PRIx64
+		     ") avoids fixed CPU reservations\n",
+		     g_amm_window_base, g_amm_window_base + kAmmWindowSize);
+	}
 	if (!g_flexible_memory_size_frozen) {
 		InitializeMemorySizes();
 	}
@@ -4412,9 +4435,10 @@ static bool IsAmmMemoryRange(uint64_t vaddr, size_t size) {
 // Restrict new PRT operations to this emulator's AMM window. Do not permit
 // replacement of unrelated guest runtime, stack, or code mappings.
 static bool IsAmmPrtRange(uint64_t vaddr, size_t size) {
-	return IsAmmMemoryRange(vaddr, size) && vaddr >= kAmmWindowBase &&
-	       vaddr - kAmmWindowBase < kAmmWindowSize &&
-	       size <= kAmmWindowSize - (vaddr - kAmmWindowBase);
+	const auto base = GetAmmWindowBase();
+	return IsAmmMemoryRange(vaddr, size) && vaddr >= base &&
+	       vaddr - base < kAmmWindowSize &&
+	       size <= kAmmWindowSize - (vaddr - base);
 }
 
 int MapPrtMemory(uint64_t vaddr, size_t size) {

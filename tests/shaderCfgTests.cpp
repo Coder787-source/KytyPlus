@@ -3728,6 +3728,30 @@ void TestNewShaderRecompilerCapturedVop1SdwaByteConvert() {
         "V_CVT_F16_U16 accepted unimplemented SDWA byte sign extension");
 }
 
+void TestNewShaderRecompilerCapturedVop1SdwaUbyte1() {
+  using namespace ShaderRecompiler;
+  // WWE 2K26 PS 87d5878bcb27f064, pc 0x1c94: v_cvt_f32_ubyte1 v10, v9.word0.
+  const uint32_t shader[] = {0x7e1424f9u, 0x00040609u, EncodeSopp(0x01)};
+
+  Decoder::Program program;
+  Decoder::DecodeProgram(shader, program);
+  Check(program.instructions.size() == 2u,
+        "captured V_CVT_F32_UBYTE1 SDWA did not consume both words");
+  const auto &decoded = program.instructions.front();
+  Check(decoded.family == Decoder::Family::VOP1 &&
+            decoded.opcode == Decoder::Opcode::V_CVT_F32_UBYTE1 &&
+            decoded.word_count == 2u &&
+            decoded.dst.kind == Decoder::OperandKind::Vgpr &&
+            decoded.dst.reg == 10u && decoded.dst.sdwa_sel == 6u &&
+            decoded.dst.explicit_sdwa_dst &&
+            decoded.src0.kind == Decoder::OperandKind::Vgpr &&
+            decoded.src0.reg == 9u && decoded.src0.sdwa_sel == 4u &&
+            !decoded.src0.sdwa_sext,
+        "captured V_CVT_F32_UBYTE1 SDWA decoded incorrect operands");
+  Check(!CFG::BuildGraph(program).unsupported,
+        "captured V_CVT_F32_UBYTE1 SDWA still fails CFG construction");
+}
+
 void TestNewShaderRecompilerCapturedFractF64() {
   using namespace ShaderRecompiler::Decoder;
   const uint32_t captured[] = {0x7e087d04u};
@@ -16685,6 +16709,7 @@ int main(int argc, char **argv) {
   TestNewShaderRecompilerDsReadWrite2Translation();
   TestNewShaderRecompilerDsWideAndAtomicTranslation();
   TestNewShaderRecompilerCapturedVop1SdwaByteConvert();
+  TestNewShaderRecompilerCapturedVop1SdwaUbyte1();
   TestNewShaderRecompilerCapturedFractF64();
   TestNewShaderRecompilerF64AluEncodings();
   TestNewShaderRecompilerVop1SdwaBfrev();

@@ -852,7 +852,6 @@ constexpr int      PROT_AMPR_READ                = 0x40;
 constexpr int      PROT_AMPR_WRITE               = 0x80;
 constexpr int      PROT_ACP_READ                 = 0x100;
 constexpr int      PROT_ACP_WRITE                = 0x200;
-constexpr uint64_t AMM_VA_START                  = LibKernel::Memory::kAmmWindowBase;
 constexpr uint64_t AMM_VA_SIZE                   = LibKernel::Memory::kAmmWindowSize;
 constexpr uint64_t APR_MAX_READ_LENGTH           = 0x0000000100000000ull;
 constexpr uint64_t APR_MAX_FILE_OFFSET           = 0x0000010000000000ull;
@@ -2694,7 +2693,8 @@ static uint64_t AprUnmappedWaitMs() {
 }
 
 static bool WaitForAmmDestination(uint64_t destination, uint64_t size) {
-	if (destination >= AMM_VA_START + AMM_VA_SIZE || destination + size <= AMM_VA_START ||
+	const auto amm_base = LibKernel::Memory::GetAmmWindowBase();
+	if (destination >= amm_base + AMM_VA_SIZE || destination + size <= amm_base ||
 	    LibKernel::Memory::IsCommittedSpan(destination, size)) {
 		return true;
 	}
@@ -3838,8 +3838,9 @@ static int KYTY_SYSV_ABI AmmCommandBufferMapDirectWithGpuMaskId(void* command_bu
 
 // PRT reservation and physical allocation are separate ordered AMM commands.
 static bool ValidateAmmPrtArgs(uint64_t va, uint64_t size) {
-	return ValidateAmmMapArgs(va, size) && va >= AMM_VA_START &&
-	       va - AMM_VA_START < AMM_VA_SIZE && size <= AMM_VA_SIZE - (va - AMM_VA_START);
+	const auto amm_base = LibKernel::Memory::GetAmmWindowBase();
+	return ValidateAmmMapArgs(va, size) && va >= amm_base &&
+	       va - amm_base < AMM_VA_SIZE && size <= AMM_VA_SIZE - (va - amm_base);
 }
 
 static int KYTY_SYSV_ABI AmmCommandBufferMapAsPrt(void* command_buffer, uint64_t va,
@@ -3954,19 +3955,20 @@ static void KYTY_SYSV_ABI AmmGetVirtualAddressRanges(uint64_t* va_start, uint64_
                                                      uint64_t* multimap_va_end) {
 	PRINT_NAME();
 
+	const auto amm_base = LibKernel::Memory::GetAmmWindowBase();
 	if (va_start != nullptr) {
-		AprShared::WriteGuest(reinterpret_cast<uint64_t>(va_start), AMM_VA_START);
+		AprShared::WriteGuest(reinterpret_cast<uint64_t>(va_start), amm_base);
 	}
 	if (va_end != nullptr) {
-		AprShared::WriteGuest(reinterpret_cast<uint64_t>(va_end), AMM_VA_START + AMM_VA_SIZE);
+		AprShared::WriteGuest(reinterpret_cast<uint64_t>(va_end), amm_base + AMM_VA_SIZE);
 	}
 	if (multimap_va_start != nullptr) {
 		AprShared::WriteGuest(reinterpret_cast<uint64_t>(multimap_va_start),
-		                      AMM_VA_START + AMM_VA_SIZE / 2u);
+		                      amm_base + AMM_VA_SIZE / 2u);
 	}
 	if (multimap_va_end != nullptr) {
 		AprShared::WriteGuest(reinterpret_cast<uint64_t>(multimap_va_end),
-		                      AMM_VA_START + AMM_VA_SIZE);
+		                      amm_base + AMM_VA_SIZE);
 	}
 }
 

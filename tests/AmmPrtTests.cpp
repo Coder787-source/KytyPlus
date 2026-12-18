@@ -1,4 +1,5 @@
 #include "common/emulatorConfig.h"
+#include "common/file.h"
 #include "common/logging/log.h"
 #include "common/subsystems.h"
 #include "common/threads.h"
@@ -10,11 +11,14 @@
 #include "graphics/guest_gpu/pm4.h"
 #include "libs/errno.h"
 #include "loader/symbolDatabase.h"
+#include "loader/systemContent.h"
 
 #include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
+#include <filesystem>
+#include <string_view>
 
 namespace Libs {
 void InitUserService_1(Loader::SymbolDatabase* symbols);
@@ -43,7 +47,9 @@ struct Result {
 };
 }
 
-int main() {
+int main(int argc, char** argv) {
+	const bool gta_vi_window = argc == 2 && std::string_view(argv[1]) == "--gta-vi-window";
+	Check(argc == 1 || gta_vi_window, "unexpected test argument");
 	using namespace Libs::LibKernel;
 	using namespace Libs::LibKernel::Memory;
 	Common::InitializeThreads();
@@ -53,11 +59,32 @@ int main() {
 	options.printf_direction = Config::LogDirection::Silent;
 	Config::Load(options);
 	subsystems.Initialize<Log::Lifecycle>();
+	if (gta_vi_window) {
+		const auto path = std::filesystem::temp_directory_path() /
+		                  ("kyty_gta_vi_amm_" + std::to_string(reinterpret_cast<uintptr_t>(&subsystems)) + ".json");
+		constexpr char json[] = R"({"titleId":"PPSA38500"})";
+		Common::File file;
+		Check(file.Create(path), "create GTA VI metadata fixture");
+		uint32_t written = 0;
+		file.Write(json, sizeof(json) - 1, &written);
+		file.Close();
+		Check(written == sizeof(json) - 1, "write GTA VI metadata fixture");
+		Loader::SystemContentLoadParamSfo(path);
+		Check(Common::File::DeleteFile(path), "delete GTA VI metadata fixture");
+	}
 	SetFlexibleMemorySize(3072ull * 1024 * 1024);
 	subsystems.Initialize<Lifecycle>();
 
 	Loader::SymbolDatabase symbols;
 	Libs::LibAmpr::InitAmpr_1(&symbols);
+	const auto ranges = Find<void (KYTY_SYSV_ABI*)(uint64_t*, uint64_t*, uint64_t*, uint64_t*)>(
+	    symbols, "wkQR9+xTFKY");
+	uint64_t va_start = 0, va_end = 0, multi_start = 0, multi_end = 0;
+	ranges(&va_start, &va_end, &multi_start, &multi_end);
+	const auto expected_base = gta_vi_window ? kAmmWindowBase - kAmmWindowSize : kAmmWindowBase;
+	Check(va_start == expected_base && va_end == expected_base + kAmmWindowSize &&
+	      multi_start == expected_base + kAmmWindowSize / 2 && multi_end == va_end,
+	      "AMM window and multimap range");
 	using Unary = int (KYTY_SYSV_ABI*)(void*);
 	const auto construct = Find<Unary>(symbols, "8aI7R7WaOlc");
 	const auto reset = Find<Unary>(symbols, "baQO9ez2gL4");
@@ -76,7 +103,7 @@ int main() {
 	const auto wait = Find<int (KYTY_SYSV_ABI*)(uint32_t)>(symbols, "HXymib4T8gc");
 
 	constexpr uint64_t page = 0x4000;
-	constexpr uint64_t base = kAmmWindowBase + 0x24000000;
+	const uint64_t base = va_start + 0x24000000;
 	constexpr int type = 11;
 	constexpr int prot = 0x32;
 	std::array<uint64_t, 3> header {};
@@ -95,6 +122,67 @@ int main() {
 		Check(wait(id) == 0, "wait");
 		return result;
 	};
+	if (gta_vi_window) {
+		// Model the reported direct AMM map at default window + 16 GiB,
+		// then the later 13 MiB fixed no-overwrite CPU reservation.
+		constexpr uint64_t fixed_cpu = 0xf000000000ull;
+		constexpr uint64_t fixed_startup = 0xfa00000000ull;
+		constexpr uint64_t streaming_size = 0x19000000;
+		constexpr uint64_t reserve_size = 0xd00000;
+		constexpr int reserve_flags = 0x00400090;
+		const uint64_t streaming_va = va_start + (fixed_cpu - kAmmWindowBase);
+		Check(streaming_va + streaming_size <= va_end && va_end <= fixed_cpu,
+		      "streaming and fixed CPU regions do not overlap");
+		void* startup = reinterpret_cast<void*>(fixed_startup);
+		Check(KernelReserveVirtualRange(&startup, 0x1400000, reserve_flags, 0x10000) == 0,
+		      "reserve original 20 MiB startup range");
+		int64_t streaming_pa = -1;
+		Check(donate(0, KernelGetDirectMemorySize(), streaming_size, 0x200000, 0, &streaming_pa) == 0,
+		      "donate direct streaming backing");
+		const auto map_direct = Find<int (KYTY_SYSV_ABI*)(void*, uint64_t, uint64_t, uint64_t, int32_t, int32_t)>(
+		    symbols, "8TBE+9XCZbI");
+		Check(map_direct(h, streaming_va, streaming_pa, streaming_size, 0, 0x33) == 0 &&
+		      run().result == 0, "execute original-size AMM streaming map");
+		auto* streaming_word = reinterpret_cast<volatile uint64_t*>(streaming_va);
+		auto* streaming_end_word = reinterpret_cast<volatile uint64_t*>(streaming_va + streaming_size - page);
+		*streaming_word = 0xaacccaa5;
+		*streaming_end_word = 0x55444332;
+
+		void* fixed = reinterpret_cast<void*>(fixed_cpu);
+		Check(KernelReserveVirtualRange(&fixed, reserve_size, reserve_flags, 0x10000) == 0 &&
+		      reinterpret_cast<uint64_t>(fixed) == fixed_cpu, "reported reservation succeeds");
+		void* overlap = fixed;
+		Check(KernelReserveVirtualRange(&overlap, page, reserve_flags, page) == KERNEL_ERROR_ENOMEM,
+		      "NO_OVERWRITE still rejects overlapping reservations");
+		int64_t cpu_pa = -1;
+		Check(KernelAllocateDirectMemory(0, KernelGetDirectMemorySize(), reserve_size, 0x10000, 11,
+		                                 &cpu_pa) == 0, "allocate independent CPU backing");
+		Check(KernelMapDirectMemory(&fixed, reserve_size, 3, 0x00400010, cpu_pa, 0x10000) == 0,
+		      "map the fixed CPU reservation");
+		*reinterpret_cast<volatile uint64_t*>(fixed_cpu) = 0x1234;
+		Check(*streaming_word == 0xaacccaa5 && *streaming_end_word == 0x55444332,
+		      "fixed CPU map preserves both ends of the existing AMM allocation");
+		VirtualQueryInfo info {};
+		Check(KernelVirtualQuery(reinterpret_cast<void*>(streaming_va), 0, &info, sizeof(info)) == 0 &&
+		      info.is_direct && info.is_committed, "streaming allocation remains committed");
+		void* hint = reinterpret_cast<void*>(va_start);
+		Check(KernelReserveVirtualRange(&hint, page, 0, page) == 0 &&
+		      reinterpret_cast<uint64_t>(hint) < va_start, "ordinary hint avoids relocated AMM window");
+		Check(KernelMunmap(reinterpret_cast<uint64_t>(hint), page) == 0, "remove ordinary reservation");
+		Check(reset(h) == 0 && map(h, va_start, page) == 0 && run().result == 0,
+		      "PRT accepts the relocated AMM window");
+		Check(reset(h) == 0 && unmap(h, va_start, page) == 0 && run().result == 0,
+		      "unmap relocated PRT");
+		Check(reset(h) == 0 && unmap(h, streaming_va, streaming_size) == 0 && run().result == 0,
+		      "unmap streaming range");
+		Check(KernelReleaseDirectMemory(streaming_pa, streaming_size) == 0, "release streaming backing");
+		Check(KernelMunmap(fixed_cpu, reserve_size) == 0 &&
+		      KernelReleaseDirectMemory(cpu_pa, reserve_size) == 0, "release fixed CPU backing");
+		Check(KernelMunmap(fixed_startup, 0x1400000) == 0, "release startup reservation");
+		Check(destroy(h) == 0, "destroy GTA VI command buffer");
+		std::puts("GTA VI AMM/fixed-reservation regression passed");
+		return 0;
+	}
 	Check(map(h, base+1, page) == KERNEL_ERROR_EINVAL &&
 	      map(h, base, 0) == KERNEL_ERROR_EINVAL &&
 	      map(h, kAmmWindowBase-page, 2*page) == KERNEL_ERROR_EINVAL, "reject invalid PRT range");

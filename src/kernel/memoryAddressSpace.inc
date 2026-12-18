@@ -12,10 +12,10 @@ static constexpr uint64_t HOST_SYSTEM_RESERVED_MAX = 0x0fffffffffull;
 static constexpr uint64_t HOST_USER_MIN            = 0x1000000000ull;
 #endif
 static constexpr uint64_t HOST_USER_MAX = GUEST_ADDRESS_SPACE_END - 1u;
-// End of the user range that ordinary mappings search: the AMM window above it is left to the
-// AMM map commands (kAmmWindowBase).
-static constexpr uint64_t HOST_USER_ALLOC_END = kAmmWindowBase;
-static_assert(kAmmWindowBase > HOST_USER_MIN && kAmmWindowBase + kAmmWindowSize == HOST_USER_MAX + 1u);
+// Ordinary mappings search below GetAmmWindowBase(); the window above that
+// limit is left to fixed mappings, including AMM map commands.
+static_assert(kAmmWindowBase - kAmmWindowSize > HOST_USER_MIN &&
+              kAmmWindowBase + kAmmWindowSize == HOST_USER_MAX + 1u);
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 // KYTY_READ_GUARD (default off; chenxiao07/KytyPS5 f53b4497a, 8de5e4024, 90c42c900, ee79829f0,
@@ -1609,15 +1609,16 @@ public:
 		}
 		alignment = std::max<uint64_t>(alignment != 0 ? alignment : PageSize(), PageSize());
 		std::lock_guard lock(m_mutex);
-		if (search_addr != 0 && search_addr < HOST_USER_ALLOC_END) {
-			return FindFreeAlignedUnlocked(search_addr, HOST_USER_ALLOC_END, size, alignment);
+		const auto alloc_end = GetAmmWindowBase();
+		if (search_addr != 0 && search_addr < alloc_end) {
+			return FindFreeAlignedUnlocked(search_addr, alloc_end, size, alignment);
 		}
-		// No hint, or one at or above the AMM window (HOST_USER_ALLOC_END): the default search, as
+		// No hint, or one at or above the AMM window: the default search, as
 		// FindGuestFreeRange falls back for such a hint.
 		auto addr = FindFreeAlignedUnlocked(HOST_SYSTEM_MANAGED_MIN, HOST_SYSTEM_MANAGED_MAX + 1u,
 		                                    size, alignment);
 		return addr != 0 ? addr
-		                 : FindFreeAlignedUnlocked(HOST_USER_MIN, HOST_USER_ALLOC_END, size, alignment);
+		                 : FindFreeAlignedUnlocked(HOST_USER_MIN, alloc_end, size, alignment);
 	}
 
 	uint64_t FindFreeAligned(uint64_t search_start, uint64_t search_end, uint64_t size,

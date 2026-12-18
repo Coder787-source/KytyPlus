@@ -759,7 +759,7 @@ void NoteQueue(uint32_t queue, uint64_t submission, const char* state, uint64_t 
 }
 void NoteQueueWait(uint32_t queue, const char* kind, uint64_t address, uint64_t expected,
                    uint64_t observed, uint64_t mask, uint64_t compare, uint64_t size) {
-	CompileWatch::NoteQueueWait(queue, kind, address);
+	CompileWatch::NoteQueueWait(queue, kind, address, expected, observed, mask, compare, size);
 	if (Enabled() && queue < MaxQueues)
 		Store(g_queues[queue].wait, kind, {address, expected, observed, mask, compare, size});
 }
