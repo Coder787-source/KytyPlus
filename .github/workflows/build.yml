@@ -11,7 +11,7 @@ env:
   KYTY_BUILD_REPOSITORY: ${{ github.repository }}
   # One-shot automatic release from main. Later versions require a new opt-in.
   # A pushed vN.M tag remains an explicit release request.
-  KYTY_PUBLISH_RELEASE: ''
+  KYTY_PUBLISH_RELEASE: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Publish v8.0 from verified candidate' && 'v8.0' || '' }}
   # Complete the existing v7.4 release without replacing its tested Windows binary.
   KYTY_COMPLETE_PLATFORMS: 'v7.4'
 
