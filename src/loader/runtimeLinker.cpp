@@ -2164,7 +2164,7 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 	const bool patch_guest_instructions =
 	    protect_memory_faults || emulate_amd || tsc_multiplier != 0;
 
-	constexpr uint64_t INSTRUCTION_TRAMPOLINE_SIZE = 8u * 1024u * 1024u;
+	constexpr uint64_t INSTRUCTION_TRAMPOLINE_SIZE = 64u * 1024u * 1024u;
 	if (patch_guest_instructions) {
 		EXIT_IF(INSTRUCTION_TRAMPOLINE_SIZE > UINT64_MAX - program->mapped_size);
 		program->mapped_size += INSTRUCTION_TRAMPOLINE_SIZE;
