@@ -1795,7 +1795,8 @@ void CheckAmprWriteAddressRecordSizes(Loader::SymbolDatabase &symbols, uint32_t 
 // buffer whose wait is not satisfied returns from submit, holds back the later buffers of its
 // priority (a read behind it must not land early), lets other priorities complete, and waits as
 // long as the value takes (well past the old 1 s give-up), then runs the read and completes.
-void CheckAmprAsyncOrdering(Loader::SymbolDatabase &symbols, uint32_t file_id) {
+void CheckAmprAsyncOrdering(Loader::SymbolDatabase &symbols, uint32_t file_id,
+                            bool counter_only = false) {
   Libs::LibAmpr::InitAmpr_1(&symbols);
   const auto find = [&](const char *nid) {
     const auto *symbol = symbols.FindByNid(nid, Loader::SymbolType::Func);
@@ -1831,75 +1832,130 @@ void CheckAmprAsyncOrdering(Loader::SymbolDatabase &symbols, uint32_t file_id) {
     std::array<uint64_t, 5> header {};
     std::array<uint32_t, 256> data {};
   };
-  // Verify both native exports and exact-capacity recording, including invalid inputs.
-  for (const auto [value, size] : {std::pair{uint64_t{0}, 8}, std::pair{uint64_t{1}, 12},
-                                   std::pair{uint64_t{UINT32_MAX}, 12},
-                                   std::pair{uint64_t{1} << 32, 16}}) {
-    Buffer probe;
-    auto *header = probe.header.data();
-    uint64_t fence = 0;
-    Check(construct(header) == OK &&
-              construct_apr(header, &probe.header[3], &probe.header[4]) == OK &&
-              set_buffer(header, probe.data.data(), size) == OK,
-          "initialize exact-capacity wait command");
-    Check(measure_wait(&fence, value, 6, 1) == size &&
-              measure_wait_alias(&fence, value, 0, 0) == size &&
-              wait_address(header, &fence, value, 0, 0) == OK &&
-              offset(header) == static_cast<uint64_t>(size),
-          "wait on address must fit its measured command size");
-    const auto invalid = Libs::LibKernel::KERNEL_ERROR_EINVAL;
-    auto *misaligned = reinterpret_cast<uint64_t *>(reinterpret_cast<char *>(&fence) + 4);
-    Check(measure_wait(misaligned, value, 0, 0) == invalid &&
-              measure_wait(&fence, value, 7, 0) == invalid &&
-              measure_wait(&fence, value, 0, 2) == invalid &&
-              wait_address(header, &fence, value, 0, 2) == invalid,
-          "reject invalid wait address and flags");
-    destroy(header);
+  if (!counter_only) {
+    // Verify both native exports and exact-capacity recording, including invalid inputs.
+    for (const auto [value, size] : {std::pair{uint64_t{0}, 8}, std::pair{uint64_t{1}, 12},
+                                     std::pair{uint64_t{UINT32_MAX}, 12},
+                                     std::pair{uint64_t{1} << 32, 16}}) {
+      Buffer probe;
+      auto *header = probe.header.data();
+      uint64_t fence = 0;
+      Check(construct(header) == OK &&
+                construct_apr(header, &probe.header[3], &probe.header[4]) == OK &&
+                set_buffer(header, probe.data.data(), size) == OK,
+            "initialize exact-capacity wait command");
+      Check(measure_wait(&fence, value, 6, 1) == size &&
+                measure_wait_alias(&fence, value, 0, 0) == size &&
+                wait_address(header, &fence, value, 0, 0) == OK &&
+                offset(header) == static_cast<uint64_t>(size),
+            "wait on address must fit its measured command size");
+      const auto invalid = Libs::LibKernel::KERNEL_ERROR_EINVAL;
+      auto *misaligned = reinterpret_cast<uint64_t *>(reinterpret_cast<char *>(&fence) + 4);
+      Check(measure_wait(misaligned, value, 0, 0) == invalid &&
+                measure_wait(&fence, value, 7, 0) == invalid &&
+                measure_wait(&fence, value, 0, 2) == invalid &&
+                wait_address(header, &fence, value, 0, 2) == invalid,
+            "reject invalid wait address and flags");
+      destroy(header);
+    }
+    std::array<Buffer, 3> buffers;
+    for (auto &buffer : buffers) {
+      construct(buffer.header.data());
+      construct_apr(buffer.header.data(), &buffer.header[3], &buffer.header[4]);
+      Check(set_buffer(buffer.header.data(), buffer.data.data(), sizeof(Buffer::data)) == OK,
+            "initialize APR command buffer");
+    }
+    // The ticket the guest's streamer waits for (compare 1: greater than), stored by a CPU thread.
+    volatile uint64_t ticket = 0x4000000000002d4dull;
+    constexpr uint64_t Reference = 0x4000000000002e9full;
+    uint64_t blocked_done = 0, read_done = 0, lower_done = 0;
+    std::array<char, 3> output {};
+    std::array<Result, 3> results {{{1234, 5678}, {1234, 5678}, {1234, 5678}}};
+    std::array<uint32_t, 3> ids {};
+    auto *blocked = buffers[0].header.data();
+    auto *reader = buffers[1].header.data();
+    auto *lower = buffers[2].header.data();
+    Check(wait_address(blocked, &ticket, Reference, 1, 0) == OK &&
+              write_address(blocked, &blocked_done, 1) == OK &&
+              read_file(reader, reinterpret_cast<uint64_t>(&buffers[1].header[3]),
+                        reinterpret_cast<uint64_t>(&buffers[1].header[4]), file_id,
+                        output.data(), output.size(), 0) == OK &&
+              write_address(reader, &read_done, 2) == OK &&
+              write_address(lower, &lower_done, 3) == OK,
+          "build a blocked buffer, a read behind it and another priority's buffer");
+    Check(submit_apr(blocked, 3, &results[0], &ids[0]) == OK &&
+              submit_apr(reader, 3, &results[1], &ids[1]) == OK &&
+              submit_apr(lower, 4, &results[2], &ids[2]) == OK && wait_apr(ids[2]) == OK,
+          "submits return while a wait is unsatisfied; another priority completes");
+    Check(lower_done == 3 && blocked_done == 0 && read_done == 0 &&
+              output == std::array<char, 3>{} && results[0].result == 1234 &&
+              results[1].result == 1234,
+          "the unsatisfied wait holds back the later buffer of its priority");
+    // Longer than the old 1 s give-up: the buffers must still be waiting.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    Check(blocked_done == 0 && read_done == 0 && output == std::array<char, 3>{},
+          "the engine keeps waiting past one second instead of running the read early");
+    ticket = Reference + 1;
+    Check(wait_apr(ids[0]) == OK && wait_apr(ids[1]) == OK,
+          "the CPU store releases the waiting buffers");
+    Check(blocked_done == 1 && read_done == 2 && std::memcmp(output.data(), "APR", 3) == 0 &&
+              results[0].result == OK && results[1].result == OK,
+          "the read lands only after the wait, and both results complete");
+    for (auto &buffer : buffers) {
+      destroy(buffer.header.data());
+    }
   }
-  std::array<Buffer, 3> buffers;
-  for (auto &buffer : buffers) {
-    construct(buffer.header.data());
-    construct_apr(buffer.header.data(), &buffer.header[3], &buffer.header[4]);
-    Check(set_buffer(buffer.header.data(), buffer.data.data(), sizeof(Buffer::data)) == OK,
-          "initialize APR command buffer");
+
+  // GTA VI's third loading phase waited for these 32-bit counters to become >0.
+  // An unsatisfied record must not publish its own completion or let its queue's
+  // read land, even past the legacy one-second synchronous deadline.
+  using WaitCounter = int (KYTY_SYSV_ABI *)(void *, uint8_t, uint8_t, uint64_t,
+                                           uint8_t, uint8_t, uint64_t, uint8_t);
+  using WriteCounter = int (KYTY_SYSV_ABI *)(void *, uint8_t, uint8_t, uint64_t,
+                                            uint8_t, uint32_t);
+  const auto wait_counter = reinterpret_cast<WaitCounter>(find("cQb8Zr8Q0Y0"));
+  const auto write_counter = reinterpret_cast<WriteCounter>(find("jK+yuYCI7MA"));
+  std::array<Buffer, 4> gta_buffers;
+  for (auto &buffer : gta_buffers) {
+    auto *hdr = buffer.header.data();
+    Check(construct(hdr) == OK &&
+              construct_apr(hdr, &buffer.header[3], &buffer.header[4]) == OK &&
+              set_buffer(hdr, buffer.data.data(), sizeof(Buffer::data)) == OK,
+          "initialize GTA VI counter regression command buffer");
   }
-  // The ticket the guest's streamer waits for (compare 1: greater than), stored by a CPU thread.
-  volatile uint64_t ticket = 0x4000000000002d4dull;
-  constexpr uint64_t Reference = 0x4000000000002e9full;
-  uint64_t blocked_done = 0, read_done = 0, lower_done = 0;
-  std::array<char, 3> output {};
-  std::array<Result, 3> results {{{1234, 5678}, {1234, 5678}, {1234, 5678}}};
-  std::array<uint32_t, 3> ids {};
-  auto *blocked = buffers[0].header.data();
-  auto *reader = buffers[1].header.data();
-  auto *lower = buffers[2].header.data();
-  Check(wait_address(blocked, &ticket, Reference, 1, 0) == OK &&
-            write_address(blocked, &blocked_done, 1) == OK &&
-            read_file(reader, reinterpret_cast<uint64_t>(&buffers[1].header[3]),
-                      reinterpret_cast<uint64_t>(&buffers[1].header[4]), file_id,
-                      output.data(), output.size(), 0) == OK &&
-            write_address(reader, &read_done, 2) == OK &&
-            write_address(lower, &lower_done, 3) == OK,
-        "build a blocked buffer, a read behind it and another priority's buffer");
-  Check(submit_apr(blocked, 3, &results[0], &ids[0]) == OK &&
-            submit_apr(reader, 3, &results[1], &ids[1]) == OK &&
-            submit_apr(lower, 4, &results[2], &ids[2]) == OK && wait_apr(ids[2]) == OK,
-        "submits return while a wait is unsatisfied; another priority completes");
-  Check(lower_done == 3 && blocked_done == 0 && read_done == 0 &&
-            output == std::array<char, 3>{} && results[0].result == 1234 &&
-            results[1].result == 1234,
-        "the unsatisfied wait holds back the later buffer of its priority");
-  // Longer than the old 1 s give-up: the buffers must still be waiting.
+  auto *counter_consumer = gta_buffers[0].header.data();
+  auto *counter_reader = gta_buffers[1].header.data();
+  auto *producer15 = gta_buffers[2].header.data();
+  auto *producer17 = gta_buffers[3].header.data();
+  uint64_t counter_done = 0;
+  std::array<char, 3> counter_output {};
+  Result counter_result{1234, 5678}, reader_result{1234, 5678};
+  std::array<uint32_t, 4> counter_ids {};
+  Check(wait_counter(counter_consumer, 15, 1, 0, 1, 0, 0, 0) == OK &&
+            wait_counter(counter_consumer, 17, 1, 0, 1, 0, 0, 0) == OK &&
+            write_address(counter_consumer, &counter_done, 1) == OK &&
+            read_file(counter_reader, reinterpret_cast<uint64_t>(&gta_buffers[1].header[3]),
+                      reinterpret_cast<uint64_t>(&gta_buffers[1].header[4]), file_id,
+                      counter_output.data(), counter_output.size(), 0) == OK &&
+            write_counter(producer15, 15, 1, 1, 0, 0) == OK &&
+            write_counter(producer17, 17, 1, 1, 0, 0) == OK,
+        "record the two GTA VI counter waits, their producers, and an ordered read");
+  Check(submit_apr(counter_consumer, 3, &counter_result, &counter_ids[0]) == OK &&
+            submit_apr(counter_reader, 3, &reader_result, &counter_ids[1]) == OK &&
+            submit_apr(producer15, 4, nullptr, &counter_ids[2]) == OK &&
+            wait_apr(counter_ids[2]) == OK,
+        "a different priority can produce counter 15 before counter 17");
   std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-  Check(blocked_done == 0 && read_done == 0 && output == std::array<char, 3>{},
-        "the engine keeps waiting past one second instead of running the read early");
-  ticket = Reference + 1;
-  Check(wait_apr(ids[0]) == OK && wait_apr(ids[1]) == OK,
-        "the CPU store releases the waiting buffers");
-  Check(blocked_done == 1 && read_done == 2 && std::memcmp(output.data(), "APR", 3) == 0 &&
-            results[0].result == OK && results[1].result == OK,
-        "the read lands only after the wait, and both results complete");
-  for (auto &buffer : buffers) {
+  Check(counter_done == 0 && counter_output == std::array<char, 3>{} &&
+            counter_result.result == 1234 && reader_result.result == 1234,
+        "counter 17 prevents premature completion and same-priority read beyond one second");
+  Check(submit_apr(producer17, 4, nullptr, &counter_ids[3]) == OK &&
+            wait_apr(counter_ids[3]) == OK && wait_apr(counter_ids[0]) == OK &&
+            wait_apr(counter_ids[1]) == OK && counter_done == 1 &&
+            std::memcmp(counter_output.data(), "APR", 3) == 0 &&
+            counter_result.result == OK && reader_result.result == OK,
+        "the later producer releases both the consumer and ordered read");
+  for (auto &buffer : gta_buffers) {
     destroy(buffer.header.data());
   }
 }
@@ -2949,6 +3005,33 @@ int main(int argc, char** argv) {
     TestNpAuthEmulation();
     subsystems.Destroy();
     std::printf("KernelFileSystemTests: network cases passed\n");
+    return 0;
+  }
+
+  if (argc == 2 && std::string_view(argv[1]) == "--ampr-counter-only") {
+    TempDirectory temporary;
+    FileSystem::Initialize();
+    FileSystem::Mount(temporary.Path(), "/app0");
+    Common::File fixture;
+    Check(fixture.Create(temporary.Path() / "counter-fixture.dat"), "create AMPR counter fixture");
+    fixture.Write("APR", 3);
+    fixture.Close();
+    Loader::SymbolDatabase symbols;
+    Libs::LibKernelApr::InitLibKernel_1_Apr(&symbols);
+    const auto *symbol = symbols.FindByNid("w5fcCG+t31g", Loader::SymbolType::Func);
+    Check(symbol != nullptr, "APR resolve export for AMPR counter fixture");
+    using Resolve = int (KYTY_SYSV_ABI *)(const char *, const char *const *, uint32_t,
+                                        uint32_t *, uint64_t *, uint32_t *);
+    const auto resolve = reinterpret_cast<Resolve>(symbol->vaddr);
+    const char *file = "counter-fixture.dat";
+    uint32_t file_id = 0xffffffffu, error_index = 0xffffffffu;
+    Check(resolve("/app0/", &file, 1, &file_id, nullptr, &error_index) == OK &&
+              file_id != 0xffffffffu,
+          "resolve AMPR counter fixture");
+    CheckAmprAsyncOrdering(symbols, file_id, true);
+    FileSystem::Shutdown();
+    subsystems.Destroy();
+    std::puts("KernelFileSystemTests: GTA VI AMPR counter ordering passed");
     return 0;
   }
 

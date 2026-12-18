@@ -16,6 +16,7 @@
 #include "common/liveSwitch.h"
 #include "common/logging/log.h"
 #include "common/profiler.h"
+#include "common/skipInvalid.h"
 #include "common/spinGate.h"
 #include "common/stringUtils.h"
 #include "common/threads.h"
@@ -29,6 +30,7 @@
 #include "graphics/guest_gpu/pm4.h"
 #include "graphics/host_gpu/coherenceLog.h"
 #include "graphics/host_gpu/gpuTouchedPages.h"
+#include "graphics/host_gpu/hostMemory.h"
 #include "graphics/host_gpu/pageManager.h"
 #include "graphics/host_gpu/readFaultDiag.h"
 #include "graphics/host_gpu/watchRange.h"
@@ -5896,8 +5898,32 @@ CpSeq::Result CommandProcessor::ExecBranch(const CpSeq::BranchOp& op) {
 }
 
 const uint32_t* CommandProcessor::ReadRegisterPairs(uint64_t address, uint32_t num_regs) {
+	const auto bytes = static_cast<uint64_t>(num_regs) * 2u * sizeof(uint32_t);
+	// A page can be untouched by the GPU and still be uncommitted host reservation.
+	// Check the whole list before giving a guest address to a front, even for an 8-byte pair.
+	const bool readable = DrawPrep::RegisterIndirectRangeReadable(
+	    {address, bytes}, [](uint64_t begin, uint64_t size) {
+		    return LibKernel::Memory::VirtualRangesGeneration() != 0
+		               ? LibKernel::Memory::ClampRangeSizeQuiet(begin, size) == size
+		               : HostMemoryRangeIsReadable(begin, size);
+	    });
+	if (!readable) {
+		if (m_front_mode == FrontMode::Prefetch) {
+			StopPrefetch(Profiler::FrameEvent::CpSeqPrefetchStopRead);
+			return nullptr;
+		}
+		if (!Common::SkipInvalidEnabled()) {
+			EXIT("indirect register list is not committed: 0x%016" PRIx64 "+0x%" PRIx64,
+			     address, bytes);
+		}
+		static std::atomic_bool logged {false};
+		if (Common::LogOnce(logged)) {
+			LOGF("\t skipping uncommitted indirect register list: 0x%016" PRIx64 "+0x%" PRIx64 "\n",
+			     address, bytes);
+		}
+		return nullptr;
+	}
 	m_register_pairs.resize(static_cast<size_t>(num_regs) * 2u);
-	const auto bytes = static_cast<uint64_t>(m_register_pairs.size()) * sizeof(uint32_t);
 	if (m_front_mode == FrontMode::Thread) {
 		// The sequencer: the backing when the pages were never GPU-touched and no pending CP
 		// write covers them, else the resolver reads them in order.

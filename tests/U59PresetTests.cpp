@@ -192,6 +192,40 @@ void TestWolverinePreset() {
 	std::puts("U59PresetTests: Wolverine preset passed");
 }
 
+void TestGtaViPreset() {
+	const auto root = std::filesystem::temp_directory_path() /
+	                  ("kyty_gtavi_preset_tests_" + std::to_string(KYTY_TEST_PID));
+	const auto source = std::filesystem::path(KYTY_U59_PRESET_DIR);
+	const auto unset = [](const std::string&) { return false; };
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+	for (const auto& exe: {root / "flat", root / "KytyPlus.app" / "Contents" / "MacOS"}) {
+		const auto dir = exe.filename() == "flat" ? exe / "presets"
+		                                               : exe.parent_path() / "Resources" / "presets";
+		std::filesystem::create_directories(exe, ec);
+		Check(!ec, "executable test path");
+		std::filesystem::create_directories(dir, ec);
+		Check(!ec, "packaged GTA VI preset path");
+		const auto file = TitleFileName("PPSA38500");
+		std::filesystem::copy_file(source / file, dir / file, ec);
+		Check(!ec, "install GTA VI preset");
+		const auto gta = LoadGamePreset(exe, "PPSA38500", unset);
+		const auto env = EnvFrom(gta.entries);
+		Check(gta.status == Status::Loaded && env.values.size() == 1 &&
+		          env.values.at("KYTY_AMPR_ASYNC") == "1",
+		      "GTA VI enables only deferred AMPR in both package layouts");
+		const auto explicit_ampr = LoadGamePreset(exe, "PPSA38500", [](const std::string& key) {
+			return key == "KYTY_AMPR_ASYNC";
+		});
+		Check(!EnvFrom(explicit_ampr.entries).values.contains("KYTY_AMPR_ASYNC"),
+		      "GTA VI preserves an explicit AMPR setting");
+		Check(LoadGamePreset(exe, "PPSA38501", unset).status == Status::Missing,
+		      "unrelated title does not receive the GTA VI preset");
+	}
+	std::filesystem::remove_all(root, ec);
+	std::puts("U59PresetTests: GTA VI AMPR preset passed");
+}
+
 void TestAstroPresets() {
 	const auto root = std::filesystem::temp_directory_path() /
 	                  ("kyty_astro_tests_" + std::to_string(KYTY_TEST_PID));
@@ -382,6 +416,7 @@ int main(int argc, char** argv) {
 		return 0;
 	}
 	TestWolverinePreset();
+	TestGtaViPreset();
 	TestParse();
 	TestLoad();
 	TestLoadTitle();

@@ -2198,6 +2198,9 @@ KYTY_CP_OP_PARSER(CpOpIndirectCxRegs) {
 		EXIT("indirect CX registers have null address, num_regs = %" PRIu32 "\n", indirect_num_dw);
 	}
 	indirect_buffer = ReadIndirectRegisterPairs(cp, indirect_buffer, indirect_num_dw);
+	if (indirect_buffer == nullptr) {
+		return KYTY_PM4_LEN(cmd_id) - 1u;
+	}
 	if (IndirectRegisterListIsStale(indirect_buffer, indirect_num_dw, Pm4::CX_NUM, Pm4::CX_NOP, "CX")) {
 		return KYTY_PM4_LEN(cmd_id) - 1u;
 	}
@@ -2283,6 +2286,9 @@ KYTY_CP_OP_PARSER(CpOpIndirectShRegs) {
 	}
 	const auto indirect_address = reinterpret_cast<uint64_t>(indirect_buffer);
 	indirect_buffer = ReadIndirectRegisterPairs(cp, indirect_buffer, indirect_num_dw);
+	if (indirect_buffer == nullptr) {
+		return KYTY_PM4_LEN(cmd_id) - 1u;
+	}
 	if (IndirectRegisterListIsStale(indirect_buffer, indirect_num_dw, Pm4::SH_NUM, Pm4::SH_NOP, "SH")) {
 		return KYTY_PM4_LEN(cmd_id) - 1u;
 	}
@@ -2368,6 +2374,9 @@ KYTY_CP_OP_PARSER(CpOpIndirectUcRegs) {
 		EXIT("indirect UC registers have null address, num_regs = %" PRIu32 "\n", indirect_num_dw);
 	}
 	indirect_buffer = ReadIndirectRegisterPairs(cp, indirect_buffer, indirect_num_dw);
+	if (indirect_buffer == nullptr) {
+		return KYTY_PM4_LEN(cmd_id) - 1u;
+	}
 	if (IndirectRegisterListIsStale(indirect_buffer, indirect_num_dw, Pm4::UC_NUM, Pm4::UC_NOP, "UC")) {
 		return KYTY_PM4_LEN(cmd_id) - 1u;
 	}

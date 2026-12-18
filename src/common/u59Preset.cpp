@@ -108,7 +108,7 @@ LoadResult LoadGamePreset(const std::filesystem::path& executable_dir, std::stri
 		return result;
 	}
 	const bool astro = title_id == "PPSA01325" || title_id == "PPSA21564" || title_id == "PPSA21567";
-	if (!astro && title_id != "PPSA03671") {
+	if (!astro && title_id != "PPSA03671" && title_id != "PPSA38500") {
 		return result;
 	}
 	const auto root = executable_dir.filename() == "MacOS" && parent.filename() == "Contents"

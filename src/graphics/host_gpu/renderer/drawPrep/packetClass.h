@@ -114,6 +114,13 @@ struct RegisterIndirectRange {
 	return true;
 }
 
+template <typename Readable>
+[[nodiscard]] inline bool RegisterIndirectRangeReadable(const RegisterIndirectRange& range,
+                                                         Readable&& readable) {
+	return range.address != 0 && range.size != 0 && UINT64_MAX - range.address >= range.size &&
+	       readable(range.address, range.size);
+}
+
 [[nodiscard]] inline FenceKind ClassifyFence(uint32_t header) {
 	const auto opcode = (header >> 8u) & 0xffu;
 	switch (opcode) {

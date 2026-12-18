@@ -2473,6 +2473,36 @@ void TestSyncEpochPackets() {
 	      "an indirect call does not advance the epoch, a conditional branch on memory does");
 }
 
+void TestRegisterIndirectRangeReadable() {
+	using DrawPrep::RegisterIndirectPairs;
+	using DrawPrep::RegisterIndirectRange;
+	using DrawPrep::RegisterIndirectRangeReadable;
+	namespace Pm4 = Libs::Graphics::Pm4;
+
+	// Reconstruct WWE 2K26's attempted 8-byte indirect context read into an uncommitted span.
+	const std::array<uint32_t, 4> body {0x5a6a2200u, 0x1u, 0x80000000u, 1u};
+	RegisterIndirectRange range;
+	Check(RegisterIndirectPairs(KYTY_PM4(5, Pm4::IT_SET_CONTEXT_REG_INDIRECT, 0), body.data(), 5, range) &&
+	          range.address == 0x15a6a2200ull && range.size == 8u,
+	      "captured indirect context list did not decode");
+
+	const auto readable = [](uint64_t begin, uint64_t size) {
+		constexpr uint64_t valid_begin = 0x1000u;
+		constexpr uint64_t valid_end   = 0x2000u;
+		return valid_begin <= begin && begin < valid_end && size <= valid_end - begin;
+	};
+	Check(!RegisterIndirectRangeReadable(range, readable), "uncommitted register list accepted");
+	Check(RegisterIndirectRangeReadable({0x1ff8u, 8u}, readable),
+	      "committed register list rejected");
+	Check(!RegisterIndirectRangeReadable({0x1ffcu, 8u}, readable),
+	      "register list crossed an unreadable boundary");
+	const auto accept = [](uint64_t, uint64_t) { return true; };
+	Check(!RegisterIndirectRangeReadable({UINT64_MAX - 3u, 8u}, accept),
+	      "wrapping register list accepted");
+	Check(!RegisterIndirectRangeReadable({0u, 8u}, accept), "null register list accepted");
+	Check(!RegisterIndirectRangeReadable({0x1000u, 0u}, accept), "empty register list accepted");
+}
+
 void TestRegisterIndirectPairs() {
 	using DrawPrep::RegisterIndirectPairs;
 	using DrawPrep::RegisterIndirectRange;
@@ -2638,6 +2668,7 @@ int main(int argc, char** argv) {
 	TestFenceKinds();
 	TestSyncEpochPackets();
 	TestRegisterIndirectPairs();
+	TestRegisterIndirectRangeReadable();
 	TestWindowSingleThread();
 	TestWindowConcurrent(4, 8, 200000);  // tiny window: constant wrap-around and races
 	TestWindowConcurrent(32, 6, 200000); // the default shape
