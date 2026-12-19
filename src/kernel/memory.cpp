@@ -5105,6 +5105,7 @@ static int MapDirectMemory(void** addr, size_t len, int prot, int flags,
 
 	MapGpuRange(out_addr, len);
 	Libs::Graphics::WatchRange::Note("map direct memory", out_addr, len);
+	Libs::Graphics::WatchRange::NoteMapContents(out_addr, len);
 
 	if (g_alloc_callback != nullptr) {
 		g_alloc_callback(out_addr, len);

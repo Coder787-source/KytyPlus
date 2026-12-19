@@ -20,6 +20,11 @@ void NoteAprCopy(uint64_t address, const uint8_t* source, uint64_t size,
                  uint32_t file_id, uint64_t file_offset, uint64_t submit_seq);
 // Logs `what` when [address, address + size) overlaps a watched range.
 void Note(const char* what, uint64_t address, uint64_t size);
+// Diagnostic only: right after a direct-memory map of [address, address + size), logs the eight bytes
+// the new backing holds at the start of each watched range inside it (at most 64 lines). Zero means the
+// remapped pages were clean; file or other data means they were recycled, so a later APR copy is not
+// what put it there. Reads through TryReadBacking, never a raw guest pointer.
+void NoteMapContents(uint64_t address, uint64_t size);
 // The GPU operation being recorded (GPU thread): kind ("CS", "draw") and the shader hash.
 void SetCurrentOp(const char* kind, uint64_t shader_hash) noexcept;
 // The last SetCurrentOp (tracked with KYTY_WATCH_RANGE or KYTY_CP_FAULT_WRITERS=1).

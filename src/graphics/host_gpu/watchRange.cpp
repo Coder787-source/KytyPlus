@@ -2,6 +2,7 @@
 #include "common/staticOnce.h"
 
 #include "common/logging/log.h"
+#include "kernel/memory.h"
 
 #include <atomic>
 #include <cstdlib>
@@ -136,6 +137,27 @@ void Note(const char* what, uint64_t address, uint64_t size) {
 		    g_kind.load(std::memory_order_relaxed), g_hash.load(std::memory_order_relaxed),
 		    line + 1u == config.lines ? " (last line)" : ""));
 		return;
+	}
+}
+
+void NoteMapContents(uint64_t address, uint64_t size) {
+	const auto& config = Get();
+	if (config.ranges.empty() || size == 0 || size > UINT64_MAX - address) return;
+	static std::atomic<uint32_t> lines {0};
+	for (const auto& [begin, end]: config.ranges) {
+		const auto first = std::max(begin, address);
+		const auto last  = std::min(end, address + size);
+		if (first >= last || last - first < sizeof(uint64_t)) continue;
+		if (lines.fetch_add(1, std::memory_order_relaxed) >= 64) return;
+		uint64_t   word = 0;
+		const bool read = LibKernel::Memory::TryReadBacking(first, &word, sizeof(word));
+		Log::WriteToConsoleAndLog(
+		    read ? fmt::format("KYTY_WATCH_RANGE: map 0x{:x}+0x{:x} backing holds 0x{:016x} at 0x{:x} "
+		                       "right after the map\n",
+		                       address, size, word, first)
+		         : fmt::format("KYTY_WATCH_RANGE: map 0x{:x}+0x{:x} backing at 0x{:x} was not readable "
+		                       "right after the map\n",
+		                       address, size, first));
 	}
 }
 
