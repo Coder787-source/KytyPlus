@@ -34,7 +34,7 @@ Each row records the latest available result for a game on one operating system 
 | Title | Title ID | OS | Status | Last tested (version) | Report |
 |---|---|---|---|---|---|
 | Astro Bot | PPSA21564 | macOS | Does not boot (M4 Pro; KosmicKrisp DMEM mapping failure, MoltenVK shaderCullDistance startup rejection). | v7.5 | [#30 update](https://github.com/Coder787-source/KytyPlus/issues/30#issuecomment-7771662597) |
-| Astro Bot | PPSA21564 | Windows | Ingame (playable-ish) (Windows 11, Radeon 780M, delta time; other levels untested). | v7.5 | [#32](https://github.com/Coder787-source/KytyPlus/issues/32) |
+| astro bot+ | PPSA21564 | Windows | Does not boot (Windows 10) | 7.9 | [#40](https://github.com/Coder787-source/KytyPlus/issues/40) |
 | Astro's Playroom | PPSA01325 | Windows | Does not boot (reported patch/launcher issue; no gameplay verified in this report). | v3.8 | [#13](https://github.com/Coder787-source/KytyPlus/issues/13) |
 | Crash Bandicoot 4: It's About Time | PPSA02433 | Windows | Ingame (broken) (intro cutscene chain plays end-to-end; gameplay starts but is broken - crashes or corrupt visuals; upstream v0.0.5.5 gets farther than KytyPlus - #88) | v3.8 | maintainer (Radeon 840M) + [#88](https://github.com/KytyPS5/KytyPS5/issues/88) |
 | Dead Cells | PPSA15554 | Windows | Playable | v4.1 | [#3](https://github.com/Coder787-source/KytyPlus/issues/3) |
