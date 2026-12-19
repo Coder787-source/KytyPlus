@@ -221,9 +221,18 @@ void TestAsyncStreamingPreset(const char* title_id) {
 		const auto gta = LoadGamePreset(exe, title_id, unset);
 		const auto env = EnvFrom(gta.entries);
 		const bool is_first_light = std::string_view(title_id) == "PPSA11386";
-		Check(gta.status == Status::Loaded && env.values.size() == (is_first_light ? 3u : 1u) &&
+		Check(gta.status == Status::Loaded && env.values.size() == (is_first_light ? 3u : 2u) &&
 		          env.values.at("KYTY_AMPR_ASYNC") == "1",
 		      "the title enables deferred AMPR in both package layouts");
+		if (!is_first_light) {
+			Check(env.values.at("KYTY_AMM_APR_ORDER") == "1",
+			      "GTA VI orders overlapping APR and AMM submissions in both package layouts");
+			const auto override_order = LoadGamePreset(exe, title_id, [](const std::string& key) {
+				return key == "KYTY_AMM_APR_ORDER";
+			});
+			Check(!EnvFrom(override_order.entries).values.contains("KYTY_AMM_APR_ORDER"),
+			      "GTA VI preserves the explicit streaming order override");
+		}
 		if (is_first_light) {
 			// First Light's story load skips runtime-descriptor shaders on v8.1.
 			// Use the real sampled-image path on supported devices.

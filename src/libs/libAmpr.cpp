@@ -33,6 +33,7 @@
 #include <memory>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <atomic>
@@ -877,6 +878,7 @@ struct CommandBufferState {
 	bool     buffer_validated = false;
 	// AMM submission order (AmmOrder), set when an AMM buffer is submitted.
 	uint64_t submit_seq       = 0;
+	uint64_t streaming_seq    = 0;
 	// Diagnostic identity only. Mutated under the existing command-buffer mutex;
 	// these values never participate in command execution or guest-visible state.
 	uint64_t diagnostic_generation = 0;
@@ -1943,6 +1945,97 @@ struct OrderedCommand {
 	size_t      index         = 0;
 };
 
+
+// Range-scoped ordering between the independent asynchronous APR and AMM queues.
+// Adapted from KytyPS5-Native's QueueOrder; only enabled by the GTA VI title preset.
+enum class StreamingKind { Read, Remap };
+struct StreamingRange {
+	uint64_t start, end;
+	size_t position;
+	StreamingKind kind;
+};
+class StreamingOrder {
+public:
+	uint64_t Register(std::vector<StreamingRange> ranges) {
+		if (ranges.empty()) return 0;
+		std::scoped_lock lock(m_mutex);
+		const auto seq = ++m_sequence;
+		m_pending.emplace(seq, Pending {std::move(ranges), 0});
+		return seq;
+	}
+
+	uint64_t Blocker(uint64_t seq, const StreamingRange& range) {
+		if (seq == 0) return 0;
+		std::scoped_lock lock(m_mutex);
+		const auto end = m_pending.lower_bound(seq);
+		for (auto it = m_pending.begin(); it != end; ++it) {
+			const auto& pending = it->second;
+			for (size_t i = pending.next; i < pending.ranges.size(); ++i) {
+				const auto& earlier = pending.ranges[i];
+				if (earlier.kind != range.kind && earlier.start < range.end &&
+				    range.start < earlier.end) return it->first;
+			}
+		}
+		return 0;
+	}
+
+	void Complete(uint64_t seq, size_t position) {
+		if (seq == 0) return;
+		std::scoped_lock lock(m_mutex);
+		auto it = m_pending.find(seq);
+		if (it == m_pending.end()) return;
+		auto& pending = it->second;
+		if (pending.ranges[pending.next].position == position &&
+		    ++pending.next == pending.ranges.size()) m_pending.erase(it);
+	}
+
+	void Finish(uint64_t seq) {
+		if (seq == 0) return;
+		std::scoped_lock lock(m_mutex);
+		m_pending.erase(seq);
+	}
+
+private:
+	struct Pending {
+		std::vector<StreamingRange> ranges;
+		size_t next;
+	};
+	std::mutex m_mutex;
+	uint64_t m_sequence = 0;
+	std::map<uint64_t, Pending> m_pending;
+};
+static StreamingOrder g_streaming_order;
+static std::mutex g_streaming_admission;
+
+static bool StreamingOrderEnabled() {
+	static const bool enabled = [] {
+		const auto* value = std::getenv("KYTY_AMM_APR_ORDER");
+		const bool on = value != nullptr && std::strcmp(value, "1") == 0;
+		if (on) LOGF("Kyty AMPR: overlapping APR/AMM order enabled (KYTY_AMM_APR_ORDER)\n");
+		return on;
+	}();
+	return enabled;
+}
+
+static std::optional<StreamingRange> StreamingRangeOf(const CommandBufferState& state,
+                                                       const OrderedCommand& entry, size_t position) {
+	uint64_t start = 0, size = 0;
+	auto kind = StreamingKind::Read;
+	if (entry.kind == CommandKind::ReadFile) {
+		const auto& read = state.read_file_commands[entry.index];
+		start = read.destination;
+		size = read.size;
+	} else if (entry.kind == CommandKind::AmmMap) {
+		const auto& map = state.amm_map_commands[entry.index];
+		start = map.va;
+		size = map.size;
+		kind = StreamingKind::Remap;
+	}
+	if (size == 0 || size > UINT64_MAX - start) return {};
+	return StreamingRange {start, start + size, position, kind};
+}
+
+
 // Whether a wait record would pass now; records that do not wait always pass.
 static bool SyncWaitSatisfiedNow(const CommandBufferState::SyncCommand& command) {
 	using Kind = CommandBufferState::SyncKind;
@@ -2018,6 +2111,13 @@ static int RunOrderedCommands(uint64_t command_buffer, const CommandBufferState&
                               Profiler::LoadingAprSubmission* diagnostic, size_t* blocked_at) {
 	for (size_t position = start; position < ordered.size(); ++position) {
 		const auto& entry = ordered[position];
+		if (blocked_at != nullptr && state.streaming_seq != 0) {
+			if (const auto range = StreamingRangeOf(state, entry, position);
+			    range && g_streaming_order.Blocker(state.streaming_seq, *range) != 0) {
+				*blocked_at = position; // ordered submissions always run asynchronously
+				return OK;
+			}
+		}
 		switch (entry.kind) {
 			case CommandKind::ReadFile: {
 				g_ampr_progress.fetch_add(1, std::memory_order_relaxed);
@@ -2166,6 +2266,7 @@ static int RunOrderedCommands(uint64_t command_buffer, const CommandBufferState&
 				}
 			} break;
 		}
+		g_streaming_order.Complete(state.streaming_seq, position);
 		Profiler::CountLoadingEvent(Profiler::LoadingEvent::AprRecordsCompleted);
 	}
 
@@ -2252,14 +2353,19 @@ static void EngineThread(AmprEngineQueue* engine, const char* name) {
 					lock.lock();
 					continue;
 				}
-				// AMPR_ENGINE_WAIT_CAP: run the blocked record as a bounded synchronous wait.
+				// Preserve the old sync fallback; an overlapping read/map must fail, never be skipped.
 				const auto& entry = job.ordered[job.start];
-				LOGF("\tAMPR engine wait not satisfied after %lld s, continuing: cb=0x%016" PRIx64
+				LOGF("\tAMPR engine wait not satisfied after %lld s (%s): cb=0x%016" PRIx64
 				     " record=0x%" PRIx64 " priority=%zu\n",
 				     static_cast<long long>(
 				         std::chrono::duration_cast<std::chrono::seconds>(now - job.blocked_since).count()),
+				     entry.kind == CommandKind::Sync ? "legacy sync fallback" : "overlap dependency timed out",
 				     job.command_buffer, entry.record_offset, priority);
-				if (entry.kind == CommandKind::Sync) {
+				if (entry.kind != CommandKind::Sync) {
+					// Never report a file copy or mapping as completed if it did not execute.
+					execution_result = LibKernel::KERNEL_ERROR_ETIMEDOUT;
+					error_offset = static_cast<uint32_t>(entry.record_offset);
+				} else {
 					const auto result = ExecuteSyncCommand(job.command_buffer, job.state.sync_commands[entry.index]);
 					if (result != OK) {
 						execution_result = result;
@@ -2281,6 +2387,7 @@ static void EngineThread(AmprEngineQueue* engine, const char* name) {
 				job.progress_seen    = g_ampr_progress.load(std::memory_order_relaxed);
 			}
 			if (done) {
+				g_streaming_order.Finish(job.state.streaming_seq);
 				if (job.result != 0) {
 					AprShared::WriteResult(reinterpret_cast<void*>(job.result), execution_result,
 					                       error_offset);
@@ -2490,9 +2597,22 @@ static int ExecuteAprCommandBuffer(uint64_t command_buffer, int32_t* execution_r
 	std::sort(ordered.begin(), ordered.end(), [](const OrderedCommand& a, const OrderedCommand& b) {
 		return a.record_offset < b.record_offset;
 	});
-	if (async_enabled && !TryBeginInline(async->engine, async->priority)) {
-		DeferToEngine(*async, command_buffer, std::move(state), std::move(ordered), 0);
-		return finish(OK);
+	{
+		// Assign the shared ticket and admit the buffer in one critical section. Otherwise
+		// two same-priority submitters could register in one order and enqueue in another.
+		std::unique_lock admission(g_streaming_admission, std::defer_lock);
+		if (async_enabled && StreamingOrderEnabled()) {
+			admission.lock();
+			std::vector<StreamingRange> ranges;
+			for (size_t i = 0; i < ordered.size(); ++i) {
+				if (auto range = StreamingRangeOf(state, ordered[i], i)) ranges.push_back(*range);
+			}
+			state.streaming_seq = g_streaming_order.Register(std::move(ranges));
+		}
+		if (async_enabled && !TryBeginInline(async->engine, async->priority)) {
+			DeferToEngine(*async, command_buffer, std::move(state), std::move(ordered), 0);
+			return finish(OK);
+		}
 	}
 	// Ends the inline run on every path below (after its remainder, if any, was queued first).
 	struct InlineScope {
@@ -2569,6 +2689,8 @@ static int ExecuteAprCommandBuffer(uint64_t command_buffer, int32_t* execution_r
 	                   async_enabled ? &blocked_at : nullptr);
 	if (blocked_at != SIZE_MAX) {
 		DeferToEngine(*async, command_buffer, std::move(state), std::move(ordered), blocked_at, true);
+	} else {
+		g_streaming_order.Finish(state.streaming_seq);
 	}
 	return finish(OK);
 }
