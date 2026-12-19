@@ -20,6 +20,7 @@
 #include "common/virtualMemory.h"
 #include "graphics/host_gpu/faultCost.h"
 #include "graphics/host_gpu/pageManager.h"
+#include "graphics/host_gpu/watchRange.h"
 #include "kernel/fileSystem.h"
 #include "kernel/memory.h"
 #include "kernel/pthread.h"
@@ -1028,6 +1029,21 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 		       "r12={:016x} r13={:016x} r14={:016x} r15={:016x}\n",
 		       info->rax, info->rbx, info->rcx, info->rdx, info->rsi, info->rdi, info->rbp, info->rsp,
 		       info->r8, info->r9, info->r10, info->r11, info->r12, info->r13, info->r14, info->r15);
+#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
+		if (info->type == Common::HostException::ExceptionType::AccessViolation &&
+		    info->access_violation_type == Common::HostException::AccessViolationType::Read &&
+		    Libs::Graphics::WatchRange::Covers(info->r8, sizeof(uint64_t))) {
+			uint64_t word = 0;
+			if (HangTrace::TryReadReadable(info->r8, &word, sizeof(word))) {
+				append("KYTY_WATCH_RANGE fault snapshot: [r8=0x{:016x}]=0x{:016x} rax=0x{:016x} ({})\n",
+				       info->r8, word, info->rax, word == info->rax ? "match" : "different");
+			} else {
+				append("KYTY_WATCH_RANGE fault snapshot: [r8=0x{:016x}] unreadable\n", info->r8);
+			}
+			append("KYTY_WATCH_RANGE r8 mapping:\n{}",
+			       Libs::LibKernel::Memory::DescribeAddressForCrash(info->r8));
+		}
+#endif
 		if (IsReadableRange(info->exception_address - 48, 96)) {
 			const auto* code = reinterpret_cast<const uint8_t*>(info->exception_address - 48);
 			append("code (pc-48 .. pc+48, fault at byte 48):");

@@ -58,6 +58,42 @@ bool Enabled() noexcept {
 	return !Get().ranges.empty();
 }
 
+bool Covers(uint64_t address, uint64_t size) noexcept {
+	if (size == 0) return false;
+	for (const auto& [begin, end]: Get().ranges) {
+		if (begin <= address && address < end && size <= end - address) return true;
+	}
+	return false;
+}
+
+void NoteAprCopy(uint64_t address, const uint8_t* source, uint64_t size,
+                 uint32_t file_id, uint64_t file_offset, uint64_t submit_seq) {
+	const auto& config = Get();
+	if (size == 0 || source == nullptr || size > UINT64_MAX - address) return;
+	const auto copy_end = address + size;
+	// Other range events cannot crowd APR provenance out of its independent quota.
+	static std::atomic<uint32_t> lines {0};
+	const auto limit = std::min(config.lines, 256u);
+	for (const auto& [begin, end]: config.ranges) {
+		const auto covered_begin = std::max(begin, address);
+		const auto covered_end = std::min(end, copy_end);
+		if (covered_begin >= covered_end) continue;
+		const auto line = lines.fetch_add(1, std::memory_order_relaxed);
+		if (line >= limit) return;
+		const auto offset = covered_begin - address;
+		const auto count = std::min(covered_end - covered_begin, uint64_t {8});
+		uint64_t word = 0;
+		for (uint64_t i = 0; i < count; ++i) {
+			word |= uint64_t {source[offset + i]} << (i * 8);
+		}
+		Log::WriteToConsoleAndLog(fmt::format(
+		    "KYTY_WATCH_RANGE APR copy complete: seq={} id=0x{:08x} source=0x{:x} "
+		    "destination=0x{:x}+0x{:x} watched=0x{:x} bytes={} le=0x{:016x}{}\n",
+		    submit_seq, file_id, file_offset + offset, address, size, covered_begin, count,
+		    word, line + 1 == limit ? " (last APR trace line)" : ""));
+	}
+}
+
 bool CpFaultWritersEnabled() noexcept {
 	static constexpr auto enabled_init = [] {
 		const char* value = std::getenv("KYTY_CP_FAULT_WRITERS");

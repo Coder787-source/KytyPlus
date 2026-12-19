@@ -12,6 +12,12 @@
 namespace Libs::Graphics::WatchRange {
 
 [[nodiscard]] bool Enabled() noexcept;
+// Is the complete non-empty span in one configured watch range?
+[[nodiscard]] bool Covers(uint64_t address, uint64_t size) noexcept;
+// Diagnostic only: log up to eight source bytes at the beginning of a watched APR
+// overlap. The bytes come from the read buffer, never by dereferencing a guest pointer.
+void NoteAprCopy(uint64_t address, const uint8_t* source, uint64_t size,
+                 uint32_t file_id, uint64_t file_offset, uint64_t submit_seq);
 // Logs `what` when [address, address + size) overlaps a watched range.
 void Note(const char* what, uint64_t address, uint64_t size);
 // The GPU operation being recorded (GPU thread): kind ("CS", "draw") and the shader hash.

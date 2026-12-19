@@ -3883,20 +3883,29 @@ uint32_t RenderExecutor::ResolveFlaggedKeys(BindlessHeap& heap, uint32_t budget,
 		const char* value = std::getenv("KYTY_BINDLESS_REQ_LOG");
 		return value != nullptr ? static_cast<uint32_t>(std::strtoul(value, nullptr, 10)) : 0u;
 	}();
-	if (req_log != 0 && !m_bindless_requests.empty()) {
-		static std::atomic<uint32_t> lines {0};
-		if (lines.fetch_add(1, std::memory_order_relaxed) < req_log) {
-			uint32_t unsettled = 0;
-			for (const auto key: m_bindless_requests) {
-				unsettled += key < heap.settled.size() && heap.settled[key] == 0 ? 1u : 0u;
+	struct RequestState {
+		uint32_t pending = 0;
+		uint32_t mapped = 0;
+		uint32_t placeholder = 0;
+	};
+	const auto summarize = [&] {
+		RequestState state;
+		for (const auto key: m_bindless_requests) {
+			if (heap.settled[key] == 0) {
+				++state.pending;
+			} else if (heap.slots[key] != 0) {
+				++state.mapped;
+			} else {
+				++state.placeholder;
 			}
-			LOGF("Bindless requests: frame=%" PRIu64 " heap 0x%" PRIx64 "+%u stride %u binding %u entries %u record %d "
-			     "runtime %d requested %zu unsettled %u first_key %u\n",
-			     BindlessFrame(), heap.base, heap.table_offset, heap.stride, heap.binding, heap.entries,
-			     heap.record_pointer != UINT32_MAX ? 1 : 0, heap.runtime ? 1 : 0, m_bindless_requests.size(),
-			     unsettled, m_bindless_requests.front());
 		}
-	}
+		return state;
+	};
+	static std::atomic<uint32_t> lines {0};
+	const bool trace = req_log != 0 && !m_bindless_requests.empty() &&
+	                   lines.fetch_add(1, std::memory_order_relaxed) < req_log;
+	const auto before = trace ? summarize() : RequestState {};
+	uint32_t attempted = 0;
 	for (const auto key: m_bindless_requests) {
 		if (heap.settled[key] != 0) {
 			continue;
@@ -3904,7 +3913,19 @@ uint32_t RenderExecutor::ResolveFlaggedKeys(BindlessHeap& heap, uint32_t budget,
 		if (resolved >= budget) {
 			break; // still pending: the next frame flags it again
 		}
+		attempted += trace ? 1u : 0u;
 		resolved += ResolveBindlessKey(heap, key) ? 1u : 0u;
+	}
+	if (trace) {
+		const auto after = summarize();
+		const auto first = m_bindless_requests.front();
+		LOGF("Bindless requests: frame=%" PRIu64 " heap 0x%" PRIx64 "+%u stride %u binding %u region %u entries %u "
+		     "record %d runtime %d requested %zu attempted %u resolved %u budget %u "
+		     "pending %u->%u mapped %u->%u placeholder %u->%u first_key %u host_slot 0x%x\n",
+		     BindlessFrame(), heap.base, heap.table_offset, heap.stride, heap.binding, heap.region, heap.entries,
+		     heap.record_pointer != UINT32_MAX ? 1 : 0, heap.runtime ? 1 : 0, m_bindless_requests.size(),
+		     attempted, resolved, budget, before.pending, after.pending, before.mapped, after.mapped,
+		     before.placeholder, after.placeholder, first, heap.slots[first]);
 	}
 	if (heap.record_pointer != UINT32_MAX) {
 		auto& flow = g_bindless_table_flow[heap.base];

@@ -7,6 +7,7 @@
 #include "common/logging/log.h"
 #include "common/profiler.h"
 #include "common/stringUtils.h"
+#include "graphics/host_gpu/watchRange.h"
 #include "kernel/eventQueue.h"
 #include "kernel/fileSystem.h"
 #include "kernel/memory.h"
@@ -1925,7 +1926,8 @@ static bool AppendAmmMapRecord(uint64_t                                 command_
 }
 
 static int ReadHostFileToGuest(const std::filesystem::path& host_path, uint64_t file_offset,
-                               uint64_t destination, uint64_t size, uint64_t* bytes_read);
+                               uint64_t destination, uint64_t size, uint64_t* bytes_read,
+                               uint32_t file_id, uint64_t submit_seq);
 
 enum class CommandKind {
 	ReadFile,
@@ -2038,7 +2040,8 @@ static int RunOrderedCommands(uint64_t command_buffer, const CommandBufferState&
 				}
 				uint64_t            bytes_read = 0;
 				auto result = ReadHostFileToGuest(host_path, command.file_offset,
-				                                  command.destination, command.size, &bytes_read);
+				                                  command.destination, command.size, &bytes_read,
+				                                  command.file_id, state.submit_seq);
 				if (diagnostic != nullptr) diagnostic->read_bytes += bytes_read;
 				if (HangTrace::Enabled()) {
 					char thread_name[64] = "(host)";
@@ -2724,7 +2727,8 @@ static bool WaitForAmmDestination(uint64_t destination, uint64_t size) {
 }
 
 static int ReadHostFileToGuest(const std::filesystem::path& host_path, uint64_t file_offset,
-                               uint64_t destination, uint64_t size, uint64_t* bytes_read) {
+                               uint64_t destination, uint64_t size, uint64_t* bytes_read,
+                               uint32_t file_id, uint64_t submit_seq) {
 	Profiler::ScopedLoadingOperation loading(Profiler::LoadingOperation::AprRead);
 	Profiler::CountLoadingEvent(Profiler::LoadingEvent::AprRequestedBytes, size);
 	KytyEvents::NoteFileRead(size);
@@ -2817,6 +2821,10 @@ static int ReadHostFileToGuest(const std::filesystem::path& host_path, uint64_t 
 			Profiler::ScopedLoadingOperation guest_copy(Profiler::LoadingOperation::AprGuestCopy);
 			HangWatchdog::Scope copy("ampr-guest-copy", destination + *bytes_read, read);
 			std::memcpy(reinterpret_cast<void*>(destination + *bytes_read), buffer.data(), read);
+		}
+		if (Graphics::WatchRange::Enabled()) {
+			Graphics::WatchRange::NoteAprCopy(destination + *bytes_read, buffer.data(), read,
+			                                  file_id, file_offset + *bytes_read, submit_seq);
 		}
 		Profiler::CountLoadingEvent(Profiler::LoadingEvent::AprGuestCopiedBytes, read);
 		*bytes_read += read;
