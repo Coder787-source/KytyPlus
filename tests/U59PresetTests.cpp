@@ -187,6 +187,14 @@ void TestWolverinePreset() {
 		});
 		Check(!EnvFrom(explicit_ampr.entries).values.contains("KYTY_AMPR_ASYNC"),
 		      "explicit AMPR setting takes priority");
+		const auto indirect_gpu = wolverine_env.values.find("KYTY_INDIRECT_THREADS_GPU");
+		Check(indirect_gpu != wolverine_env.values.end() && indirect_gpu->second == "1",
+		      "Wolverine converts GPU-written indirect thread counts on the GPU");
+		const auto explicit_indirect = LoadGamePreset(exe, "PPSA03671", [](const std::string& key) {
+			return key == "KYTY_INDIRECT_THREADS_GPU";
+		});
+		Check(!EnvFrom(explicit_indirect.entries).values.contains("KYTY_INDIRECT_THREADS_GPU"),
+		      "explicit indirect thread counts setting takes priority");
 		Check(LoadGamePreset(exe, "PPSA01342", unset).status == Status::Missing, "unrelated title");
 	}
 	std::filesystem::remove_all(root, ec);
@@ -212,9 +220,23 @@ void TestAsyncStreamingPreset(const char* title_id) {
 		Check(!ec, "install async streaming preset");
 		const auto gta = LoadGamePreset(exe, title_id, unset);
 		const auto env = EnvFrom(gta.entries);
-		Check(gta.status == Status::Loaded && env.values.size() == 1 &&
+		const bool is_first_light = std::string_view(title_id) == "PPSA11386";
+		Check(gta.status == Status::Loaded && env.values.size() == (is_first_light ? 3u : 1u) &&
 		          env.values.at("KYTY_AMPR_ASYNC") == "1",
-		      "The title enables only deferred AMPR in both package layouts");
+		      "the title enables deferred AMPR in both package layouts");
+		if (is_first_light) {
+			// First Light's story load skips runtime-descriptor shaders on v8.1.
+			// Use the real sampled-image path on supported devices.
+			Check(env.values.at("KYTY_BINDLESS") == "1" &&
+			          env.values.at("KYTY_RUNTIME_IMAGES") == "1",
+			      "First Light enables runtime sampled-image descriptors");
+			const auto override_renderer = LoadGamePreset(exe, title_id, [](const std::string& key) {
+				return key == "KYTY_BINDLESS" || key == "KYTY_RUNTIME_IMAGES";
+			});
+			const auto override_env = EnvFrom(override_renderer.entries);
+			Check(override_env.values.size() == 1 && override_env.values.contains("KYTY_AMPR_ASYNC"),
+			      "First Light preserves explicit renderer overrides");
+		}
 		const auto explicit_ampr = LoadGamePreset(exe, title_id, [](const std::string& key) {
 			return key == "KYTY_AMPR_ASYNC";
 		});

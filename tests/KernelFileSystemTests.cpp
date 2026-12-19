@@ -79,6 +79,7 @@ void InitNet_1_Net(Loader::SymbolDatabase *symbols);
 
 namespace Libs {
 void InitNet_1(Loader::SymbolDatabase *symbols);
+void InitTextToSpeech2_1(Loader::SymbolDatabase *symbols);
 }
 
 namespace Libs::LibNpWebApi2 {
@@ -3026,6 +3027,21 @@ static void DefaultEnv(const char* name, const char* value) {
 }
 
 namespace {
+void TestTextToSpeech2CloseImport() {
+  Loader::SymbolDatabase symbols;
+  Libs::InitTextToSpeech2_1(&symbols);
+  const Loader::SymbolResolve request {"t4e879M-cSw", "TextToSpeech2", 1, "TextToSpeech2", 1, 1,
+                                       Loader::SymbolType::Func};
+  const auto *record = symbols.Find(request);
+  Check(record != nullptr, "First Light TextToSpeech2 Close import resolves");
+  using Close = int (KYTY_SYSV_ABI *)(void *);
+  const auto close = reinterpret_cast<Close>(record->vaddr);
+  uint64_t opaque = 0x0123456789abcdefull;
+  Check(close(&opaque) == 0 && opaque == 0x0123456789abcdefull,
+        "the placeholder Close must not write to an opaque guest context");
+  Check(close(nullptr) == 0, "the placeholder Close is safe before Open");
+}
+
 void TestSslCaListImports() {
   using namespace Libs::Network;
   Loader::SymbolDatabase symbols;
@@ -3077,6 +3093,13 @@ int main(int argc, char** argv) {
   options.printf_direction = Config::LogDirection::Silent;
   Config::Load(options);
   subsystems.Initialize<Log::Lifecycle>();
+
+  TestTextToSpeech2CloseImport();
+  if (argc == 2 && std::string_view(argv[1]) == "--tts-close-only") {
+    subsystems.Destroy();
+    std::puts("KernelFileSystemTests: TextToSpeech2 Close ABI passed");
+    return 0;
+  }
 
   if (argc == 2 && std::string_view(argv[1]) == "--ssl-ca-list-only") {
     Libs::Network::Initialize();

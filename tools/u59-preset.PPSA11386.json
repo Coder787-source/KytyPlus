@@ -1,3 +1,5 @@
 {
-  "KYTY_AMPR_ASYNC": "1"
+  "KYTY_AMPR_ASYNC": "1",
+  "KYTY_BINDLESS": "1",
+  "KYTY_RUNTIME_IMAGES": "1"
 }
