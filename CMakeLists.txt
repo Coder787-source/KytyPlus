@@ -716,6 +716,8 @@ add_kyty_full_emulator_test(sparse_residency_stress_tests "${KYTY_TESTS_DIR}/Spa
 add_executable(gpu_hazard_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/GpuHazardTests.cpp")
 target_link_libraries(gpu_hazard_tests Vulkan::Headers)
 target_include_directories(gpu_hazard_tests PRIVATE ${inc_headers})
+add_executable(bindless_late_view_retry_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/BindlessLateViewRetryTests.cpp")
+target_include_directories(bindless_late_view_retry_tests PRIVATE "${KYTY_SOURCE_DIR}")
 
 # Times the driver's compile of SPIR-V modules (KYTY_DUMP_SPIRV_MIN_WORDS dumps), offline; a tool, not a test.
 add_executable(pipeline_build_timer EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PipelineBuildTimer.cpp")
@@ -1616,6 +1618,7 @@ if(BUILD_TESTING)
 	add_test(NAME null_texture_desc COMMAND $<TARGET_FILE:null_texture_desc_tests>)
 	add_test(NAME guest_barrier_scope COMMAND $<TARGET_FILE:guest_barrier_scope_tests>)
 	add_test(NAME gpu_hazard COMMAND $<TARGET_FILE:gpu_hazard_tests>)
+	add_test(NAME bindless_late_view_retry COMMAND $<TARGET_FILE:bindless_late_view_retry_tests>)
 	# Bug A: sparse residency textures grown, retired and created while dispatches sample them.
 	add_test(NAME sparse_residency_stress COMMAND $<TARGET_FILE:sparse_residency_stress_tests> --iterations 400)
 	add_test(NAME unused_pixel_inputs COMMAND $<TARGET_FILE:shader_cfg_tests> --unused-pixel-inputs-only)
@@ -3016,6 +3019,7 @@ if(BUILD_TESTING)
 		image_clear_range_tests
 		image_gpu_keep_tests
 		clear_register_decode_tests
+		bindless_late_view_retry_tests
 		range_set_tests
 		memory_tracker_tests
 		page_manager_tests

@@ -1,4 +1,5 @@
 #include "graphics/host_gpu/renderer/pipeline/descriptors.h"
+#include "bindlessLateViewRetry.h"
 #include "common/staticOnce.h"
 #include "graphics/host_gpu/renderer/pipeline/descriptorEncode.h"
 
@@ -3045,6 +3046,14 @@ static bool BindlessShareSlots() {
 	return enabled;
 }
 
+static bool LateDirectViewRetryEnabled() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_BINDLESS_RETRY_LATE_DIRECT_VIEW");
+		return value != nullptr && std::strcmp(value, "1") == 0;
+	}();
+	return enabled;
+}
+
 bool RenderExecutor::ResolveBindlessKey(BindlessHeap& heap, uint32_t key) {
 	auto&                                 table = m_context.GetBindlessTable();
 	ShaderRecompiler::IR::DescriptorValue value {};
@@ -3102,6 +3111,17 @@ bool RenderExecutor::ResolveBindlessKey(BindlessHeap& heap, uint32_t key) {
 		return false;
 	};
 	const bool record_heap = heap.record_pointer != UINT32_MAX && !heap.runtime;
+	const bool direct_retry = LateDirectViewRetryEnabled() && !record_heap && !heap.runtime;
+	const auto unavailable_view = [&](const char* outcome) {
+		watch_exit.outcome = outcome;
+		if (direct_retry) {
+			m_bindless_transient_failure = true;
+			m_bindless_record_unfilled = true; // use the bounded queue, not the every-frame recheck
+			QueueBindlessRecordRetry(heap, key, m_bindless_record_attempt);
+		}
+		table.SetTranslation(heap, key, 0u);
+		return false;
+	};
 	if (!ReadBindlessEntry(heap, key, value.dwords.data())) {
 		if (record_heap) g_bindless_engine_stats.record_unfilled.fetch_add(1, std::memory_order_relaxed);
 		if (record_retry && record_heap) {
@@ -3250,9 +3270,7 @@ bool RenderExecutor::ResolveBindlessKey(BindlessHeap& heap, uint32_t key) {
 	ResolveTexture(resource, value, binding);
 	auto* image         = texture_cache.m_slot_images.try_get(binding.image_id);
 	if (image == nullptr || image->info.data.Empty()) {
-		watch_exit.outcome = "no image";
-		table.SetTranslation(heap, key, 0u);
-		return false;
+		return unavailable_view("no image");
 	}
 	BindImage(binding.image_id, false);
 	const auto view = texture_cache.FindTexture(binding.image_id, binding.desc);
@@ -3267,9 +3285,7 @@ bool RenderExecutor::ResolveBindlessKey(BindlessHeap& heap, uint32_t key) {
 		return false;
 	}
 	if (image == nullptr || view == nullptr) {
-		watch_exit.outcome = "no view";
-		table.SetTranslation(heap, key, 0u);
-		return false;
+		return unavailable_view("no view");
 	}
 	const auto slot = table.AllocateSlot(slot_binding);
 	if (slot == 0) {
@@ -3486,12 +3502,15 @@ static uint64_t BindlessRecordRetryId(const BindlessHeap& heap, uint32_t key) {
 }
 
 void RenderExecutor::QueueBindlessRecordRetry(BindlessHeap& heap, uint32_t key, uint32_t attempt) {
-	constexpr uint32_t Attempts = 5; // after 4, 8, 16, 32 and 64 frames
-	if (attempt >= Attempts || !m_bindless_record_queued.insert(BindlessRecordRetryId(heap, key)).second) {
+	const bool direct = heap.record_pointer == UINT32_MAX;
+	if (!BindlessLateViewRetry::CanQueue(direct, attempt, m_bindless_record_retry.size()) ||
+	    !m_bindless_record_queued.insert(BindlessRecordRetryId(heap, key)).second) {
 		return;
 	}
-	m_bindless_record_retry.push_back({&heap, key, attempt, BindlessFrame() + (4ull << attempt)});
-	g_bindless_engine_stats.record_retries.fetch_add(1, std::memory_order_relaxed);
+	m_bindless_record_retry.push_back({&heap, key, attempt, BindlessFrame() + BindlessLateViewRetry::DelayFrames(attempt)});
+	if (!direct) {
+		g_bindless_engine_stats.record_retries.fetch_add(1, std::memory_order_relaxed);
+	}
 }
 
 bool RenderExecutor::ResettleBindlessKey(BindlessHeap& heap, uint32_t key) {
@@ -3520,7 +3539,8 @@ bool RenderExecutor::ResettleBindlessKey(BindlessHeap& heap, uint32_t key) {
 		heap.settled[key] = 1;
 		// The old T#: the key stays "changed" for the retry below. An unfilled record keeps zeros
 		// (revalidation sees the T# once written) and is read again by m_bindless_record_retry.
-		heap.descriptors[key] = m_bindless_record_unfilled ? std::array<uint32_t, 8> {} : old_descriptor;
+		heap.descriptors[key] = m_bindless_record_unfilled && heap.record_pointer != UINT32_MAX
+		                            ? std::array<uint32_t, 8> {} : old_descriptor;
 		if (std::find(heap.resolved.begin(), heap.resolved.end(), old_image) == heap.resolved.end()) {
 			heap.resolved.push_back(old_image);
 		}
@@ -3846,11 +3866,16 @@ uint32_t RenderExecutor::RetryBindlessRecords(BindlessHeap* heap, uint64_t frame
 	}
 	auto due = std::move(m_bindless_record_retry);
 	m_bindless_record_retry.clear();
+	uint32_t direct_attempts = 0;
 	for (const auto& retry: due) {
-		if ((heap != nullptr && retry.heap != heap) || retry.due > frame || resolved >= budget) {
+		const bool direct = retry.heap->record_pointer == UINT32_MAX;
+		if ((heap != nullptr && retry.heap != heap) || (heap == nullptr && BindlessRecordLazy() && !direct) ||
+		    retry.due > frame || resolved >= budget ||
+		    (direct && direct_attempts >= BindlessLateViewRetry::MaxDirectAttemptsPerFrame)) {
 			m_bindless_record_retry.push_back(retry);
 			continue;
 		}
+		direct_attempts += direct ? 1u : 0u;
 		m_bindless_record_queued.erase(BindlessRecordRetryId(*retry.heap, retry.key));
 		std::array<uint32_t, 8> words {};
 		const bool filled = ReadBindlessEntry(*retry.heap, retry.key, words.data()) &&
@@ -3859,13 +3884,16 @@ uint32_t RenderExecutor::RetryBindlessRecords(BindlessHeap* heap, uint64_t frame
 			QueueBindlessRecordRetry(*retry.heap, retry.key, retry.attempt + 1u);
 			continue;
 		}
-		if (words == retry.heap->descriptors[retry.key] && retry.heap->settled[retry.key] != 0) {
-			continue; // settled from this T# meanwhile
+		if (BindlessLateViewRetry::AlreadyResolved(words == retry.heap->descriptors[retry.key],
+		        retry.heap->settled[retry.key] != 0, direct, retry.heap->slots[retry.key] != 0)) {
+			continue; // a working slot was installed from this T# meanwhile
 		}
 		m_bindless_record_attempt = retry.attempt + 1u;
 		resolved += ResettleBindlessKey(*retry.heap, retry.key) ? 1u : 0u;
 		m_bindless_record_attempt = 0;
-		g_bindless_engine_stats.record_filled.fetch_add(1, std::memory_order_relaxed);
+		if (!direct) {
+			g_bindless_engine_stats.record_filled.fetch_add(1, std::memory_order_relaxed);
+		}
 	}
 	return resolved;
 }
@@ -4071,7 +4099,7 @@ void RenderExecutor::ResolveBindlessRequests() {
 	const uint32_t     Budget    = BindlessResolveBudget();
 	uint32_t           resolved  = RevalidateBindlessKeys(Budget);
 	uint32_t           requested = 0;
-	if (!BindlessRecordLazy()) {
+	if (!BindlessRecordLazy() || LateDirectViewRetryEnabled()) {
 		resolved += RetryBindlessRecords(nullptr, frame, Budget - std::min(Budget, resolved));
 	}
 	// Keys that kept their old view (ResettleBindlessKey): their new T# is tried again.

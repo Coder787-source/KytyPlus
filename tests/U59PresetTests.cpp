@@ -268,16 +268,18 @@ void TestWwePreset() {
 		Check(!ec, "install WWE preset");
 		const auto preset = LoadGamePreset(exe, "PPSA34299", unset);
 		const auto env = EnvFrom(preset.entries);
-		Check(preset.status == Status::Loaded && env.values.size() == 4 &&
+		Check(preset.status == Status::Loaded && env.values.size() == 5 &&
 		          env.values.at("KYTY_BINDLESS") == "1" &&
 		          env.values.at("KYTY_RUNTIME_IMAGES") == "1" &&
+		          env.values.at("KYTY_BINDLESS_RETRY_LATE_DIRECT_VIEW") == "1" &&
 		          env.values.at("KYTY_BINDLESS_SAMPLERS") == "1" &&
 		          env.values.at("KYTY_SRT_UNRESOLVED_ALL") == "1",
-		      "WWE enables runtime descriptor paths and diagnostics only");
+		      "WWE enables runtime descriptor paths and bounded direct texture retries");
 		const auto explicit_runtime = LoadGamePreset(exe, "PPSA34299", [](const std::string& key) {
-			return key == "KYTY_RUNTIME_IMAGES";
+			return key == "KYTY_RUNTIME_IMAGES" || key == "KYTY_BINDLESS_RETRY_LATE_DIRECT_VIEW";
 		});
-		Check(!EnvFrom(explicit_runtime.entries).values.contains("KYTY_RUNTIME_IMAGES"),
+		const auto overridden = EnvFrom(explicit_runtime.entries);
+		Check(!overridden.values.contains("KYTY_RUNTIME_IMAGES") && !overridden.values.contains("KYTY_BINDLESS_RETRY_LATE_DIRECT_VIEW"),
 		      "WWE preserves an explicit runtime-image setting");
 		Check(LoadGamePreset(exe, "PPSA34300", unset).status == Status::Missing,
 		      "unrelated titles do not receive the WWE preset");
