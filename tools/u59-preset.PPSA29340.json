@@ -1,3 +1,4 @@
 {
-    "KYTY_LABEL_MODE":  "split"
+    "KYTY_LABEL_MODE":  "split",
+    "KYTY_CFG_CLONE_REGIONS":  "1"
 }
