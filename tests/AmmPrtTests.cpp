@@ -4,6 +4,7 @@
 #include "common/subsystems.h"
 #include "common/threads.h"
 #include "kernel/memory.h"
+#include "kernel/fileSystem.h"
 #include "libs/agc.h"
 #include "libs/controller.h"
 #include "libs/padData.h"
@@ -14,6 +15,8 @@
 #include "loader/systemContent.h"
 
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
@@ -23,6 +26,8 @@
 namespace Libs {
 void InitUserService_1(Loader::SymbolDatabase* symbols);
 }
+
+namespace Libs::LibKernelApr { void InitLibKernel_1_Apr(Loader::SymbolDatabase* symbols); }
 
 namespace Libs::LibAmpr {
 void InitAmpr_1(Loader::SymbolDatabase* symbols);
@@ -48,7 +53,8 @@ struct Result {
 }
 
 int main(int argc, char** argv) {
-	const bool gta_vi_window = argc == 2 && std::string_view(argv[1]) == "--gta-vi-window";
+	const bool stream_order = argc == 2 && std::string_view(argv[1]) == "--gta-vi-stream-order";
+	const bool gta_vi_window = stream_order || (argc == 2 && std::string_view(argv[1]) == "--gta-vi-window");
 	Check(argc == 1 || gta_vi_window, "unexpected test argument");
 	using namespace Libs::LibKernel;
 	using namespace Libs::LibKernel::Memory;
@@ -147,6 +153,117 @@ int main(int argc, char** argv) {
 		auto* streaming_end_word = reinterpret_cast<volatile uint64_t*>(streaming_va + streaming_size - page);
 		*streaming_word = 0xaacccaa5;
 		*streaming_end_word = 0x55444332;
+
+
+		if (stream_order) {
+			using WaitAddress = int (KYTY_SYSV_ABI*)(void*, volatile uint64_t*, uint64_t, uint8_t, uint8_t);
+			using Resolve = int (KYTY_SYSV_ABI*)(const char*, const char* const*, uint32_t, uint32_t*, uint64_t*, uint32_t*);
+			using Read = int (KYTY_SYSV_ABI*)(void*, uint64_t, uint64_t, uint32_t, void*, uint64_t, uint64_t);
+			using SubmitApr = int (KYTY_SYSV_ABI*)(void*, uint32_t, Result*, uint32_t*);
+			Libs::LibKernelApr::InitLibKernel_1_Apr(&symbols);
+			const auto wait_for = Find<WaitAddress>(symbols, "DLfoNxTFNVk");
+			const auto resolve = Find<Resolve>(symbols, "w5fcCG+t31g");
+			const auto init_apr = Find<int (KYTY_SYSV_ABI*)(void*, void*, void*)>(symbols, "a8uLzYY--tM");
+			const auto read_file = Find<Read>(symbols, "mQ16-QdKv7k");
+			const auto submit_apr = Find<SubmitApr>(symbols, "ASoW5WE-UPo");
+			const auto wait_apr = Find<int (KYTY_SYSV_ABI*)(uint32_t)>(symbols, "rqwFKI4PAiM");
+			using Clock = std::chrono::steady_clock;
+			const auto dir = std::filesystem::temp_directory_path() /
+			    ("kyty_ampr_remap_" + std::to_string(Clock::now().time_since_epoch().count()));
+			Check(std::filesystem::create_directory(dir), "create APR fixture directory");
+			FileSystem::Initialize();
+			FileSystem::Mount(dir, "/app0");
+			constexpr uint64_t payload = 0x2244668833557799;
+			Common::File fp;
+			Check(fp.Create(dir / "stream.dat"), "create synthetic stream payload");
+			fp.Write(&payload, sizeof(payload));
+			fp.Close();
+			const char* asset = "stream.dat";
+			uint32_t file_id = 0, error_index = 0;
+			Check(resolve("/app0/", &asset, 1, &file_id, nullptr, &error_index) == 0, "resolve stream payload");
+
+			struct AprBuffer {
+				std::array<uint64_t, 5> header {};
+				std::array<uint32_t, 64> data {};
+			} apr, spare;
+			const auto setup_apr = [&](AprBuffer& buffer) {
+				auto* hdr = buffer.header.data();
+				Check(construct(hdr) == 0 && init_apr(hdr, &buffer.header[3], &buffer.header[4]) == 0 &&
+				      set_buffer(hdr, buffer.data.data(), sizeof(buffer.data)) == 0, "initialize APR buffer");
+			};
+			setup_apr(apr);
+			setup_apr(spare);
+			const auto record_read = [&](AprBuffer& buffer, uint64_t addr) {
+				auto* hdr = buffer.header.data();
+				Check(read_file(hdr, reinterpret_cast<uint64_t>(&buffer.header[3]),
+				                reinterpret_cast<uint64_t>(&buffer.header[4]), file_id,
+				                reinterpret_cast<void*>(addr), sizeof(payload), 0) == 0, "record APR read");
+			};
+			constexpr uint64_t off0=0x165c0000, len0=0x210000, slot0=0x160418;
+			constexpr uint64_t off1=0x167d0000, len1=0xb0000, slot1=0x8c0d8;
+			const auto address0 = streaming_va + off0 + slot0;
+			const auto address1 = streaming_va + off1 + slot1;
+			constexpr uint64_t initial = 0x4433221188776655;
+			constexpr uint64_t replacement = 0xabcdef1234567890;
+			auto word = [](uint64_t addr) -> volatile uint64_t& { return *reinterpret_cast<volatile uint64_t*>(addr); };
+			word(address0) = initial;
+			word(address1) = initial;
+			std::array<int64_t, 2> new_pa {-1, -1};
+			void* new_alias1 = nullptr;
+			void* old_alias1 = nullptr;
+			Check(KernelAllocateDirectMemory(0, KernelGetDirectMemorySize(), len0, 0x10000, 0, &new_pa[0]) == 0 &&
+			      KernelAllocateDirectMemory(0, KernelGetDirectMemorySize(), len1, 0x10000, 0, &new_pa[1]) == 0,
+			      "allocate replacement physical data");
+			Check(KernelMapDirectMemory(&new_alias1, len1, 3, 0, new_pa[1], 0x10000) == 0 &&
+			      KernelMapDirectMemory(&old_alias1, len1, 3, 0, streaming_pa + off1, 0x10000) == 0,
+			      "give both physical views independent test aliases");
+			word(reinterpret_cast<uint64_t>(new_alias1) + slot1) = replacement;
+
+			// The older mapper is blocked although the previous backing already looks writable.
+			alignas(8) volatile uint64_t ticket0 = 0;
+			Result map_result {1234, 5678}, read_result {1234, 5678}, spare_result {1234, 5678};
+			uint32_t map_id = 0, read_id = 0, spare_id = 0;
+			Check(reset(h) == 0 && wait_for(h, &ticket0, 1, 0, 0) == 0 &&
+			      map_direct(h, streaming_va+off0, new_pa[0], len0, 0, 0x33) == 0, "record gated remap");
+			Check(submit(data.data(), static_cast<uint32_t>(offset(h)), 0, &map_result, &map_id) == 0,
+			      "submit gated remap");
+			record_read(apr, address0);
+			Check(submit_apr(apr.header.data(), 3, &read_result, &read_id) == 0, "submit overlapping read");
+			uint64_t spare_word = 0;
+			record_read(spare, reinterpret_cast<uint64_t>(&spare_word));
+			Check(submit_apr(spare.header.data(), 4, &spare_result, &spare_id) == 0 && wait_apr(spare_id) == 0 &&
+			      spare_word == payload && spare_result.result == 0, "nonoverlapping read remains runnable");
+			Check(word(address0) == initial && read_result.result == 1234,
+			      "later read must not touch old backing while the earlier remap is queued");
+			std::atomic_ref(*const_cast<uint64_t*>(&ticket0)).store(1, std::memory_order_release);
+			Check(wait(map_id) == 0 && wait_apr(read_id) == 0 && map_result.result == 0 &&
+			      read_result.result == 0 && word(address0) == payload, "read lands in replacement backing");
+
+			// Reverse dependency: a later map may not pull the backing out from under an older read.
+			alignas(8) volatile uint64_t ticket1 = 0;
+			Check(reset(apr.header.data()) == 0 && wait_for(apr.header.data(), &ticket1, 1, 0, 0) == 0,
+			      "record gate for earlier read");
+			record_read(apr, address1);
+			read_result = {1234, 5678};
+			map_result = {1234, 5678};
+			Check(submit_apr(apr.header.data(), 3, &read_result, &read_id) == 0, "submit gated earlier read");
+			Check(reset(h) == 0 && map_direct(h, streaming_va+off1, new_pa[1], len1, 0, 0x33) == 0 &&
+			      submit(data.data(), static_cast<uint32_t>(offset(h)), 0, &map_result, &map_id) == 0,
+			      "submit later overlapping map");
+			Check(word(address1) == initial && map_result.result == 1234, "later remap is held behind earlier read");
+			std::atomic_ref(*const_cast<uint64_t*>(&ticket1)).store(1, std::memory_order_release);
+			Check(wait_apr(read_id) == 0 && wait(map_id) == 0 && read_result.result == 0 && map_result.result == 0,
+			      "both queues complete after the gate");
+			Check(word(reinterpret_cast<uint64_t>(old_alias1)+slot1) == payload && word(address1) == replacement,
+			      "read lands in older backing, then the later map installs new backing");
+			destroy(apr.header.data());
+			destroy(spare.header.data());
+			destroy(h);
+			FileSystem::Shutdown();
+			std::filesystem::remove_all(dir);
+			std::puts("GTA VI overlapping APR/AMM order: both directions and independent progress passed");
+			return 0;
+		}
 
 		void* fixed = reinterpret_cast<void*>(fixed_cpu);
 		Check(KernelReserveVirtualRange(&fixed, reserve_size, reserve_flags, 0x10000) == 0 &&
