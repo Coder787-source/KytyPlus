@@ -1793,6 +1793,20 @@ static void AmmAutoRelease(uint64_t va, uint64_t size) {
 	}
 }
 
+// KYTY_AMM_AUTO_ZERO=1 (default off, set by the GTA VI preset): automatic AMM backing comes from a pool
+// of recycled pieces that still hold whatever an earlier mapping streamed or wrote into them. Clearing
+// each piece as it is mapped gives the guest the empty memory a fresh mapping implies. GTA VI null-checks
+// the slots of its tables before using them and faults when a recycled piece hands it file bytes instead.
+static bool AmmAutoZeroEnabled() {
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_AMM_AUTO_ZERO");
+		const bool  on    = value != nullptr && std::strcmp(value, "1") == 0;
+		if (on) LOGF("Kyty AMPR: automatic AMM backing is cleared when mapped (KYTY_AMM_AUTO_ZERO)\n");
+		return on;
+	}();
+	return enabled;
+}
+
 static int MapAmmAuto(const CommandBufferState::AmmMapCommand& command) {
 	std::scoped_lock lock(g_amm_auto_pool_mutex);
 	const bool prt = command.kind == AmmCommandKind::AllocatePaForPrt;
@@ -1836,6 +1850,11 @@ static int MapAmmAuto(const CommandBufferState::AmmMapCommand& command) {
 			// The pieces mapped before the failure replaced earlier runs there.
 			AmmAutoRelease(command.va, mapped);
 			return result;
+		}
+		if (!prt && AmmAutoZeroEnabled()) {
+			const auto piece_va = command.va + mapped;
+			(void)LibKernel::Memory::PrepareHostOverwrite(piece_va, length);
+			std::memset(reinterpret_cast<void*>(piece_va), 0, static_cast<size_t>(length));
 		}
 		mapped += length;
 	}
