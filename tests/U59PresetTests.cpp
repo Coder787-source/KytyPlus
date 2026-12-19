@@ -193,9 +193,9 @@ void TestWolverinePreset() {
 	std::puts("U59PresetTests: Wolverine preset passed");
 }
 
-void TestGtaViPreset() {
+void TestAsyncStreamingPreset(const char* title_id) {
 	const auto root = std::filesystem::temp_directory_path() /
-	                  ("kyty_gtavi_preset_tests_" + std::to_string(KYTY_TEST_PID));
+	                  ("kyty_ampr_preset_tests_" + std::to_string(KYTY_TEST_PID));
 	const auto source = std::filesystem::path(KYTY_U59_PRESET_DIR);
 	const auto unset = [](const std::string&) { return false; };
 	std::error_code ec;
@@ -206,25 +206,25 @@ void TestGtaViPreset() {
 		std::filesystem::create_directories(exe, ec);
 		Check(!ec, "executable test path");
 		std::filesystem::create_directories(dir, ec);
-		Check(!ec, "packaged GTA VI preset path");
-		const auto file = TitleFileName("PPSA38500");
+		Check(!ec, "packaged async streaming preset path");
+		const auto file = TitleFileName(title_id);
 		std::filesystem::copy_file(source / file, dir / file, ec);
-		Check(!ec, "install GTA VI preset");
-		const auto gta = LoadGamePreset(exe, "PPSA38500", unset);
+		Check(!ec, "install async streaming preset");
+		const auto gta = LoadGamePreset(exe, title_id, unset);
 		const auto env = EnvFrom(gta.entries);
 		Check(gta.status == Status::Loaded && env.values.size() == 1 &&
 		          env.values.at("KYTY_AMPR_ASYNC") == "1",
-		      "GTA VI enables only deferred AMPR in both package layouts");
-		const auto explicit_ampr = LoadGamePreset(exe, "PPSA38500", [](const std::string& key) {
+		      "The title enables only deferred AMPR in both package layouts");
+		const auto explicit_ampr = LoadGamePreset(exe, title_id, [](const std::string& key) {
 			return key == "KYTY_AMPR_ASYNC";
 		});
 		Check(!EnvFrom(explicit_ampr.entries).values.contains("KYTY_AMPR_ASYNC"),
-		      "GTA VI preserves an explicit AMPR setting");
+		      "The title preserves an explicit AMPR setting");
 		Check(LoadGamePreset(exe, "PPSA38501", unset).status == Status::Missing,
-		      "unrelated title does not receive the GTA VI preset");
+		      "unrelated title does not receive the async streaming preset");
 	}
 	std::filesystem::remove_all(root, ec);
-	std::puts("U59PresetTests: GTA VI AMPR preset passed");
+	std::printf("U59PresetTests: %s AMPR preset passed\n", title_id);
 }
 
 void TestWwePreset() {
@@ -497,7 +497,8 @@ int main(int argc, char** argv) {
 		return 0;
 	}
 	TestWolverinePreset();
-	TestGtaViPreset();
+	TestAsyncStreamingPreset("PPSA38500");
+	TestAsyncStreamingPreset("PPSA11386");
 	TestWwePreset();
 	TestDwoAndHalloweenPresets();
 	TestParse();

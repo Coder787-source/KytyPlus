@@ -212,6 +212,14 @@ static void TestChain() {
 }
 
 int main() {
+	Check(Libs::Graphics::Hazard::KeepDispatchBarriers("PPSA03671", 0x06544f382c6b0850ull),
+	      "Wolverine producer keeps compute barriers");
+	Check(Libs::Graphics::Hazard::KeepDispatchBarriers("PPSA03671", 0x3378b4a64461d6caull),
+	      "Wolverine consumer keeps compute barriers");
+	Check(!Libs::Graphics::Hazard::KeepDispatchBarriers("PPSA03671", 0x01ba288cccc11730ull),
+	      "do not change the unrelated shader with logged BDA write loss");
+	Check(!Libs::Graphics::Hazard::KeepDispatchBarriers("PPSA21567", 0x06544f382c6b0850ull),
+	      "a reused shader does not change another game's policy");
 	TestOverlaps();
 	TestAliasing();
 	TestIndirectArguments();

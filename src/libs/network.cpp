@@ -2242,6 +2242,35 @@ int KYTY_SYSV_ABI Getsockname(int s, void* addr, uint32_t* addrlen) {
 	return result;
 }
 
+int KYTY_SYSV_ABI Getpeername(int s, void* addr, uint32_t* addrlen) {
+	PRINT_NAME();
+
+	NativeSocket socket = INVALID_NATIVE_SOCKET;
+	std::shared_ptr<SocketTransport> transport;
+	if (!GetSocketBackend(s, &socket, nullptr, &transport)) {
+		return -1;
+	}
+	if (addr == nullptr || addrlen == nullptr) {
+		return SetGuestSocketError(Posix::POSIX_EFAULT);
+	}
+
+	sockaddr_storage host_addr {};
+	SocketLength host_addrlen = sizeof(host_addr);
+	if (::getpeername(socket, reinterpret_cast<sockaddr*>(&host_addr), &host_addrlen) != 0) {
+		return SetHostSocketError();
+	}
+
+	// POSIX returns the full address length even if the caller requests only its prefix.
+	std::array<uint8_t, 16> guest_addr {};
+	uint32_t guest_addrlen = guest_addr.size();
+	if (ConvertHostSockaddr(&host_addr, host_addrlen, guest_addr.data(), &guest_addrlen) != 0) {
+		return -1;
+	}
+	std::memcpy(addr, guest_addr.data(), std::min(*addrlen, guest_addrlen));
+	*addrlen = guest_addrlen;
+	return 0;
+}
+
 int KYTY_SYSV_ABI Getsockopt(int s, int level, int optname, void* optval, uint32_t* optlen) {
 	PRINT_NAME();
 
@@ -2881,6 +2910,43 @@ int KYTY_SYSV_ABI SslFreeCaCerts(int ssl_ctx_id, void* ca_certs) {
 	certs->pool          = nullptr;
 
 	return OK;
+}
+
+struct SslCaList {
+	void*    certs;
+	uint32_t count;
+	uint32_t reserved;
+};
+static_assert(sizeof(SslCaList) == 16);
+
+int KYTY_SYSV_ABI SslGetCaList(int ssl_ctx_id, void* ca_list) {
+	PRINT_NAME();
+	if (ca_list == nullptr) {
+		return SSL_ERROR_INVALID_ARG;
+	}
+	EXIT_IF(g_net == nullptr);
+	if (!g_net->SslValid(Network::Id(ssl_ctx_id))) {
+		return SSL_ERROR_INVALID_ID;
+	}
+
+	// Like SslGetCaCerts, report the SSL context's empty certificate store.
+	// This does not change certificate verification or transport policy.
+	*static_cast<SslCaList*>(ca_list) = {};
+	return SSL_ERROR_NOT_FOUND;
+}
+
+int KYTY_SYSV_ABI SslFreeCaList(int ssl_ctx_id, void* ca_list) {
+	PRINT_NAME();
+	if (ca_list == nullptr) {
+		return SSL_ERROR_INVALID_ARG;
+	}
+	EXIT_IF(g_net == nullptr);
+	if (!g_net->SslValid(Network::Id(ssl_ctx_id))) {
+		return SSL_ERROR_INVALID_ID;
+	}
+	const auto& list = *static_cast<const SslCaList*>(ca_list);
+	// This API never allocates a nonempty list; do not free foreign memory.
+	return list.certs == nullptr && list.count == 0 ? OK : SSL_ERROR_INVALID_ARG;
 }
 
 } // namespace Ssl

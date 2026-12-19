@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <span>
+#include <string_view>
 #include <vector>
 
 // KYTY_GPU_HAZARD (render.h GpuHazardMode): resource-precise hazards between guest dispatches.
@@ -21,6 +22,17 @@
 // compared by their memory, not by their handles); any other space is a host resource handle (the
 // VkBuffer / VkImage) with host byte offsets, the conservative check the verify counters use.
 namespace Libs::Graphics::Hazard {
+
+// Frank v0.2 (0409149): those two Wolverine passes can race when issued in the
+// same barrier-free run; neither changes the policy for any other shader or title.
+[[nodiscard]] constexpr bool WolverineDispatchPair(uint64_t shader_hash) noexcept {
+	return shader_hash == 0x06544f382c6b0850ull || shader_hash == 0x3378b4a64461d6caull;
+}
+
+[[nodiscard]] constexpr bool KeepDispatchBarriers(std::string_view title_id,
+                                                 uint64_t shader_hash) noexcept {
+	return title_id == "PPSA03671" && WolverineDispatchPair(shader_hash);
+}
 
 struct Range {
 	uint64_t space = 0; // 0: guest address space; else a host resource handle

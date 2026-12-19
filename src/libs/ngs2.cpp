@@ -45,6 +45,33 @@ constexpr int32_t NGS2_ERROR_UNKNOWN_WAVEFORM_FORMAT =
 
 constexpr uint32_t NGS2_WAVEFORM_TYPE_ATRAC9 = 0x40;
 
+// Voices can be recreated or reset every frame. Report each distinct unsupported
+// operation once per process instead of formatting and flushing from the mixer on every voice.
+class IgnoredCustomWarnings {
+public:
+	bool First(uint64_t signature) {
+		// The control ID is 32 bits; render keys use a 32-bit ID and a small slot.
+		// Neither caller can overflow the sentinel offset.
+		const uint64_t key = signature + 1;
+		const size_t start = (key ^ (key >> 8) ^ (key >> 32)) & (entries_.size() - 1);
+		for (size_t i = 0; i < entries_.size(); ++i) {
+			auto& slot = entries_[(start + i) & (entries_.size() - 1)];
+			uint64_t seen = slot.load(std::memory_order_relaxed);
+			if (seen == 0 &&
+			    slot.compare_exchange_strong(seen, key, std::memory_order_relaxed)) {
+				return true;
+			}
+			if (seen == key) {
+				return false;
+			}
+		}
+		return false;
+	}
+
+private:
+	std::array<std::atomic<uint64_t>, 64> entries_ {};
+};
+
 struct Ngs2SystemOption {
 	size_t    size                     = 0;
 	char      name[64]                 = {};
@@ -2136,10 +2163,13 @@ static void Ngs2RenderVoice(Ngs2VoiceInternal& voice, const std::vector<Ngs2Voic
 				}
 				if (info.module_id != 0x19 && info.module_id != 0x1f) {
 					if (!module.render_warned) {
-						Log::WriteToConsoleAndLog(fmt::sprintf(
-						    "warning: NGS2 custom module 0x%02x at index %zu is ignored during render\n",
-						    info.module_id, m));
+						static IgnoredCustomWarnings warnings;
 						module.render_warned = true;
+						if (warnings.First((uint64_t{info.module_id} << 32) | m)) {
+							Log::WriteToConsoleAndLog(fmt::sprintf(
+							    "warning: NGS2 custom module 0x%02x at index %zu is ignored during render\n",
+							    info.module_id, m));
+						}
 					}
 					continue;
 				}
@@ -3017,10 +3047,13 @@ int KYTY_SYSV_ABI Ngs2VoiceControl(uintptr_t voice_handle, const Ngs2VoiceParamH
 				if ((param->id & 0xffffffe0u) != (0x40000000u | module_id << 8u) ||
 				    (module_id != 0x17 && module_id != 0x19 && module_id != 0x1f)) {
 					if (!module.control_warned) {
-						Log::WriteToConsoleAndLog(fmt::sprintf(
-						    "warning: NGS2 custom control 0x%08" PRIx32 " is ignored\n",
-						    param->id));
+						static IgnoredCustomWarnings warnings;
 						module.control_warned = true;
+						if (warnings.First(param->id)) {
+							Log::WriteToConsoleAndLog(fmt::sprintf(
+							    "warning: NGS2 custom control 0x%08" PRIx32 " is ignored\n",
+							    param->id));
+						}
 					}
 					break;
 				}

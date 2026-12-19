@@ -77,6 +77,10 @@ namespace Libs::LibNet {
 void InitNet_1_Net(Loader::SymbolDatabase *symbols);
 }
 
+namespace Libs {
+void InitNet_1(Loader::SymbolDatabase *symbols);
+}
+
 namespace Libs::LibNpWebApi2 {
 void InitNet_1_NpWebApi2(Loader::SymbolDatabase *symbols);
 }
@@ -1796,7 +1800,7 @@ void CheckAmprWriteAddressRecordSizes(Loader::SymbolDatabase &symbols, uint32_t 
 // priority (a read behind it must not land early), lets other priorities complete, and waits as
 // long as the value takes (well past the old 1 s give-up), then runs the read and completes.
 void CheckAmprAsyncOrdering(Loader::SymbolDatabase &symbols, uint32_t file_id,
-                            bool counter_only = false) {
+                            bool counter_only = false, bool first_light = false) {
   Libs::LibAmpr::InitAmpr_1(&symbols);
   const auto find = [&](const char *nid) {
     const auto *symbol = symbols.FindByNid(nid, Loader::SymbolType::Func);
@@ -1866,8 +1870,9 @@ void CheckAmprAsyncOrdering(Loader::SymbolDatabase &symbols, uint32_t file_id,
             "initialize APR command buffer");
     }
     // The ticket the guest's streamer waits for (compare 1: greater than), stored by a CPU thread.
-    volatile uint64_t ticket = 0x4000000000002d4dull;
-    constexpr uint64_t Reference = 0x4000000000002e9full;
+    volatile uint64_t ticket = first_light ? 0 : 0x4000000000002d4dull;
+    const uint64_t reference = first_light ? 0xcafe : 0x4000000000002e9full;
+    const uint8_t compare = first_light ? 0 : 1;
     uint64_t blocked_done = 0, read_done = 0, lower_done = 0;
     std::array<char, 3> output {};
     std::array<Result, 3> results {{{1234, 5678}, {1234, 5678}, {1234, 5678}}};
@@ -1875,7 +1880,7 @@ void CheckAmprAsyncOrdering(Loader::SymbolDatabase &symbols, uint32_t file_id,
     auto *blocked = buffers[0].header.data();
     auto *reader = buffers[1].header.data();
     auto *lower = buffers[2].header.data();
-    Check(wait_address(blocked, &ticket, Reference, 1, 0) == OK &&
+    Check(wait_address(blocked, &ticket, reference, compare, 0) == OK &&
               write_address(blocked, &blocked_done, 1) == OK &&
               read_file(reader, reinterpret_cast<uint64_t>(&buffers[1].header[3]),
                         reinterpret_cast<uint64_t>(&buffers[1].header[4]), file_id,
@@ -1895,7 +1900,7 @@ void CheckAmprAsyncOrdering(Loader::SymbolDatabase &symbols, uint32_t file_id,
     std::this_thread::sleep_for(std::chrono::milliseconds(1500));
     Check(blocked_done == 0 && read_done == 0 && output == std::array<char, 3>{},
           "the engine keeps waiting past one second instead of running the read early");
-    ticket = Reference + 1;
+    ticket = first_light ? reference : reference + 1;
     Check(wait_apr(ids[0]) == OK && wait_apr(ids[1]) == OK,
           "the CPU store releases the waiting buffers");
     Check(blocked_done == 1 && read_done == 2 && std::memcmp(output.data(), "APR", 3) == 0 &&
@@ -2088,6 +2093,40 @@ std::array<int, 2> CreateTcpPair() {
   Check(reader >= 0, "accept wake socket");
   Check(Net::SocketClose(listener) == 0, "close listener");
   return {reader, writer};
+}
+
+void TestPosixGetpeername() {
+  namespace Net = Libs::Network::Net;
+  namespace Posix = Libs::Posix;
+  Loader::SymbolDatabase symbols;
+  Libs::InitLibKernel_1(&symbols);
+  const auto *record = symbols.Find(
+      {"TXFFFiNldU8", "Posix", 1, "libkernel", 1, 1, Loader::SymbolType::Func});
+  Check(record != nullptr, "POSIX getpeername resolves for the reported guest ABI");
+  const auto peer = reinterpret_cast<int (KYTY_SYSV_ABI *)(int, void *, uint32_t *)>(record->vaddr);
+  const auto [reader, writer] = CreateTcpPair();
+  std::array<uint8_t, 16> expected{}, actual{};
+  uint32_t expected_len = expected.size(), actual_len = actual.size();
+  Check(Net::Getsockname(reader, expected.data(), &expected_len) == 0 &&
+            peer(writer, actual.data(), &actual_len) == 0 &&
+            actual_len == expected_len && actual == expected,
+        "getpeername exposes the peer's real IPv4 endpoint in guest layout");
+  actual.fill(0xaa);
+  actual_len = 4;
+  Check(peer(writer, actual.data(), &actual_len) == 0 && actual_len == expected_len &&
+            std::equal(expected.begin(), expected.begin() + 4, actual.begin()) &&
+            std::all_of(actual.begin() + 4, actual.end(), [](uint8_t x) { return x == 0xaa; }),
+        "getpeername safely truncates the sockaddr without writing past the buffer");
+  Check(peer(writer, nullptr, &actual_len) == -1 && *Posix::GetErrorAddr() == Posix::POSIX_EFAULT,
+        "getpeername rejects a missing address buffer");
+  Check(peer(-1, actual.data(), &actual_len) == -1 && *Posix::GetErrorAddr() == Posix::POSIX_EBADF,
+        "getpeername reports a bad descriptor");
+  const auto unconnected = Net::Socket(2, 1, 0);
+  Check(unconnected >= 0 && peer(unconnected, actual.data(), &actual_len) == -1 &&
+            *Posix::GetErrorAddr() == Posix::POSIX_ENOTCONN,
+        "getpeername does not invent a peer for an unconnected socket");
+  Check(Net::SocketClose(unconnected) == 0 && Net::SocketClose(reader) == 0 &&
+            Net::SocketClose(writer) == 0, "close getpeername fixture sockets");
 }
 
 #if defined(_WIN32)
@@ -2986,6 +3025,48 @@ static void DefaultEnv(const char* name, const char* value) {
 #endif
 }
 
+namespace {
+void TestSslCaListImports() {
+  using namespace Libs::Network;
+  Loader::SymbolDatabase symbols;
+  Libs::InitNet_1(&symbols);
+  using Import = int (KYTY_SYSV_ABI *)(int, void *);
+  struct CaList {
+    void *certs;
+    uint32_t count;
+    uint32_t padding;
+  };
+  static_assert(sizeof(CaList) == 16);
+  for (int major : {1, 2}) {
+    const auto find = [&](const char *nid) -> Import {
+      const Loader::SymbolResolve request {nid, "Ssl", 1, "Ssl", major, 1,
+                                           Loader::SymbolType::Func};
+      const auto *record = symbols.Find(request);
+      Check(record != nullptr, "SSL CA list resolves for the exact guest ABI");
+      return reinterpret_cast<Import>(record->vaddr);
+    };
+    const auto get = find("qOn+wm28wmA");
+    const auto release = find("+DzXseDVkeI");
+    int ctx = Libs::Network::Ssl::SslInit(4096);
+    Check(ctx > 0, "SSL context initialized");
+    CaList untouched {&ctx, 1, 0};
+    Check(get(-1, nullptr) == SSL_ERROR_INVALID_ARG &&
+              release(ctx, nullptr) == SSL_ERROR_INVALID_ARG, "reject null CA lists");
+    Check(get(-1, &untouched) == SSL_ERROR_INVALID_ID && untouched.count == 1 &&
+              untouched.certs == &ctx, "reject invalid context without changing output");
+    Check(release(ctx, &untouched) == SSL_ERROR_INVALID_ARG && untouched.count == 1,
+          "reject a nonempty list this implementation did not allocate");
+    CaList empty {&ctx, 7, 9};
+    Check(get(ctx, &empty) == SSL_ERROR_NOT_FOUND && empty.certs == nullptr &&
+              empty.count == 0 && empty.padding == 0,
+          "empty store reports NOT_FOUND and clears exactly the CA list");
+    Check(release(ctx, &empty) == OK, "empty list may be freed");
+    Check(Libs::Network::Ssl::SslTerm(ctx) == OK &&
+              release(ctx, &empty) == SSL_ERROR_INVALID_ID, "closed context is invalid");
+  }
+}
+} // namespace
+
 int main(int argc, char** argv) {
   DefaultEnv("KYTY_MUTEX_HANDOFF_US", "2000");
   DefaultEnv("KYTY_AMPR_ASYNC", "1");
@@ -2997,7 +3078,19 @@ int main(int argc, char** argv) {
   Config::Load(options);
   subsystems.Initialize<Log::Lifecycle>();
 
+  if (argc == 2 && std::string_view(argv[1]) == "--ssl-ca-list-only") {
+    Libs::Network::Initialize();
+    TestSslCaListImports();
+    Libs::Network::Shutdown();
+    subsystems.Destroy();
+    std::puts("KernelFileSystemTests: SSL CA list ABI passed");
+    return 0;
+  }
+
   if (argc == 2 && std::string_view(argv[1]) == "--network-only") {
+    Libs::Network::Initialize();
+    TestPosixGetpeername();
+    Libs::Network::Shutdown();
 #if defined(__linux__)
     TestNetCtlHostIpv4();
 #endif
@@ -3008,7 +3101,8 @@ int main(int argc, char** argv) {
     return 0;
   }
 
-  if (argc == 2 && std::string_view(argv[1]) == "--ampr-counter-only") {
+  const bool first_light = argc == 2 && std::string_view(argv[1]) == "--ampr-first-light";
+  if (first_light || (argc == 2 && std::string_view(argv[1]) == "--ampr-counter-only")) {
     TempDirectory temporary;
     FileSystem::Initialize();
     FileSystem::Mount(temporary.Path(), "/app0");
@@ -3028,10 +3122,11 @@ int main(int argc, char** argv) {
     Check(resolve("/app0/", &file, 1, &file_id, nullptr, &error_index) == OK &&
               file_id != 0xffffffffu,
           "resolve AMPR counter fixture");
-    CheckAmprAsyncOrdering(symbols, file_id, true);
+    CheckAmprAsyncOrdering(symbols, file_id, !first_light, first_light);
     FileSystem::Shutdown();
     subsystems.Destroy();
-    std::puts("KernelFileSystemTests: GTA VI AMPR counter ordering passed");
+    std::puts(first_light ? "KernelFileSystemTests: 007 address wait and AMPR counter ordering passed"
+                          : "KernelFileSystemTests: GTA VI AMPR counter ordering passed");
     return 0;
   }
 

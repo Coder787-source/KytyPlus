@@ -94,6 +94,7 @@ int KYTY_SYSV_ABI         Listen(int s, int backlog);
 int KYTY_SYSV_ABI         Accept(int s, void* addr, uint32_t* addrlen);
 int KYTY_SYSV_ABI         Shutdown(int s, int how);
 int KYTY_SYSV_ABI         Getsockname(int s, void* addr, uint32_t* addrlen);
+int KYTY_SYSV_ABI         Getpeername(int s, void* addr, uint32_t* addrlen);
 int KYTY_SYSV_ABI         Getsockopt(int s, int level, int optname, void* optval, uint32_t* optlen);
 int KYTY_SYSV_ABI Setsockopt(int s, int level, int optname, const void* optval, uint32_t optlen);
 int KYTY_SYSV_ABI Select(int nfds, void* readfds, void* writefds, void* exceptfds,
@@ -113,6 +114,8 @@ int KYTY_SYSV_ABI SslInit(uint64_t pool_size);
 int KYTY_SYSV_ABI SslTerm(int ssl_ctx_id);
 int KYTY_SYSV_ABI SslGetCaCerts(int ssl_ctx_id, void* ca_certs);
 int KYTY_SYSV_ABI SslFreeCaCerts(int ssl_ctx_id, void* ca_certs);
+int KYTY_SYSV_ABI SslGetCaList(int ssl_ctx_id, void* ca_list);
+int KYTY_SYSV_ABI SslFreeCaList(int ssl_ctx_id, void* ca_list);
 
 } // namespace Ssl
 

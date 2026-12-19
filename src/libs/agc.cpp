@@ -3717,7 +3717,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbJump(CommandBuffer* buf, uint8_t mode, uint8_t cac
                                    const uint32_t* target, uint32_t size_in_dwords) {
 	PRINT_NAME();
 
-	LOGF("\t mode           = 0x%02" PRIx8 "\n"
+	AgcTrace("\t mode           = 0x%02" PRIx8 "\n"
 	     "\t cache_policy   = 0x%02" PRIx8 "\n"
 	     "\t target         = 0x%016" PRIx64 "\n"
 	     "\t size_in_dwords = %" PRIu32 "\n",
@@ -3782,7 +3782,7 @@ uint32_t* KYTY_SYSV_ABI AgcDcbSetPredication(CommandBuffer* buf, uint8_t conditi
                                              uint32_t count_in_dwords) {
 	PRINT_NAME();
 
-	LOGF("\t condition       = 0x%02" PRIx8 "\n"
+	AgcTrace("\t condition       = 0x%02" PRIx8 "\n"
 	     "\t op              = 0x%02" PRIx8 "\n"
 	     "\t wait_op         = 0x%02" PRIx8 "\n"
 	     "\t address         = 0x%016" PRIx64 "\n"
@@ -3882,11 +3882,11 @@ uint32_t KYTY_SYSV_ABI AgcGetPacketSize(uint32_t* packet) {
 int KYTY_SYSV_ABI AgcSetPacketPredication(uint32_t* packet, uint32_t predication) {
 	PRINT_NAME();
 
-	LOGF("\t packet      = 0x%016" PRIx64 "\n"
+	AgcTrace("\t packet      = 0x%016" PRIx64 "\n"
 	     "\t predication = 0x%08" PRIx32 "\n",
 	     reinterpret_cast<uint64_t>(packet), predication);
 
-	LOGF("\t packet0     = 0x%08" PRIx32 ", op = 0x%02" PRIx32 ", r = 0x%02" PRIx32
+	AgcTrace("\t packet0     = 0x%08" PRIx32 ", op = 0x%02" PRIx32 ", r = 0x%02" PRIx32
 	     ", len = %" PRIu32 "\n",
 	     packet[0], (packet[0] >> 8u) & 0xffu, KYTY_PM4_R(packet[0]), AgcGetPacketSize(packet));
 

@@ -295,9 +295,22 @@ LIB_DEFINE(InitNet_1_Ssl) {
 	LIB_FUNC("0K1yQ6Lv-Yc", Ssl::SslTerm);
 	LIB_FUNC("TDfQqO-gMbY", Ssl::SslGetCaCerts);
 	LIB_FUNC("qIvLs0gYxi0", Ssl::SslFreeCaCerts);
+	LIB_FUNC("qOn+wm28wmA", Ssl::SslGetCaList);
+	LIB_FUNC("+DzXseDVkeI", Ssl::SslFreeCaList);
 }
 
 } // namespace LibSsl
+
+namespace LibSsl21 {
+
+LIB_VERSION("Ssl", 1, "Ssl", 2, 1);
+
+LIB_DEFINE(InitNet_1_Ssl21) {
+	LIB_FUNC("qOn+wm28wmA", Network::Ssl::SslGetCaList);
+	LIB_FUNC("+DzXseDVkeI", Network::Ssl::SslFreeCaList);
+}
+
+} // namespace LibSsl21
 
 namespace LibHttp {
 
@@ -2954,6 +2967,7 @@ LIB_DEFINE(InitPlatform_1) {
 LIB_DEFINE(InitNet_1) {
 	LibNet::InitNet_1_Net(s);
 	LibSsl::InitNet_1_Ssl(s);
+	LibSsl21::InitNet_1_Ssl21(s);
 	LibHttp::InitNet_1_Http(s);
 	LibHttp2::InitNet_1_Http2(s);
 	LibNetCtl::InitNet_1_NetCtl(s);

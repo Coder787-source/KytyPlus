@@ -40,6 +40,7 @@
 #include "kernel/memory.h"
 #include "kernel/pthread.h"
 #include "libs/errno.h"
+#include "loader/systemContent.h"
 #include "graphics/host_gpu/renderer/gpuOpProfiler.h"
 
 #include "graphics/host_gpu/renderer/image/image.h"
@@ -68,6 +69,19 @@
 #include <vector>
 
 namespace Libs::Graphics {
+
+static bool KeepTitleDispatchBarriers(uint64_t shader_hash) {
+	if (!Hazard::WolverineDispatchPair(shader_hash)) {
+		return false;
+	}
+	// One game's renderer per emulator process; don't query content metadata for ordinary draws.
+	static const std::string title_id = [] {
+		std::string id;
+		Loader::SystemContentParamSfoGetString("TITLE_ID", &id);
+		return id;
+	}();
+	return Hazard::KeepDispatchBarriers(title_id, shader_hash);
+}
 
 // A dispatch without a compute program: the pass census drop line names the shader and the reason
 // (PipelineCache::TakeEmptyProgramReason); the console gets one line per shader and reason.
@@ -2352,7 +2366,9 @@ void RenderExecutor::DispatchDirectOne(uint64_t submit_id, CommandBuffer& buffer
 	// KYTY_DISPATCH_OVERLAP (render.h): nothing happened since the previous dispatch, so the guest
 	// did not order the two; its pending ShaderAccess request is dropped and this dispatch skips
 	// its own hazard request. Emulated LDS (one device buffer) and BDA-write settles never overlap.
-	const bool no_overlap      = bindings.shared_memory.buffer != nullptr || program.info.bda_writes;
+	const bool keep_order = KeepTitleDispatchBarriers(program.shader_hash);
+	const bool no_overlap = bindings.shared_memory.buffer != nullptr || program.info.bda_writes ||
+	                        keep_order;
 	const bool overlap_enabled = DispatchOverlapEnabled();
 	const bool overlap         = buffer.TakeDispatchOverlap(no_overlap, overlap_enabled);
 	dispatch_prep.End();
@@ -2371,6 +2387,10 @@ void RenderExecutor::DispatchDirectOne(uint64_t submit_id, CommandBuffer& buffer
 	}
 	// KYTY_PM4_BARRIERS=guest (render.h): the guest's own sync points order dispatches instead.
 	const bool guest_barriers = GuestSyncBarriersEnabled() && !no_overlap;
+	if (keep_order) {
+		// A prior unrelated dispatch can lack a post-barrier in guest-barrier mode.
+		ShaderAccessBarrier(buffer, vk::PipelineStageFlagBits::eComputeShader);
+	}
 	if (has_storage_writes && !(overlap && overlap_enabled) && !guest_barriers && !hazard_skip) {
 		// A host fence used to serialize every dispatch. Preserve its read-before-write ordering
 		// while allowing the queue to execute asynchronously.
@@ -2874,8 +2894,12 @@ void RenderExecutor::DispatchIndirectOne(uint64_t submit_id, CommandBuffer& buff
 		                                ShaderRecompiler::IR::ImageResourceClass::Storage;
 	    });
 	// KYTY_PM4_BARRIERS=guest (render.h): the guest's own sync points order dispatches instead.
-	const bool guest_barriers = GuestSyncBarriersEnabled() &&
+	const bool keep_order = KeepTitleDispatchBarriers(program.shader_hash);
+	const bool guest_barriers = GuestSyncBarriersEnabled() && !keep_order &&
 	                            bindings.shared_memory.buffer == nullptr && !program.info.bda_writes;
+	if (keep_order) {
+		ShaderAccessBarrier(buffer, vk::PipelineStageFlagBits::eComputeShader);
+	}
 	if (has_storage_writes && !guest_barriers) {
 		ShaderWriteHazardBarrier(buffer, vk::PipelineStageFlagBits::eComputeShader);
 	}

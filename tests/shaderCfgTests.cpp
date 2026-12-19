@@ -7087,6 +7087,41 @@ void TestVop3FloatConversionDecode() {
 
 void TestPixelAncillaryLayerInput() {
   using namespace ShaderRecompiler::IR;
+  // SsaRewrite can leave a trivial PHI as an Identity alias. Do not let its
+  // retained use hide the fact that the only actual field read is lowered.
+  for (const bool raw_consumer : {false, true}) {
+    Block left;
+    Block right;
+    Block merged;
+    left.AddBranch(&merged);
+    right.AddBranch(&merged);
+    auto &packed = left.AppendNewInst(
+        ValueOpcode::GetBuiltin,
+        {Value(static_cast<uint32_t>(StageInputKind::PackedAncillary)), Value(0u)});
+    auto &first = left.AppendNewInst(ValueOpcode::Identity, {Value(&packed)});
+    auto &second = left.AppendNewInst(ValueOpcode::Identity, {Value(&first)});
+    auto &sample = left.AppendNewInst(ValueOpcode::BitFieldUExtract,
+                                      {Value(&packed), Value(8u), Value(4u)});
+    left.AppendNewInst(ValueOpcode::ReferenceU32, {Value(&sample)});
+    auto &phi = merged.AppendNewInst(ValueOpcode::Phi);
+    phi.AddPhiOperand(&left, Value(&second));
+    phi.AddPhiOperand(&right, Value(1u));
+    merged.AppendNewInst(ValueOpcode::ReferenceU32, {Value(&phi)});
+    if (raw_consumer) {
+      merged.AppendNewInst(ValueOpcode::ReferenceU32, {Value(&second)});
+    }
+    ConstantPropagationPass({&left, &right, &merged});
+    Check((packed.GetOpcode() == ValueOpcode::GetBuiltin) == raw_consumer,
+          "ancillary alias was not normalized, or normalized a real raw consumer");
+    Check(sample.GetOpcode() == ValueOpcode::BitFieldUExtract &&
+              sample.Arg(0).Instruction()->Arg(0) ==
+                  Value(static_cast<uint32_t>(StageInputKind::SampleId)) &&
+              sample.Arg(1) == Value(0u),
+          "ancillary alias cleanup changed the lowered sample ID");
+    // Drop cross-block uses before the defining blocks are destroyed.
+    for (auto &inst : merged) inst.Invalidate();
+  }
+
   std::vector<uint32_t> shader = {
       EncodeVop3Word0(0x148, 6), EncodeVop3Word1(5 + 256, 128 + 16, 128 + 11),
       EncodeVop3Word0(0x149, 7), EncodeVop3Word1(5 + 256, 128 + 16, 128 + 3),
@@ -7181,6 +7216,27 @@ void TestPixelAncillaryLayerInput() {
   Check(SpirvContainsOpcode(loop_result.spirv, 246u),
         "ancillary regression did not retain its scalar loop");
   CheckSpirvBinaryValidates(loop_result.spirv);
+
+  const uint32_t nested_loops[] = {
+      EncodeSMovB32(2, 128),
+      EncodeSMovB32(3, 128),
+      EncodeSop2(0x00, 3, 3, 129),
+      EncodeSopc(0x0a, 3, 131),
+      EncodeSopp(0x05, 0xfffdu),
+      EncodeSop2(0x00, 2, 2, 129),
+      EncodeSopc(0x0a, 2, 131),
+      EncodeSopp(0x05, 0xfff9u),
+      EncodeVop3Word0(0x148, 6), EncodeVop3Word1(5 + 256, 128 + 8, 128 + 4),
+      EncodeVopc(0x01, 128, 2),
+      EncodeSop1(0x24, 8, 106),
+      EncodeVop1(0x01, 5, 6 + 256),
+      EncodeExp0(0x00, 0x3), EncodeExp1(5, 6, 0, 0), EncodeSopp(0x01),
+  };
+  auto nested_result = RecompileForTest(nested_loops, options);
+  Check(ProgramHasInput(nested_result.program, StageInputKind::SampleId) &&
+            !ProgramHasInput(nested_result.program, StageInputKind::PackedAncillary),
+        "overwrite after nested loops retained the ancillary register value");
+  CheckSpirvBinaryValidates(nested_result.spirv);
 
   const uint32_t unused[] = {EncodeSopp(0x01)};
   auto unused_result = RecompileForTest(unused, options);

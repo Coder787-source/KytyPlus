@@ -1589,6 +1589,32 @@ Value EmitLaneBitUncached(LaneFold& fold, Value word, uint32_t part, Block& bloc
 	}
 }
 
+// See through trivial loop PHIs retained by SsaRewrite as Identity aliases
+// (Nawid3333/KytyPS5 f614890). Other live uses must still be rejected.
+bool AncillaryRetainedOnly(const Inst& source) {
+	std::vector<const Inst*>        pending {&source};
+	std::unordered_set<const Inst*> visited {&source};
+	while (!pending.empty()) {
+		const auto* inst = pending.back();
+		pending.pop_back();
+		for (const auto& use: inst->Uses()) {
+			const auto& user = *use.user;
+			if ((!user.HasUses() && !user.MayHaveSideEffects()) ||
+			    user.GetOpcode() == ValueOpcode::Phi ||
+			    (user.GetOpcode() == ValueOpcode::SelectU32 && use.operand == 2u)) {
+				continue;
+			}
+			if (user.GetOpcode() != ValueOpcode::Identity || use.operand != 0u) {
+				return false;
+			}
+			if (visited.insert(&user).second) {
+				pending.push_back(&user);
+			}
+		}
+	}
+	return true;
+}
+
 } // namespace
 
 // KYTY_FOLD_LANE_MASKS=1 (CodegenOptions::fold_lane_masks, default off).
@@ -1640,15 +1666,7 @@ void ConstantPropagationPass(const BlockList& blocks, uint32_t wave_size) {
 	// Normalize retained PHI/select values only after every supported field read has
 	// been lowered; direct raw consumers remain unsupported.
 	for (auto* source: lowered_ancillary) {
-		const bool retained_only = std::ranges::all_of(source->Uses(), [](const Use& use) {
-			const auto& user = *use.user;
-			if (!user.HasUses() && !user.MayHaveSideEffects()) {
-				return true;
-			}
-			return user.GetOpcode() == ValueOpcode::Phi ||
-			       (user.GetOpcode() == ValueOpcode::SelectU32 && use.operand == 2u);
-		});
-		if (retained_only) {
+		if (AncillaryRetainedOnly(*source)) {
 			Replace(*source, Value(0u));
 		}
 	}

@@ -478,16 +478,19 @@ constexpr size_t PatchAreaCode       = 64 * 1024;
 constexpr size_t PatchAreaTrampoline = 64 * 1024;
 
 // The patcher as the loader runs it for a host without SSE4a/RDPID/CLWB (an Intel CPU).
-Patched PatchCode(const std::vector<uint8_t>& code, uint8_t* area, bool protect_memory = false) {
+Patched PatchCode(const std::vector<uint8_t>& code, uint8_t* area, bool protect_memory = false,
+                  bool extended_red_zone_aliases = false, size_t trampoline_size = PatchAreaTrampoline,
+                  size_t required_trap_reserve = 0) {
 	std::memset(area, 0xcc, PatchAreaCode + PatchAreaTrampoline);
 	std::memcpy(area, code.data(), code.size());
-	Loader::RegisterGuestInstructionPatchModule(area, PatchAreaCode, area + PatchAreaCode, PatchAreaTrampoline);
+	Loader::RegisterGuestInstructionPatchModule(area, PatchAreaCode, area + PatchAreaCode,
+	                                            trampoline_size, required_trap_reserve);
 	const std::array<uintptr_t, 1>            starts {reinterpret_cast<uintptr_t>(area)};
 	const Loader::GuestInstructionHostFeatures intel {false, false, false};
 	Patched                                   patched;
 	patched.area   = area;
 	patched.result = Loader::PatchGuestInstructions(reinterpret_cast<uintptr_t>(area), code.size(), starts,
-	                                                protect_memory, true, intel);
+	                                                protect_memory, true, intel, 0, extended_red_zone_aliases);
 	Loader::UnregisterGuestInstructionPatchModule(area);
 	FlushInstructionCache(GetCurrentProcess(), area, PatchAreaCode + PatchAreaTrampoline);
 	return patched;
@@ -745,6 +748,32 @@ void TestRedZone(bool sse4a) {
 	            idle_changed, live_changed, avx512 ? "" : " (no AVX-512: not measured)");
 }
 
+void TestRequiredTrampolineReserve(bool enabled) {
+	CodePage page(PatchAreaCode + PatchAreaTrampoline);
+	constexpr size_t regular_limit = 1;
+	const size_t reserve = enabled ? PatchAreaTrampoline - regular_limit : 0;
+	// No normal relocation fits. With no live red zone, EXTRQ can still trap in place.
+	const std::vector<uint8_t> optional {0x66, 0x0f, 0x79, 0xca, 0x90, 0xc3};
+	const auto optional_patch = PatchCode(optional, page.base, false, true, regular_limit + reserve, reserve);
+	Check(optional_patch.result.extrq.native == 0 && optional_patch.result.extrq.trapped == 1,
+	      "optional relocation cannot take the reserve");
+
+	// INSERTQ cannot safely trap while these 128 guest stack bytes remain live.
+	Insn insn;
+	insn.form = Form::InsertqReg;
+	insn.dest = 1;
+	insn.source = 2;
+	Encode(insn);
+	const auto required_patch =
+	    PatchCode(RedZoneRoutine(insn.bytes), page.base, false, true, regular_limit + reserve, reserve);
+	Check(required_patch.result.insertq.found == 1 && required_patch.result.insertq.trapped == 1,
+	      "required INSERTQ keeps its guarded trampoline");
+	Check(page.base[PatchAreaCode] != 0xcc, "required instruction emitted into its reserve");
+	Check(RedZoneBytesChanged(required_patch.area) == 0,
+	      "reserved trampoline preserves all 128 live red-zone bytes");
+	std::puts("Required trampoline reserve passed");
+}
+
 // ---- 6. The automatic --amd-cpu decision -------------------------------------------------------
 
 void TestIndexedRedZoneMemory() {
@@ -759,7 +788,14 @@ void TestIndexedRedZoneMemory() {
 		0x90,                                                 // nop: space for the near jump
 		0xc3                                                  // ret
 	};
-	const auto patched = PatchCode(code, page.base, true);
+	const auto baseline = PatchCode(code, page.base, true);
+	Check(baseline.result.patched_memory_instruction_count == 0,
+	      "default patch policy does not expand the trampoline workload for experimental aliases");
+	const uint64_t baseline_input = 0xaabbccddeeff0011ull;
+	using BaselineFn = uint64_t (*)(const uint64_t*);
+	Check(reinterpret_cast<BaselineFn>(baseline.area)(&baseline_input) == 0x12345678ull,
+	      "default policy retains original instruction semantics");
+	const auto patched = PatchCode(code, page.base, true, true);
 	Check(patched.result.red_zone_function_count == 1, "indexed RSP address recognizes red-zone alias");
 	Check(patched.result.patched_memory_instruction_count == 2,
 	      "intervening memory access and indexed stack read both receive protection");
@@ -792,7 +828,14 @@ void TestFramePointerRedZoneMemory() {
 		0x48, 0x83, 0xc4, 0x20,                         // add rsp, 32
 		0x5d, 0xc3                                      // pop rbp; ret
 	};
-	const auto patched = PatchCode(code, page.base, true);
+	const auto baseline = PatchCode(code, page.base, true);
+	Check(baseline.result.patched_memory_instruction_count == 0,
+	      "default patch policy does not expand the trampoline workload for experimental aliases");
+	const uint64_t baseline_input = 0xaabbccddeeff0011ull;
+	using BaselineFn = uint64_t (*)(const uint64_t*);
+	Check(reinterpret_cast<BaselineFn>(baseline.area)(&baseline_input) == 0x12345678ull,
+	      "default policy retains original instruction semantics");
+	const auto patched = PatchCode(code, page.base, true, true);
 	Check(patched.result.red_zone_function_count == 1,
 	      "RBP-relative access below RSP is recognized as red-zone memory");
 	Check(patched.result.patched_memory_instruction_count == 3,
@@ -930,6 +973,11 @@ int main(int argc, char** argv) {
 		std::printf("Red-zone alias tests: %d failures\n", g_failures);
 		return g_failures == 0 ? 0 : 1;
 	}
+	if (argc == 2 && (std::strcmp(argv[1], "--trampoline-reserve") == 0 ||
+	                  std::strcmp(argv[1], "--trampoline-no-reserve") == 0)) {
+		TestRequiredTrampolineReserve(std::strcmp(argv[1], "--trampoline-reserve") == 0);
+		return g_failures == 0 ? 0 : 1;
+	}
 	const bool sse4a = HostHasSse4a();
 	TestVendorDecision();
 	TestEmulatorRandomized(sse4a);
@@ -938,6 +986,7 @@ int main(int argc, char** argv) {
 	TestPatchedInsertqKeepsTrap();
 	TestReciprocalSquareRoot();
 	TestRedZone(sse4a);
+	TestRequiredTrampolineReserve(true);
 	TestIndexedRedZoneMemory();
 	TestFramePointerRedZoneMemory();
 	TestGuestLoads();

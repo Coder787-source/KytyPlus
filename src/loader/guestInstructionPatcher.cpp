@@ -49,11 +49,16 @@ struct PatchModule {
 	std::set<u8*>        patched;
 	Xbyak::CodeGenerator patch_gen;
 	Xbyak::CodeGenerator trampoline_gen;
+	u64                  regular_trampoline_limit;
+	bool                 has_required_trap_reserve;
 	bool                 trampoline_exhaustion_reported = false;
 
-	PatchModule(u8* module_ptr, u64 module_size, u8* trampoline_ptr, u64 trampoline_size)
+	PatchModule(u8* module_ptr, u64 module_size, u8* trampoline_ptr, u64 trampoline_size,
+	            u64 required_trap_reserve)
 	    : start(module_ptr), end(module_ptr + module_size), patch_gen(module_size, module_ptr),
-	      trampoline_gen(trampoline_size, trampoline_ptr) {}
+	      trampoline_gen(trampoline_size, trampoline_ptr),
+	      regular_trampoline_limit(trampoline_size - required_trap_reserve),
+	      has_required_trap_reserve(required_trap_reserve != 0) {}
 };
 
 static std::map<u64, PatchModule> g_patch_modules;
@@ -192,7 +197,7 @@ uintptr_t GetRelativeTarget(const DecodedCodeInstruction& decoded) {
 	return 0;
 }
 
-DecodedCodeInstruction DecodeCodeInstruction(uintptr_t address, uintptr_t end) {
+DecodedCodeInstruction DecodeCodeInstruction(uintptr_t address, uintptr_t end, bool extended_red_zone_aliases) {
 	DecodedCodeInstruction decoded {.address = address};
 	const auto status = ZydisDecoderDecodeFull(&GetDecoder(), reinterpret_cast<void*>(address),
 	                                           end - address, &decoded.instruction,
@@ -224,7 +229,7 @@ DecodedCodeInstruction DecodeCodeInstruction(uintptr_t address, uintptr_t end) {
 		decoded.uses_stack_pointer |= stack_relative;
 		// A dynamic RSP-relative address can reference either the red zone or arbitrary memory.
 		// It can be relocated safely only if RSP is used solely as an explicit memory base.
-		const bool indexed_stack = operand.mem.base == ZYDIS_REGISTER_RSP &&
+		const bool indexed_stack = extended_red_zone_aliases && operand.mem.base == ZYDIS_REGISTER_RSP &&
 		                           operand.mem.index != ZYDIS_REGISTER_NONE &&
 		                           index < decoded.instruction.operand_count_visible;
 		decoded.indexed_stack_memory |= indexed_stack;
@@ -284,7 +289,7 @@ DecodedCodeInstruction DecodeCodeInstruction(uintptr_t address, uintptr_t end) {
 		}
 		// An indexed address may alias any red-zone byte, even without a displacement.
 		// Never treat its displacement alone as an exact read or write mask.
-		if (operand.mem.index != ZYDIS_REGISTER_NONE) {
+		if (extended_red_zone_aliases && operand.mem.index != ZYDIS_REGISTER_NONE) {
 			decoded.has_red_zone_operand = true;
 			decoded.has_unmodeled_red_zone_operand = true;
 			continue;
@@ -609,7 +614,7 @@ bool IsTailCallIndirectJump(const DecodedFunction& function, uintptr_t branch_ad
 }
 
 DecodedFunction DecodeFunction(uintptr_t function_start, uintptr_t function_end,
-                               uintptr_t segment_start, uintptr_t segment_end) {
+                               uintptr_t segment_start, uintptr_t segment_end, bool extended_red_zone_aliases) {
 	DecodedFunction               function;
 	std::vector<uintptr_t>        blocks {function_start};
 	std::unordered_set<uintptr_t> visited;
@@ -624,7 +629,7 @@ DecodedFunction DecodeFunction(uintptr_t function_start, uintptr_t function_end,
 			while (address >= function_start && address < function_end &&
 			       !visited.contains(address)) {
 				visited.insert(address);
-				auto decoded = DecodeCodeInstruction(address, function_end);
+				auto decoded = DecodeCodeInstruction(address, function_end, extended_red_zone_aliases);
 				if (decoded.instruction.length == 0) {
 					break;
 				}
@@ -877,8 +882,10 @@ void AnalyzeFramePointerRedZone(DecodedFunction& function) {
 	}
 }
 
-void AnalyzeRedZoneLiveness(DecodedFunction& function) {
-	AnalyzeFramePointerRedZone(function);
+void AnalyzeRedZoneLiveness(DecodedFunction& function, bool extended_red_zone_aliases) {
+	if (extended_red_zone_aliases) {
+		AnalyzeFramePointerRedZone(function);
+	}
 	if (!function.uses_red_zone) {
 		return;
 	}
@@ -1351,6 +1358,25 @@ void RelocateGuestInstructions(PatchModule* module, const DecodedFunction& funct
 		auto&        generator         = module->trampoline_gen;
 		const size_t trampoline_offset = generator.getSize();
 		emit_failure                   = PatchRejection::EncodeFailed;
+		// Keep ordinary relocations out of the emergency tail. A required AMD-only
+		// instruction with a live Windows red zone cannot safely trap in place.
+		const bool enforce_regular_limit =
+		    module->has_required_trap_reserve &&
+		    !std::ranges::any_of(span.instructions, [&](const auto* decoded) {
+			    const auto rewrite = rewrite_sites.find(decoded->address);
+			    if (rewrite == rewrite_sites.end() || !NeedsTrapRedZoneProtection(*decoded)) {
+				    return false;
+			    }
+			    const auto replacement = rewrite->second.replacement;
+			    return replacement != InstructionReplacement::None &&
+			           replacement != InstructionReplacement::ReadTimeStampCounter &&
+			           replacement != InstructionReplacement::ReciprocalSquareRoot;
+		    });
+		if (enforce_regular_limit && trampoline_offset >= module->regular_trampoline_limit) {
+			emit_failure = PatchRejection::TrampolineExhausted;
+			HandleTrampolineError(module, Xbyak::ERR_CODE_IS_TOO_BIG);
+			return std::nullopt;
+		}
 		const bool   has_replacements =
 		    std::ranges::any_of(span.instructions, [&](const auto* decoded) {
 			    const auto rewrite = rewrite_sites.find(decoded->address);
@@ -1421,11 +1447,16 @@ void RelocateGuestInstructions(PatchModule* module, const DecodedFunction& funct
 			}
 			if (encoded && Xbyak::GetError() == 0) {
 				generator.jmp(reinterpret_cast<void*>(span.continuation));
-				if (Xbyak::GetError() == 0) {
+				if (Xbyak::GetError() == 0 &&
+				    (!enforce_regular_limit ||
+				     generator.getSize() <= module->regular_trampoline_limit)) {
 					return trampoline_offset;
 				}
 			}
-			const int error = Xbyak::GetError();
+			const int error = Xbyak::GetError() == 0 && encoded && enforce_regular_limit &&
+			                          generator.getSize() > module->regular_trampoline_limit
+			                      ? Xbyak::ERR_CODE_IS_TOO_BIG
+			                      : Xbyak::GetError();
 			emit_failure    = error == Xbyak::ERR_CODE_IS_TOO_BIG ? PatchRejection::TrampolineExhausted
 			                                                      : PatchRejection::EncodeFailed;
 			// Roll back before retrying this uncommitted span with smaller trap replacements.
@@ -1886,7 +1917,8 @@ GuestInstructionPatchResult PatchGuestInstructions(u64 segment_addr, u64 segment
                                                    std::span<const uintptr_t> function_starts,
                                                    bool protect_memory, bool emulate_amd,
                                                    GuestInstructionHostFeatures host_features,
-                                                   u64                          tsc_multiplier) {
+                                                   u64                          tsc_multiplier,
+                                                   bool                         extended_red_zone_aliases) {
 	GuestInstructionPatchResult result {};
 	const bool                  tsc_only = !protect_memory && !emulate_amd;
 	if (tsc_only && tsc_multiplier == 0) {
@@ -1928,9 +1960,9 @@ GuestInstructionPatchResult PatchGuestInstructions(u64 segment_addr, u64 segment
 		// Jump tables usually sit in a read-only data segment, not in the code segment.
 		auto function = DecodeFunction(function_start, function_end,
 		                               reinterpret_cast<uintptr_t>(module->start),
-		                               reinterpret_cast<uintptr_t>(module->end));
+		                               reinterpret_cast<uintptr_t>(module->end), extended_red_zone_aliases);
 		if (analyze_red_zone) {
-			AnalyzeRedZoneLiveness(function);
+			AnalyzeRedZoneLiveness(function, extended_red_zone_aliases);
 		}
 		result.instruction_count += function.instructions.size();
 
@@ -2142,15 +2174,16 @@ bool DecodeEhFrameFunctionStarts(uint64_t eh_frame_header_addr, uint64_t eh_fram
 }
 
 void RegisterGuestInstructionPatchModule(void* module_ptr, uint64_t module_size,
-                                         void* trampoline_area_ptr, uint64_t trampoline_area_size) {
+                                         void* trampoline_area_ptr, uint64_t trampoline_area_size,
+                                         uint64_t required_trap_reserve) {
 	EXIT_IF(module_ptr == nullptr || module_size == 0 || trampoline_area_ptr == nullptr ||
-	        trampoline_area_size == 0);
+	        trampoline_area_size == 0 || required_trap_reserve > trampoline_area_size);
 	const auto module_addr = reinterpret_cast<u64>(module_ptr);
 	g_patch_modules.erase(module_addr);
 	g_patch_modules.emplace(std::piecewise_construct, std::forward_as_tuple(module_addr),
 	                        std::forward_as_tuple(static_cast<u8*>(module_ptr), module_size,
 	                                              static_cast<u8*>(trampoline_area_ptr),
-	                                              trampoline_area_size));
+	                                              trampoline_area_size, required_trap_reserve));
 }
 
 void UnregisterGuestInstructionPatchModule(void* module_ptr) {

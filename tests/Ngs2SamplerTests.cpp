@@ -95,6 +95,26 @@ struct Fixture {
 	}
 };
 
+void TestIgnoredCustomWarnings() {
+	IgnoredCustomWarnings control;
+	constexpr std::array<uint32_t, 7> observed {
+	    0x40001301, 0x40001302, 0x40001000, 0x40001303, 0x40001300, 0x40001400, 0x40001501};
+	unsigned emitted = 0;
+	for (unsigned playback = 0; playback < 128; ++playback) {
+		for (const auto id: observed) {
+			emitted += control.First(id);
+		}
+	}
+	Check(emitted == observed.size(), "recreated voices report each ignored control once");
+	IgnoredCustomWarnings render;
+	Check(render.First(0) && !render.First(0) && render.First(1ull << 32) && render.First(1),
+	      "render warning keys retain distinct module IDs and routing slots");
+	for (uint64_t i = 2; i <= 62; ++i) {
+		Check(render.First(i), "a hash collision does not lose a distinct warning");
+	}
+	Check(!render.First(63), "unique warning storage is bounded");
+}
+
 void TestStereoPan() {
 	Ngs2PanWork work;
 	Check(Ngs2PanInit(&work, nullptr, 360.0f, 2) == OK, "pan init failed");
@@ -2441,6 +2461,7 @@ void TestFiniteFilterTail() {
 
 int main() {
 	TestProgressDrivenWaveformRing();
+	TestIgnoredCustomWarnings();
 	TestStereoPan();
 	TestWaveformQueueCapacity();
 	TestWaveformRingReuse();
