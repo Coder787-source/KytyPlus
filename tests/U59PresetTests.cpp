@@ -336,9 +336,19 @@ void TestDwoAndHalloweenPresets() {
 		      "DWO cold pipeline prefetch settings");
 		const auto halloween = LoadGamePreset(exe, "PPSA29340", unset);
 		const auto halloween_env = EnvFrom(halloween.entries);
-		Check(halloween.status == Status::Loaded && halloween_env.values.size() == 1 &&
+		Check(halloween.status == Status::Loaded && halloween_env.values.size() == 2 &&
 		          halloween_env.values.at("KYTY_LABEL_MODE") == "split",
 		      "Halloween uses completion-visible labels and command-processor overlay");
+		// Five Halloween logs (v7.8 to 37307df) show CS 0x0fecd0aa38db25a6 failing structurization
+		// (a selection region entered from outside) and every one ends in the same menu stall.
+		Check(halloween_env.values.at("KYTY_CFG_CLONE_REGIONS") == "1",
+		      "Halloween retries structurization with private region copies");
+		const auto explicit_clone = LoadGamePreset(exe, "PPSA29340", [](const std::string& key) {
+			return key == "KYTY_CFG_CLONE_REGIONS";
+		});
+		Check(!EnvFrom(explicit_clone.entries).values.contains("KYTY_CFG_CLONE_REGIONS") &&
+		          EnvFrom(explicit_clone.entries).values.contains("KYTY_LABEL_MODE"),
+		      "Halloween preserves an explicit region cloning setting");
 		const auto explicit_label = LoadGamePreset(exe, "PPSA29340", [](const std::string& key) {
 			return key == "KYTY_LABEL_MODE";
 		});
