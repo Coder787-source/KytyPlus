@@ -2,11 +2,23 @@
 
 #include "common/emulatorConfig.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <iterator>
 #include <memory>
+#include <mutex>
+#include <thread>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include <spdlog/logger.h>
 #include <spdlog/pattern_formatter.h>
 #include <spdlog/sinks/basic_file_sink.h>
@@ -51,6 +63,29 @@ void Initialize() {
 		sink->set_formatter(std::make_unique<spdlog::pattern_formatter>(
 		    "%v", spdlog::pattern_time_type::local, ""));
 		g_logger = new spdlog::logger("kyty", std::move(sink));
+		if (direction == Config::LogDirection::File) {
+			// A hard GPU hang resets the machine without a clean exit: write the file out once a
+			// second so that the log keeps what led up to it.
+			static std::once_flag flusher;
+			std::call_once(flusher, [path] {
+				std::thread([path] {
+#ifdef _WIN32
+					// Flushing the stdio buffer only reaches the system's file cache, which a power-off
+					// loses together with the file size: ask for the disk write as well.
+					HANDLE disk = ::CreateFileW(path.c_str(), GENERIC_WRITE,
+					                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+					                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+#endif
+					for (;;) {
+						std::this_thread::sleep_for(std::chrono::seconds(1));
+						Flush();
+#ifdef _WIN32
+						if (disk != INVALID_HANDLE_VALUE) ::FlushFileBuffers(disk);
+#endif
+					}
+				}).detach();
+			});
+		}
 	}
 }
 

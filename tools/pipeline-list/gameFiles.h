@@ -4,6 +4,7 @@
 #ifndef KYTY_TOOLS_PIPELINE_LIST_GAME_FILES_H_
 #define KYTY_TOOLS_PIPELINE_LIST_GAME_FILES_H_
 
+#include "common/exfatImage.h"
 #include "common/stringUtils.h"
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -34,6 +36,14 @@ inline bool IsZarPath(const std::filesystem::path& path) {
 	return true;
 }
 
+// A .exfat or .ffpkg file name (a raw exFAT volume, common/exfatImage.h).
+inline bool IsExFatPath(const std::filesystem::path& path) {
+	auto extension = path.extension().string();
+	std::transform(extension.begin(), extension.end(), extension.begin(),
+	               [](unsigned char c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c); });
+	return extension == ".exfat" || extension == ".ffpkg";
+}
+
 class GameFiles {
 public:
 	struct Entry {
@@ -48,6 +58,11 @@ public:
 	static std::unique_ptr<GameFiles> Open(const std::filesystem::path& game) {
 		std::unique_ptr<GameFiles> files(new GameFiles);
 		files->m_root = game;
+		if (IsExFatPath(game)) {
+			files->m_exfat = std::make_unique<Common::ExFatImage>();
+			if (!files->m_exfat->Init(game)) return nullptr;
+			return files;
+		}
 		if (IsZarPath(game)) {
 			std::error_code error;
 			if (!std::filesystem::is_regular_file(game, error)) return nullptr;
@@ -57,10 +72,11 @@ public:
 		return files;
 	}
 
-	[[nodiscard]] bool IsArchive() const { return m_archive != nullptr; }
+	[[nodiscard]] bool IsArchive() const { return m_archive != nullptr || m_exfat != nullptr; }
 
 	// Whether the game has this file.
 	bool HasFile(const std::filesystem::path& relative) {
+		if (m_exfat != nullptr) return ExFatFile(relative).has_value();
 		if (m_archive == nullptr) {
 			std::error_code error;
 			return std::filesystem::is_regular_file(m_root / relative, error);
@@ -70,6 +86,12 @@ public:
 
 	// The whole file.
 	bool Read(const std::filesystem::path& relative, std::vector<uint8_t>& bytes) {
+		if (m_exfat != nullptr) {
+			const auto entry = ExFatFile(relative);
+			if (!entry) return false;
+			bytes.resize(static_cast<size_t>(entry->size));
+			return ExFatRead(entry->id, 0, std::span<uint8_t>(bytes));
+		}
 		if (m_archive == nullptr) {
 			const auto      path = m_root / relative;
 			std::ifstream   in(path, std::ios::binary);
@@ -91,6 +113,10 @@ public:
 	// small reads of a list resolve (a data file can be many gigabytes): a folder's file stays open
 	// until another file is read.
 	bool ReadAt(const std::filesystem::path& relative, uint64_t offset, std::span<uint8_t> out) {
+		if (m_exfat != nullptr) {
+			const auto entry = ExFatFile(relative);
+			return entry && (out.empty() || ExFatRead(entry->id, offset, out));
+		}
 		if (m_archive == nullptr) {
 			if (!m_at.is_open() || m_at_path != relative) {
 				m_at.close();
@@ -111,6 +137,17 @@ public:
 
 	// The file read in order; an empty function when it cannot be opened.
 	Stream OpenStream(const std::filesystem::path& relative) {
+		if (m_exfat != nullptr) {
+			const auto entry = ExFatFile(relative);
+			if (!entry) return {};
+			auto position = std::make_shared<uint64_t>(0);
+			return [this, id = entry->id, size = entry->size, position](uint8_t* data, size_t count) -> size_t {
+				const auto want = static_cast<size_t>(std::min<uint64_t>(count, size - std::min(*position, size)));
+				if (want == 0 || !ExFatRead(id, *position, std::span<uint8_t>(data, want))) return 0;
+				*position += want;
+				return want;
+			};
+		}
 		if (m_archive == nullptr) {
 			auto in = std::make_shared<std::ifstream>(m_root / relative, std::ios::binary);
 			if (!*in) return {};
@@ -133,7 +170,22 @@ public:
 	// --scan reads them in, the same for a folder and its archive).
 	std::vector<Entry> Files() {
 		std::vector<Entry> files;
-		if (m_archive == nullptr) {
+		if (m_exfat != nullptr) {
+			std::vector<std::pair<std::string, std::filesystem::path>> pending {{std::string(), std::filesystem::path()}};
+			while (!pending.empty()) {
+				const auto [directory, relative] = std::move(pending.back());
+				pending.pop_back();
+				for (const auto& item: m_exfat->List(directory)) {
+					const auto path   = directory.empty() ? item.name : directory + "/" + item.name;
+					const auto member = relative / Common::PathFromUtf8(item.name);
+					if (!item.is_file) {
+						pending.emplace_back(path, member);
+					} else if (const auto entry = m_exfat->Find(path)) {
+						files.push_back({entry->size, member});
+					}
+				}
+			}
+		} else if (m_archive == nullptr) {
 			std::error_code error;
 			for (auto it = std::filesystem::recursive_directory_iterator(m_root, error);
 			     !error && it != std::filesystem::recursive_directory_iterator(); it.increment(error)) {
@@ -177,8 +229,26 @@ private:
 		return node != ZARCHIVE_INVALID_NODE && m_archive->IsFile(node) ? node : ZARCHIVE_INVALID_NODE;
 	}
 
+	// A file of the exFAT image (nullopt for a folder or a missing name).
+	std::optional<Common::ExFatImage::Entry> ExFatFile(const std::filesystem::path& relative) {
+		const auto entry = m_exfat->Find(Common::PathToGenericString(relative));
+		return entry && entry->is_file ? entry : std::nullopt;
+	}
+
+	// All of `out` from `offset` of the file `id`, in pieces the reader's 32-bit size takes.
+	bool ExFatRead(uint64_t id, uint64_t offset, std::span<uint8_t> out) {
+		constexpr size_t piece = 1u << 28u;
+		for (size_t done = 0; done < out.size();) {
+			const auto step = static_cast<uint32_t>(std::min(piece, out.size() - done));
+			if (m_exfat->Read(id, offset + done, step, out.data() + done) != step) return false;
+			done += step;
+		}
+		return true;
+	}
+
 	std::filesystem::path           m_root;
 	std::unique_ptr<ZArchiveReader> m_archive;
+	std::unique_ptr<Common::ExFatImage> m_exfat;
 	// ReadAt: the folder file it read last.
 	std::ifstream         m_at;
 	std::filesystem::path m_at_path;
