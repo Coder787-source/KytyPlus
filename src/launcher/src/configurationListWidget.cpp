@@ -780,7 +780,7 @@ bool ConfigurationListWidget::EnsureGameDirectory() {
 
 bool ConfigurationListWidget::HasValidGameDirectory() const {
 	for (const auto& dir: m_game_dirs) {
-		if (!dir.isEmpty() && QDir(dir).exists()) {
+		if (!dir.isEmpty() && (QDir(dir).exists() || QFileInfo(dir).isFile())) {
 			return true;
 		}
 	}
@@ -918,6 +918,15 @@ void ConfigurationListWidget::ScanGameDirectory() {
 	};
 
 	for (const auto& root_path: m_game_dirs) {
+		// A game added with "Add game file" is the image itself (.exfat, .ffpkg, .zar).
+		if (const QFileInfo file_info(root_path);
+		    file_info.isFile() && Common::IsSupportedArchive(GameContent::ToPath(root_path))) {
+			const QDir parent = file_info.absoluteDir();
+			const auto base   = file_info.absoluteFilePath();
+			add_game(base, QDir::cleanPath(base), parent.relativeFilePath(base),
+			         file_info.completeBaseName(), true);
+			continue;
+		}
 		QDir root(root_path);
 		if (root_path.isEmpty() || !root.exists()) {
 			continue;

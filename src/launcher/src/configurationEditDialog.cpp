@@ -1,6 +1,8 @@
 #include "configurationEditDialog.h"
 
+#include "common/archive.h"
 #include "common/emulatorConfig.h"
+#include "gameContent.h"
 #include "configuration.h"
 #include "mandatoryLineEdit.h"
 #include <SDL3/SDL.h>
@@ -500,6 +502,13 @@ void ConfigurationEditDialog::InitGameDirectories() {
 	add_button->setAutoRaise(true);
 	button_layout->addWidget(add_button);
 
+	auto* add_file_button = new QToolButton(m_game_dirs_group);
+	add_file_button->setIcon(style()->standardIcon(QStyle::SP_FileIcon));
+	add_file_button->setToolTip(tr("Add game file (.exfat, .ffpkg, .zar)"));
+	add_file_button->setAutoRaise(true);
+	button_layout->addWidget(add_file_button);
+	connect(add_file_button, &QToolButton::clicked, this, &ConfigurationEditDialog::add_game_file);
+
 	m_remove_game_dir_button = new QToolButton(m_game_dirs_group);
 	m_remove_game_dir_button->setIcon(style()->standardIcon(QStyle::SP_DialogDiscardButton));
 	m_remove_game_dir_button->setToolTip(tr("Remove selected game folders"));
@@ -819,6 +828,25 @@ void ConfigurationEditDialog::add_game_directory() {
 	}
 #endif
 
+	update_game_directory_buttons();
+}
+
+void ConfigurationEditDialog::add_game_file() {
+	QString start_dir = QDir::homePath();
+	if (m_game_dirs_list->count() > 0) {
+		start_dir = m_game_dirs_list->item(m_game_dirs_list->count() - 1)->text();
+		if (QFileInfo(start_dir).isFile()) {
+			start_dir = QFileInfo(start_dir).absolutePath();
+		}
+	}
+	const auto files = QFileDialog::getOpenFileNames(
+	    this, tr("Select game files"), start_dir,
+	    tr("PS5 game images (*.exfat *.ffpkg *.zar);;All files (*)"));
+	for (const auto& file: files) {
+		if (Common::IsSupportedArchive(GameContent::ToPath(file))) {
+			AddGameDirectoryItem(file);
+		}
+	}
 	update_game_directory_buttons();
 }
 

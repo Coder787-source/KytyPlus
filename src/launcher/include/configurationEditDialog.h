@@ -66,6 +66,7 @@ protected:
 	void save();
 	void clear();
 	void add_game_directory();
+	void add_game_file();
 	void remove_selected_game_directories();
 	void update_game_directory_buttons();
 };

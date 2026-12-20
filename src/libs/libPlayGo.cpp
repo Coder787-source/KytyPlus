@@ -98,9 +98,13 @@ int KYTY_SYSV_ABI PlayGoInitialize(const PlayGoInitParams* init) {
 	     "\t reserved = %" PRId32 "\n",
 	     reinterpret_cast<uint64_t>(init->buf_addr), init->buf_size, init->reserved);
 
-	if (Config::PlayGoHackEnabled() && !ensure_chunks_loaded()) {
+	// A dump without playgo-chunk.dat (007 First Light from an exFAT image) has no chunk table. The
+	// game still calls PlayGo and treats NOT_SUPPORT_PLAYGO as fatal, so the default chunk set is
+	// used whether or not --playgo-hack was given.
+	if (!ensure_chunks_loaded()) {
 		g_chunks_num = PLAYGO_DEFAULT_CHUNKS_NUM;
-		LOGF("\t playgo_hack chunks = %" PRIu32 "\n", g_chunks_num);
+		LOGF("\t playgo fallback chunks = %" PRIu32 "%s\n", g_chunks_num,
+		     Config::PlayGoHackEnabled() ? " (playgo_hack)" : " (no playgo-chunk.dat)");
 	}
 
 	return OK;
