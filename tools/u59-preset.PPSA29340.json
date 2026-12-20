@@ -1,4 +1,8 @@
 {
     "KYTY_LABEL_MODE":  "split",
-    "KYTY_CFG_CLONE_REGIONS":  "1"
+    "KYTY_CFG_CLONE_REGIONS":  "1",
+    "KYTY_HANG_TRACE":  "1",
+    "KYTY_HANG_TRACE_IMPORTS":  "0",
+    "KYTY_HANG_TRACE_CP":  "1",
+    "KYTY_HANG_TRACE_CP_WATCH":  "0x107e66e500:8"
 }

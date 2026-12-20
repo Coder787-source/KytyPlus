@@ -354,13 +354,20 @@ void TestDwoAndHalloweenPresets() {
 		      "DWO cold pipeline prefetch settings");
 		const auto halloween = LoadGamePreset(exe, "PPSA29340", unset);
 		const auto halloween_env = EnvFrom(halloween.entries);
-		Check(halloween.status == Status::Loaded && halloween_env.values.size() == 2 &&
+		Check(halloween.status == Status::Loaded && halloween_env.values.size() == 6 &&
 		          halloween_env.values.at("KYTY_LABEL_MODE") == "split",
 		      "Halloween uses completion-visible labels and command-processor overlay");
 		// Five Halloween logs (v7.8 to 37307df) show CS 0x0fecd0aa38db25a6 failing structurization
 		// (a selection region entered from outside) and every one ends in the same menu stall.
 		Check(halloween_env.values.at("KYTY_CFG_CLONE_REGIONS") == "1",
 		      "Halloween retries structurization with private region copies");
+		// Every Halloween log ends with both queues on WAIT_REG_MEM 0x107e66e500 and no record of its
+		// writer: the command-processor trace (cp.csv) logs that address's writes and wait results.
+		Check(halloween_env.values.at("KYTY_HANG_TRACE") == "1" &&
+		          halloween_env.values.at("KYTY_HANG_TRACE_IMPORTS") == "0" &&
+		          halloween_env.values.at("KYTY_HANG_TRACE_CP") == "1" &&
+		          halloween_env.values.at("KYTY_HANG_TRACE_CP_WATCH") == "0x107e66e500:8",
+		      "Halloween traces the command-processor events of the stalled label");
 		const auto explicit_clone = LoadGamePreset(exe, "PPSA29340", [](const std::string& key) {
 			return key == "KYTY_CFG_CLONE_REGIONS";
 		});
