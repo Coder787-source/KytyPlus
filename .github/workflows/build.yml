@@ -919,7 +919,7 @@ jobs:
               --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$RELEASE_TAG" "${assets[@]}" "${note_args[@]}" \
-              --prerelease \
+              --latest \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --notes "$notes" \
