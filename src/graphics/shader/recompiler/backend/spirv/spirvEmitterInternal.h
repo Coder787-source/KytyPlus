@@ -595,7 +595,13 @@ uint32_t EmitSubgroupLocalInvocationId(EmitterState& state);
 // independent lanes: the lane id is the constant 0 and the builtin is not declared.
 inline bool VertexStageLaneIdIsConstant(const EmitterState& state) {
 #if defined(__APPLE__)
-	return state.program.stage == ShaderType::Vertex && !state.split_wave;
+	// KYTY_VS_LANE_ID_CONSTANT=0 (macOS, default on): a vertex stage reads the lane id as a constant;
+	// Metal rejects thread_index_in_simdgroup in vertex functions. 0 emits the builtin as before (A/B).
+	static const bool enabled = [] {
+		const char* value = std::getenv("KYTY_VS_LANE_ID_CONSTANT");
+		return value == nullptr || value[0] != '0';
+	}();
+	return enabled && state.program.stage == ShaderType::Vertex && !state.split_wave;
 #else
 	(void)state;
 	return false;
