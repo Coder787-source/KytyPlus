@@ -589,6 +589,19 @@ DppTargetLane EmitDppTargetLane(EmitterState& state, const IR::DppMoveFlags& fla
 // invocation; its low 5 bits with KYTY_WAVE32_CLUSTERS).
 uint32_t EmitSubgroupLocalInvocationId(EmitterState& state);
 
+// #30 (macOS): Metal does not allow the SubgroupLocalInvocationId builtin in a vertex function
+// (MoltenVK and KosmicKrisp report no VERTEX stage in the subgroup supportedStages), so a vertex
+// shader that reads its lane id failed to build. A vertex shader there runs its invocations as
+// independent lanes: the lane id is the constant 0 and the builtin is not declared.
+inline bool VertexStageLaneIdIsConstant(const EmitterState& state) {
+#if defined(__APPLE__)
+	return state.program.stage == ShaderType::Vertex && !state.split_wave;
+#else
+	(void)state;
+	return false;
+#endif
+}
+
 // KYTY_WAVE32_CLUSTERS: the host subgroup lane of guest lane `lane` of this invocation's wave (the
 // wave's first host lane plus lane & 31); `lane` unchanged without clusters. Every
 // OpGroupNonUniformShuffle index goes through it.

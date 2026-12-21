@@ -566,8 +566,13 @@ FormattedSource ResolveFormattedSource(ValueEmitContext& ctx, const IR::MemoryIn
 	const auto source = Format::ResolveFormattedSource(
 	    info, selector, GetCodegenOptions().format_missing_canonical);
 	if (source.kind == FormattedSourceKind::Invalid) {
-		ExitDescriptorBindingFailure(ctx.state, IR::DescriptorBindingKind::Buffers, mem.resource,
-		                             "buffer descriptor has reserved dst_sel");
+		// #37 (GTA SA): a V# whose dst_sel names a reserved channel (2 or 3) ended the run with a
+		// fatal error in a shader that had compiled before. The component reads as 0 and the
+		// descriptor is logged once (the selector is not a channel the format could supply).
+		NoteFormattedSelectorMissing(ctx.state.program.shader_hash,
+		                             static_cast<uint32_t>(info.format), swizzle,
+		                             "buffer V# reserved dst_sel, read as 0");
+		return FormattedSource {};
 	}
 	return source;
 }

@@ -42,6 +42,9 @@ constexpr int AUDIO_OUT_PORT_TYPE_AUX       = 127;
 constexpr uint32_t AUDIO_OUT_PARAM_FORMAT_MASK = 0x000000ffu;
 constexpr uint64_t AUDIO_OUT_TARGET_LATENCY_US = 40000;
 
+// Queue delay behind the most recent output write (Libs::Audio::OutputQueuedUs).
+std::atomic<uint32_t> g_out_queued_us {0};
+
 constexpr int      AUDIO_IN_SILENT_STATE_DEVICE_NONE = 0x1;
 constexpr uint32_t AUDIO_IN_GRAIN_MAX_ASYNC          = 384;
 
@@ -866,6 +869,14 @@ bool Audio::QueueSdlAudio(PortOut* port, const void* data, bool blocking, float 
 		}
 		port->queue_primed = false;
 		return false;
+	}
+	if (frame_bytes != 0 && port->freq != 0) {
+		const auto queued_after = SDL_GetAudioStreamQueued(port->stream);
+		if (queued_after >= 0) {
+			const auto us = 1000000ULL * static_cast<uint64_t>(queued_after) / frame_bytes / port->freq;
+			g_out_queued_us.store(static_cast<uint32_t>(std::min<uint64_t>(us, 2000000ULL)),
+			                      std::memory_order_relaxed);
+		}
 	}
 	// Unpaced priming must not advance the playback deadline into the future.
 	if (!port->queue_primed) {
@@ -1851,5 +1862,9 @@ int KYTY_SYSV_ABI VoiceQoSInit(void* mem_block, uint32_t mem_size, int32_t app_t
 }
 
 } // namespace VoiceQoS
+
+uint32_t OutputQueuedUs() {
+	return g_out_queued_us.load(std::memory_order_relaxed);
+}
 
 } // namespace Libs::Audio

@@ -934,7 +934,8 @@ void DefineInputs(EmitterState& state) {
 			                            builtin);
 		}
 	}
-	if (state.requirements.subgroup_local_invocation_id || state.split_wave) {
+	if ((state.requirements.subgroup_local_invocation_id || state.split_wave) &&
+	    !VertexStageLaneIdIsConstant(state)) {
 		const auto variable = DefineInterfaceVariable(state, TypeU32(state), spv::StorageClassInput,
 		                                              "gl_SubgroupInvocationID");
 		state.subgroup_local_invocation_id_variable = variable;

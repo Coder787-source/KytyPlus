@@ -109,6 +109,9 @@ uint32_t EmitSubgroupLocalInvocationId(EmitterState& state) {
 		// The workgroup is the wave: its invocation index is the guest lane.
 		return EmitLocalInvocationIndex(state);
 	}
+	if (VertexStageLaneIdIsConstant(state)) {
+		return ConstantU32(state, state.lane_half == 0 ? 0u : 32u);
+	}
 	if (state.subgroup_local_invocation_id_variable == 0) {
 		EXIT("SubgroupLocalInvocationId was not declared before SPIR-V function emission\n");
 	}

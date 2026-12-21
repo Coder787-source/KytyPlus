@@ -475,6 +475,21 @@ static uint64_t LateDropMs() {
 	static const uint64_t ms  = ParseLateDropMs(env != nullptr ? env : "0");
 	return ms;
 }
+// KYTY_AVPLAYER_AUDIO_LATENCY=0|1 (unset: 1; #44): Video() presents a frame when the playback clock
+// minus the audio output queue delay reaches its time stamp. The clock restarts at each audio frame
+// the game fetches, and what the player hears comes that queue delay later (40 ms target, more on
+// a slow device), so without it the picture runs ahead of the sound in movies. 0: the clock as
+// before. The time AvPlayerCurrentTime reports to the game is not changed. Capped at 250 ms.
+static uint64_t VideoAudioLatencyMs() {
+	static const bool on = [] {
+		const auto* v = std::getenv("KYTY_AVPLAYER_AUDIO_LATENCY");
+		return v == nullptr || v[0] == '\0' || std::strcmp(v, "0") != 0;
+	}();
+	if (!on) {
+		return 0;
+	}
+	return std::min<uint64_t>(OutputQueuedUs() / 1000u, 250u);
+}
 // KYTY_AVPLAYER_STATS=1: a video decode statistics line every 5 s while a video plays (one line
 // is always printed when a video stops).
 static bool VideoStatsPeriodic() {
@@ -1100,6 +1115,17 @@ public:
 		       static_cast<uint64_t>(
 		           duration_cast<milliseconds>(now - clock_start - paused_extra).count());
 	}
+	// The clock Video() compares frame time stamps with: CurrentTimeNoLock() minus the audio output
+	// queue delay while the file has audio (#44). Unchanged at the start, before the clock has run
+	// longer than the delay.
+	uint64_t VideoClockNoLock() const {
+		const auto now = CurrentTimeNoLock();
+		if (now == 0 || !audio_id) {
+			return now;
+		}
+		const auto lag = VideoAudioLatencyMs();
+		return now > lag ? now - lag : now;
+	}
 	int Info(uint32_t id, AvPlayerStreamInfo* out) const {
 		if (out == nullptr) {
 			return AVPLAYER_ERROR_INVALID_PARAMS;
@@ -1139,7 +1165,7 @@ public:
 			if (deliver_seek_frame || sync_mode != 0) {
 				return true;
 			}
-			auto now = CurrentTimeNoLock();
+			auto now = VideoClockNoLock();
 			return now == 0 || candidate.info.time_stamp + candidate.timestamp_offset <= now;
 		});
 		if (!frame) {
@@ -1152,7 +1178,7 @@ public:
 		if (const auto tolerance = LateDropMs();
 		    tolerance != UINT64_MAX && !deliver_seek_frame && sync_mode == 0) {
 			while (auto next = video_frames.TryPopIf([&](const ReadyFrame& candidate) {
-				const auto now = CurrentTimeNoLock();
+				const auto now = VideoClockNoLock();
 				return now != 0 &&
 				       candidate.info.time_stamp + candidate.timestamp_offset + tolerance <= now;
 			})) {

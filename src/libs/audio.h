@@ -8,6 +8,12 @@ namespace Libs::Audio {
 void Initialize();
 void Shutdown();
 
+// How long the audio last written to an output port waits in the host queue before it plays, in
+// microseconds (0 before any write). AvPlayer holds its video clock back by it (#44): a movie's
+// audio frame reaches the game, then the output queue, then the speakers, so a picture timed to the
+// moment the game fetched the frame runs ahead of the sound.
+[[nodiscard]] uint32_t OutputQueuedUs();
+
 struct Lifecycle {
 	static constexpr const char* name       = "Audio";
 	static constexpr auto        initialize = Libs::Audio::Initialize;

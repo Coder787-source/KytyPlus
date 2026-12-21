@@ -221,7 +221,7 @@ void TestAsyncStreamingPreset(const char* title_id) {
 		const auto gta = LoadGamePreset(exe, title_id, unset);
 		const auto env = EnvFrom(gta.entries);
 		const bool is_first_light = std::string_view(title_id) == "PPSA11386";
-		Check(gta.status == Status::Loaded && env.values.size() == (is_first_light ? 8u : 3u) &&
+		Check(gta.status == Status::Loaded && env.values.size() == (is_first_light ? 9u : 3u) &&
 		          env.values.at("KYTY_AMPR_ASYNC") == "1",
 		      "the title enables deferred AMPR in both package layouts");
 		if (!is_first_light) {
@@ -250,7 +250,7 @@ void TestAsyncStreamingPreset(const char* title_id) {
 				return key == "KYTY_BINDLESS" || key == "KYTY_RUNTIME_IMAGES";
 			});
 			const auto override_env = EnvFrom(override_renderer.entries);
-			Check(override_env.values.size() == 6 && override_env.values.contains("KYTY_AMPR_ASYNC") &&
+			Check(override_env.values.size() == 7 && override_env.values.contains("KYTY_AMPR_ASYNC") &&
 			          override_env.values.contains("KYTY_CFG_CLONE_REGIONS") &&
 			          override_env.values.contains("KYTY_CFG_CLONE_EXITS"),
 			      "First Light preserves explicit renderer overrides");
@@ -347,10 +347,13 @@ void TestDwoAndHalloweenPresets() {
 		}
 		const auto dwo = LoadGamePreset(exe, "PPSA15972", unset);
 		const auto dwo_env = EnvFrom(dwo.entries);
-		Check(dwo.status == Status::Loaded && dwo_env.values.size() == 3 &&
+		Check(dwo.status == Status::Loaded && dwo_env.values.size() == 6 &&
 		          dwo_env.values.at("KYTY_PIPELINE_PREFETCH") == "1" &&
 		          dwo_env.values.at("KYTY_PIPELINE_PREFETCH_THREADS") == "4" &&
-		          dwo_env.values.at("KYTY_PIPELINE_PREFETCH_PROGRAMS") == "1",
+		          dwo_env.values.at("KYTY_PIPELINE_PREFETCH_PROGRAMS") == "1" &&
+          dwo_env.values.at("KYTY_PIPELINE_SKIP") == "1" &&
+          dwo_env.values.at("KYTY_PIPELINE_SKIP_THREADS") == "4" &&
+          dwo_env.values.at("KYTY_PIPELINE_SKIP_ORDER") == "1",
 		      "DWO cold pipeline prefetch settings");
 		const auto halloween = LoadGamePreset(exe, "PPSA29340", unset);
 		const auto halloween_env = EnvFrom(halloween.entries);
