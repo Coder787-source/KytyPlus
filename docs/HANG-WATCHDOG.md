@@ -96,8 +96,9 @@ The graphics parser and resolver can publish packets concurrently. Packet slots 
 writer guards; a collision or a publisher overtaken after preemption increments `overflow`
 instead of waiting or overwriting a newer packet. Their shared history carries monotonic IDs.
 
-`KYTY_HANG_WATCHDOG=auto` (the release preset) keeps it off until the GPU is selected, then turns it on only for
-NVIDIA RTX 50 (Blackwell) GPUs and logs `Kyty hang watchdog: on/off`.
+The release preset sets `KYTY_HANG_WATCHDOG=1`, so it is on for every GPU. `KYTY_HANG_WATCHDOG=auto` keeps it off
+until the GPU is selected, then turns it on only for NVIDIA RTX 50 (Blackwell) GPUs and logs
+`Kyty hang watchdog: on/off`.
 
 `KYTY_HANG_WATCHDOG=0` disables monitoring and metadata publication. It is a live switch for
 same-process A/B; a process started disabled needs `KYTY_LIVE_FILE` to allow later activation.

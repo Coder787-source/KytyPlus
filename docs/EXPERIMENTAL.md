@@ -283,8 +283,10 @@ From int7 (`u59-windows-20261004-int7`):
 - Shader storage writes are tagged again at command emission when binding preparation submitted their original
   recording (`KYTY_SHADER_WRITE_RETICK=1` in the preset), so a side readback cannot publish old contents before the
   actual GPU write. `KYTY_SHADER_WRITE_RETICK=0` restores the previous behavior.
-- The hang watchdog is on only for NVIDIA RTX 50 GPUs (`KYTY_HANG_WATCHDOG=auto` in the preset; `=1` turns it on for any
-  GPU, `=0` off). When the picture stops for 5 seconds it writes `_HangTrace\watchdog-*\watchdog.txt` beside the
+- The hang watchdog is on for every GPU (`KYTY_HANG_WATCHDOG=1` in the preset; `=auto` restricts it to NVIDIA RTX 50
+  GPUs, `=0` turns it off). The preset also turns on the crash and hang evidence switches: `KYTY_HANG_TRACE=1` (without
+  the import counters), `KYTY_DEVICE_FAULT_DIAGNOSTICS=1`, `KYTY_CP_FAULT_WRITERS=1`, `KYTY_STALL_TRACE=1` and
+  `KYTY_EVENTS_TRACE=1`; set any of them to `0` in `u59-preset.json` to turn it off. When the picture stops for 5 seconds it writes `_HangTrace\watchdog-*\watchdog.txt` beside the
   emulator: what every thread is doing and waiting for. See `docs/HANG-WATCHDOG.md`.
 
 From int5 (`u59-windows-20261003-int5`):
@@ -427,14 +429,14 @@ the default blit leaves. It is off by default; other window sizes are unaffected
 
 ## If the GPU crashes
 
-Add `"KYTY_DEVICE_FAULT_DIAGNOSTICS": "1"` to `u59-preset.json` and run the game until the crash happens again. With
-it, the emulator enables the driver's fault reporting (`VK_EXT_device_fault`, and on NVIDIA the diagnostic checkpoints
+`KYTY_DEVICE_FAULT_DIAGNOSTICS` is on in the shipped `u59-preset.json`, so just run the game until the crash happens
+again (if you turned it off, set it back to `"1"`). With it, the emulator enables the driver's fault reporting (`VK_EXT_device_fault`, and on NVIDIA the diagnostic checkpoints
 and resource tracking). When the device is lost, the console prints a block that starts with `--- Device loss` and
 contains the fault addresses, the driver's fault description and the last GPU checkpoints with the vertex, pixel and
 compute shader hashes of the draws in flight. When the driver returns binary fault data, the emulator also writes it
 to `_device_fault.nv-gpudmp` in its working folder. Send that console text (from the `--- Device loss` line on), the
-`.nv-gpudmp` file if there is one, the GPU model and the driver version. The diagnostics can cost speed, so remove the
-line again afterwards.
+`.nv-gpudmp` file if there is one, the GPU model and the driver version. The diagnostics can cost speed; set the
+line to `"0"` if a game runs slower than before.
 
 ## If Astro Bot stops with "too many objects/batches in this scene"
 
