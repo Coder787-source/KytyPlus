@@ -109,7 +109,8 @@ LoadResult LoadGamePreset(const std::filesystem::path& executable_dir, std::stri
 	}
 	const bool astro = title_id == "PPSA01325" || title_id == "PPSA21564" || title_id == "PPSA21567";
 	if (!astro && title_id != "PPSA03671" && title_id != "PPSA38500" && title_id != "PPSA34299" &&
-	    title_id != "PPSA15972" && title_id != "PPSA29340" && title_id != "PPSA11386") {
+	    title_id != "PPSA15972" && title_id != "PPSA29340" && title_id != "PPSA11386" &&
+	    title_id != "PPSA21915") {
 		return result;
 	}
 	const auto root = executable_dir.filename() == "MacOS" && parent.filename() == "Contents"

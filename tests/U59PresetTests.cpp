@@ -326,6 +326,52 @@ void TestWwePreset() {
 	std::puts("U59PresetTests: WWE runtime descriptor preset passed");
 }
 
+// v8.5 shipped the Undisputed preset in presets/, but LoadGamePreset only searched presets/ for a
+// fixed list of title ids that did not include PPSA21915, so the emulator never applied it (the
+// v8.5 log has no "Per-title preset applied" line and the dispatcher cap stayed at 4096).
+void TestUndisputedPreset() {
+	const auto root = std::filesystem::temp_directory_path() /
+	                  ("kyty_undisputed_tests_" + std::to_string(KYTY_TEST_PID));
+	const auto source = std::filesystem::path(KYTY_U59_PRESET_DIR);
+	const auto unset = [](const std::string&) { return false; };
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+	for (const auto& exe: {root / "flat", root / "KytyPlus.app" / "Contents" / "MacOS"}) {
+		const auto dir = exe.filename() == "flat" ? exe / "presets"
+		                                               : exe.parent_path() / "Resources" / "presets";
+		std::filesystem::create_directories(exe, ec);
+		Check(!ec, "Undisputed executable path");
+		std::filesystem::create_directories(dir, ec);
+		Check(!ec, "Undisputed packaged preset path");
+		const auto file = TitleFileName("PPSA21915");
+		std::filesystem::copy_file(source / file, dir / file, ec);
+		Check(!ec, "install Undisputed preset");
+		const auto preset = LoadGamePreset(exe, "PPSA21915", unset);
+		const auto env = EnvFrom(preset.entries);
+		Check(preset.status == Status::Loaded && env.values.size() == 2 &&
+		          env.values.at("KYTY_DISPATCHER_CAP") == "262144" &&
+		          env.values.at("KYTY_SKIP_EMPTY_INDIRECT") == "0",
+		      "Undisputed is loaded from the packaged presets folder with the raised dispatcher cap "
+		      "and no empty-indirect skipping");
+		// v8.5 log: 72% of the fight's indirect dispatches were skipped as empty (none in the
+		// tutorial that rendered), and only HUD pixels reach the screen.
+		const auto explicit_skip = LoadGamePreset(exe, "PPSA21915", [](const std::string& key) {
+			return key == "KYTY_SKIP_EMPTY_INDIRECT";
+		});
+		Check(!EnvFrom(explicit_skip.entries).values.contains("KYTY_SKIP_EMPTY_INDIRECT"),
+		      "Undisputed preserves an explicit empty-indirect setting");
+		const auto explicit_cap = LoadGamePreset(exe, "PPSA21915", [](const std::string& key) {
+			return key == "KYTY_DISPATCHER_CAP";
+		});
+		Check(!EnvFrom(explicit_cap.entries).values.contains("KYTY_DISPATCHER_CAP"),
+		      "Undisputed preserves an explicit dispatcher cap");
+		Check(LoadGamePreset(exe, "PPSA21916", unset).status == Status::Missing,
+		      "unrelated titles do not receive the Undisputed preset");
+	}
+	std::filesystem::remove_all(root, ec);
+	std::puts("U59PresetTests: Undisputed dispatcher cap preset passed");
+}
+
 void TestDwoAndHalloweenPresets() {
 	const auto root = std::filesystem::temp_directory_path() /
 	                  ("kyty_dwo_halloween_tests_" + std::to_string(KYTY_TEST_PID));
@@ -582,6 +628,7 @@ int main(int argc, char** argv) {
 	TestAsyncStreamingPreset("PPSA38500");
 	TestAsyncStreamingPreset("PPSA11386");
 	TestWwePreset();
+	TestUndisputedPreset();
 	TestDwoAndHalloweenPresets();
 	TestParse();
 	TestLoad();
