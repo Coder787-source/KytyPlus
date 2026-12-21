@@ -2938,6 +2938,15 @@ static int ReadHostFileToGuest(const std::filesystem::path& host_path, uint64_t 
 	}
 
 	const auto            buffer_size = static_cast<size_t>(std::min<uint64_t>(APR_HOST_READ_CHUNK_SIZE, readable));
+	if (Graphics::WatchRange::Enabled()) {
+		// Diagnostic only: which host file and offset fill a watched range (the copy lines carry just
+		// the id). Logged only when this read overlaps a KYTY_WATCH_RANGE entry.
+		char what[768] {};
+		std::snprintf(what, sizeof(what),
+		              "APR read id=0x%08x seq=%" PRIu64 " file_offset=0x%" PRIx64 " file_size=0x%" PRIx64 " host=%s",
+		              file_id, submit_seq, file_offset, file_size, Common::PathToString(host_path).c_str());
+		Graphics::WatchRange::Note(what, destination, readable);
+	}
 	std::vector<uint8_t>  own_buffer;
 	thread_local std::vector<uint8_t> kept_buffer;
 	auto&                 buffer = keep ? kept_buffer : own_buffer;

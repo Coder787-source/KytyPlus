@@ -221,7 +221,7 @@ void TestAsyncStreamingPreset(const char* title_id) {
 		const auto gta = LoadGamePreset(exe, title_id, unset);
 		const auto env = EnvFrom(gta.entries);
 		const bool is_first_light = std::string_view(title_id) == "PPSA11386";
-		Check(gta.status == Status::Loaded && env.values.size() == (is_first_light ? 10u : 3u) &&
+		Check(gta.status == Status::Loaded && env.values.size() == (is_first_light ? 10u : 4u) &&
 		          env.values.at("KYTY_AMPR_ASYNC") == "1",
 		      "the title enables deferred AMPR in both package layouts");
 		if (!is_first_light) {
@@ -239,6 +239,11 @@ void TestAsyncStreamingPreset(const char* title_id) {
 			});
 			Check(!EnvFrom(override_zero.entries).values.contains("KYTY_AMM_AUTO_ZERO"),
 			      "GTA VI preserves the explicit AMM auto-zero override");
+			// Diagnostic only (issue #38): the four slot addresses read by the faulting loop in all 12
+			// captures (two mapping bases, two slots each). Logs APR copies, maps and the source file.
+			Check(env.values.at("KYTY_WATCH_RANGE") ==
+			          "0xe01685c0d8:8,0xe016720418:8,0xe01785c0d8:8,0xe017720418:8",
+			      "GTA VI watches the issue #38 fault slots");
 		}
 		if (is_first_light) {
 			// First Light's story load skips runtime-descriptor shaders on v8.1.
