@@ -405,15 +405,19 @@ void TestDwoAndHalloweenPresets() {
 			std::filesystem::copy_file(source / file, dir / file, ec);
 			Check(!ec, "install title preset");
 		}
+		// Every slow Dynasty Warriors log (v7.5 to v8.6) shows the guest GPU-finish wait at 2.0 s and one
+		// "CP frame fence: queue 0 waited over 2 s" line; the November KytyPS5 build without the fence runs
+		// the same scene at 25 to 49 FPS. KYTY_FRAME_FENCE=0 removes the 2 s hold per frame.
 		const auto dwo = LoadGamePreset(exe, "PPSA15972", unset);
 		const auto dwo_env = EnvFrom(dwo.entries);
-		Check(dwo.status == Status::Loaded && dwo_env.values.size() == 6 &&
+		Check(dwo.status == Status::Loaded && dwo_env.values.size() == 7 &&
 		          dwo_env.values.at("KYTY_PIPELINE_PREFETCH") == "1" &&
 		          dwo_env.values.at("KYTY_PIPELINE_PREFETCH_THREADS") == "4" &&
 		          dwo_env.values.at("KYTY_PIPELINE_PREFETCH_PROGRAMS") == "1" &&
           dwo_env.values.at("KYTY_PIPELINE_SKIP") == "1" &&
           dwo_env.values.at("KYTY_PIPELINE_SKIP_THREADS") == "4" &&
-          dwo_env.values.at("KYTY_PIPELINE_SKIP_ORDER") == "1",
+          dwo_env.values.at("KYTY_PIPELINE_SKIP_ORDER") == "1" &&
+		          dwo_env.values.at("KYTY_FRAME_FENCE") == "0",
 		      "DWO cold pipeline prefetch settings");
 		const auto halloween = LoadGamePreset(exe, "PPSA29340", unset);
 		const auto halloween_env = EnvFrom(halloween.entries);
