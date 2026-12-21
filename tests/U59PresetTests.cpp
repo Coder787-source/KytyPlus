@@ -221,7 +221,7 @@ void TestAsyncStreamingPreset(const char* title_id) {
 		const auto gta = LoadGamePreset(exe, title_id, unset);
 		const auto env = EnvFrom(gta.entries);
 		const bool is_first_light = std::string_view(title_id) == "PPSA11386";
-		Check(gta.status == Status::Loaded && env.values.size() == (is_first_light ? 9u : 3u) &&
+		Check(gta.status == Status::Loaded && env.values.size() == (is_first_light ? 10u : 3u) &&
 		          env.values.at("KYTY_AMPR_ASYNC") == "1",
 		      "the title enables deferred AMPR in both package layouts");
 		if (!is_first_light) {
@@ -250,7 +250,7 @@ void TestAsyncStreamingPreset(const char* title_id) {
 				return key == "KYTY_BINDLESS" || key == "KYTY_RUNTIME_IMAGES";
 			});
 			const auto override_env = EnvFrom(override_renderer.entries);
-			Check(override_env.values.size() == 7 && override_env.values.contains("KYTY_AMPR_ASYNC") &&
+			Check(override_env.values.size() == 8 && override_env.values.contains("KYTY_AMPR_ASYNC") &&
 			          override_env.values.contains("KYTY_CFG_CLONE_REGIONS") &&
 			          override_env.values.contains("KYTY_CFG_CLONE_EXITS"),
 			      "First Light preserves explicit renderer overrides");
@@ -274,6 +274,17 @@ void TestAsyncStreamingPreset(const char* title_id) {
 			});
 			Check(!EnvFrom(override_exits.entries).values.contains("KYTY_CFG_CLONE_EXITS"),
 			      "First Light preserves the explicit exit cloning setting");
+			// 007 run on a Radeon 780M (v8.6 source): with the translated-program cache off, the 24,260-
+			// instruction compute shader 0xe817a640edfde0d8 and others were translated again on every
+			// launch (draw/dispatch blocked 6 to 10 s each, hang watchdog at 5 s); with it on, the second
+			// launch loaded 214 sources in 21 ms and had no compile waits.
+			Check(env.values.at("KYTY_PROGRAM_CACHE") == "1",
+			      "First Light keeps translated programs between launches");
+			const auto override_cache = LoadGamePreset(exe, title_id, [](const std::string& key) {
+				return key == "KYTY_PROGRAM_CACHE";
+			});
+			Check(!EnvFrom(override_cache.entries).values.contains("KYTY_PROGRAM_CACHE"),
+			      "First Light preserves the explicit program cache setting");
 		}
 		const auto explicit_ampr = LoadGamePreset(exe, title_id, [](const std::string& key) {
 			return key == "KYTY_AMPR_ASYNC";
