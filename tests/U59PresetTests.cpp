@@ -306,12 +306,15 @@ void TestWwePreset() {
 		Check(!ec, "install WWE preset");
 		const auto preset = LoadGamePreset(exe, "PPSA34299", unset);
 		const auto env = EnvFrom(preset.entries);
-		Check(preset.status == Status::Loaded && env.values.size() == 5 &&
+		Check(preset.status == Status::Loaded && env.values.size() == 8 &&
 		          env.values.at("KYTY_BINDLESS") == "1" &&
 		          env.values.at("KYTY_RUNTIME_IMAGES") == "1" &&
 		          env.values.at("KYTY_BINDLESS_RETRY_LATE_DIRECT_VIEW") == "1" &&
 		          env.values.at("KYTY_BINDLESS_SAMPLERS") == "1" &&
-		          env.values.at("KYTY_SRT_UNRESOLVED_ALL") == "1",
+		          env.values.at("KYTY_SRT_UNRESOLVED_ALL") == "1" &&
+					  env.values.at("KYTY_BINDLESS_REQ_LOG") == "256" &&
+					  env.values.at("KYTY_BINDLESS_INCOMPATIBLE_LOG") == "64" &&
+					  env.values.at("KYTY_BINDLESS_KEY_LOG") == "1",
 		      "WWE enables runtime descriptor paths and bounded direct texture retries");
 		const auto explicit_runtime = LoadGamePreset(exe, "PPSA34299", [](const std::string& key) {
 			return key == "KYTY_RUNTIME_IMAGES" || key == "KYTY_BINDLESS_RETRY_LATE_DIRECT_VIEW";
