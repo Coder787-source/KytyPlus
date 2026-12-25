@@ -27,7 +27,7 @@ constexpr size_t      kSwitchCount = std::size(kSwitches) - 1;
 // bda_force_shaders, dispatcher_cap, rt_node_budget, rt_function, lds_limit_override, call_loop_cap.
 // Add a new member to the fingerprint below, then update this size (a new bool can fill padding
 // and leave it).
-static_assert(sizeof(CodegenOptions) == 256,"CodegenOptions changed: update CodegenFingerprint");
+static_assert(sizeof(CodegenOptions) == 264,"CodegenOptions changed: update CodegenFingerprint");
 #endif
 
 class Bytes {
@@ -51,8 +51,17 @@ private:
 
 } // namespace
 
+bool CodegenVersionPinned() {
+	static const bool pinned = [] {
+		const char* value = std::getenv("KYTY_PROGRAM_CACHE_CODEGEN");
+		return value != nullptr && std::strlen(value) == std::strlen(KYTY_CODEGEN_VERSION);
+	}();
+	return pinned;
+}
+
 std::string_view CodegenVersion() {
-	return KYTY_CODEGEN_VERSION;
+	return CodegenVersionPinned() ? std::string_view(std::getenv("KYTY_PROGRAM_CACHE_CODEGEN"))
+	                              : std::string_view(KYTY_CODEGEN_VERSION);
 }
 
 std::span<const char* const> CodegenSwitches() {
@@ -378,6 +387,9 @@ std::vector<uint8_t> CodegenFingerprint() {
 	if (options.workgroup_images) {
 		b.Text("workgroup_images");
 	}
+	if (!options.lane_record_images) {
+		b.Text("no_lane_record_images");
+	}
 	if (options.table_key_bounds) {
 		b.Text("table_key_bounds");
 	}
@@ -523,8 +535,16 @@ std::vector<uint8_t> CodegenFingerprint() {
 	b.U64(BufferCache::CACHING_PAGESIZE);
 	b.U64(BufferCache::BDA_STORE_LOG_ENTRIES); // LogBdaStore compares the log's count with it
 
-	b.U32(static_cast<uint32_t>(kSwitchCount));
+	// KYTY_PROGRAM_CACHE_CODEGEN: the switches the pinned version did not have stay out.
+	const auto added = [](std::string_view name) {
+		return CodegenVersionPinned() &&
+		       (name == "KYTY_PROGRAM_CACHE_CODEGEN" || name == "KYTY_LANE_RECORD_IMAGES");
+	};
+	uint32_t count = 0;
+	for (size_t i = 0; i < kSwitchCount; ++i) count += added(kSwitches[i]) ? 0u : 1u;
+	b.U32(count);
 	for (size_t i = 0; i < kSwitchCount; ++i) {
+		if (added(kSwitches[i])) continue;
 		b.Text(kSwitches[i]);
 		const auto* value = std::getenv(kSwitches[i]);
 		b.U8(value != nullptr ? 1u : 0u);

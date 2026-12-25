@@ -25,6 +25,10 @@ namespace Libs::Graphics::ShaderRecompiler {
 //   variable named in a string literal of the build-time source set (CodegenSwitches(): collected
 //   by the same script, so a switch added to the recompiler joins the fingerprint on its own).
 [[nodiscard]] std::string_view CodegenVersion();
+// KYTY_PROGRAM_CACHE_CODEGEN=<64 hex digits> (a development aid, unset by default): use the program
+// cache files of that codegen version, for a build whose translator changes only add programs that
+// were skipped before. Stored skip verdicts are translated again.
+[[nodiscard]] bool CodegenVersionPinned();
 [[nodiscard]] std::span<const char* const> CodegenSwitches();
 [[nodiscard]] std::vector<uint8_t> CodegenFingerprint();
 

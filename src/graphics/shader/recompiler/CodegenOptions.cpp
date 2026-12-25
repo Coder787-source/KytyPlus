@@ -154,6 +154,7 @@ CodegenOptions FromEnvironment() {
 	options.bindless_strided = EnvFlag("KYTY_BINDLESS_STRIDE", options.bindless_strided);
 	options.bindless_samplers = EnvFlag("KYTY_BINDLESS_SAMPLERS", options.bindless_samplers);
 	options.workgroup_images = EnvFlag("KYTY_WORKGROUP_IMAGES", options.workgroup_images);
+	options.lane_record_images = EnvFlag("KYTY_LANE_RECORD_IMAGES", options.lane_record_images);
 	options.table_key_bounds = EnvFlag("KYTY_TABLE_KEY_BOUNDS", options.table_key_bounds);
 	{
 		const auto selector_bit = [&](const char* name, uint8_t bit) {

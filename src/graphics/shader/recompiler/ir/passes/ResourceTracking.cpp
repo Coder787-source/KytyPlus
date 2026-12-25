@@ -1359,6 +1359,162 @@ private:
 		return true;
 	}
 
+	// KYTY_LANE_RECORD_IMAGES: every lane of `mask` is a lane of `lanes`: the masks are equal, a
+	// conjunction with it, or a waterfall loop's exec (a Phi of such masks).
+	bool LanesWithin(Value mask, Value lanes, std::vector<const Inst*>& visited) const {
+		mask = mask.Resolve();
+		if (mask == lanes.Resolve() || EquivalentValue(m_program, mask, lanes)) return true;
+		const auto* inst = mask.TryInstruction();
+		if (inst == nullptr || visited.size() > 64u) return false;
+		if (std::ranges::find(visited, inst) != visited.end()) return true;
+		visited.push_back(inst);
+		if (inst->GetOpcode() == ValueOpcode::LogicalAnd) {
+			auto left = visited;
+			if (LanesWithin(inst->Arg(0), lanes, left)) {
+				visited = std::move(left);
+				return true;
+			}
+			return LanesWithin(inst->Arg(1), lanes, visited);
+		}
+		if (inst->GetOpcode() == ValueOpcode::Phi) {
+			for (uint32_t arm = 0; arm < inst->NumArgs(); ++arm) {
+				if (!LanesWithin(inst->Arg(arm), lanes, visited)) return false;
+			}
+			return inst->NumArgs() != 0u;
+		}
+		return false;
+	}
+
+	// The value a register holds in the lanes of `mask`: through select(exec, new, old).
+	Value LaneValue(Value value, Value mask) const {
+		for (uint32_t depth = 0; depth < 16u; ++depth) {
+			value            = value.Resolve();
+			const auto* inst = value.TryInstruction();
+			std::vector<const Inst*> visited;
+			if (inst == nullptr || inst->GetOpcode() != ValueOpcode::SelectU32 ||
+			    inst->NumArgs() != 3u || !LanesWithin(mask, inst->Arg(0), visited)) {
+				return value;
+			}
+			value = inst->Arg(1);
+		}
+		return value;
+	}
+
+	// A raw 32-bit structured load's record dword: value (in the lanes of `mask`) is dword
+	// `offset` / 4 of the record that `load` reads at its index operand.
+	const Inst* StructuredRecordDword(Value value, Value mask, uint32_t& offset) const {
+		const auto* load      = LaneValue(value, mask).TryInstruction();
+		uint32_t    component = 0;
+		if (load != nullptr && (load->GetOpcode() == ValueOpcode::CompositeExtractU32x2 ||
+		                        load->GetOpcode() == ValueOpcode::CompositeExtractU32x3 ||
+		                        load->GetOpcode() == ValueOpcode::CompositeExtractU32x4)) {
+			if (!ImmediateU32(load->Arg(1), component) || component > 3u) return nullptr;
+			load = load->Arg(0).Resolve().TryInstruction();
+		}
+		if (load == nullptr || load->NumArgs() != 5u ||
+		    (load->GetOpcode() != ValueOpcode::LoadBufferU32 &&
+		     load->GetOpcode() != ValueOpcode::LoadBufferU32x2 &&
+		     load->GetOpcode() != ValueOpcode::LoadBufferU32x3 &&
+		     load->GetOpcode() != ValueOpcode::LoadBufferU32x4)) {
+			return nullptr;
+		}
+		std::vector<const Inst*> visited;
+		const auto memory_index = load->Flags<MemoryFlags>().index;
+		if (!LanesWithin(mask, load->Arg(4), visited) || memory_index >= m_program.memory_info.size()) {
+			return nullptr;
+		}
+		const auto& memory  = m_program.memory_info[memory_index];
+		uint32_t    voffset = 1u, soffset = 1u;
+		if (memory.kind != ResourceKind::Buffer || memory.formatted || memory.data_bits != 32u ||
+		    (memory.offset & 3u) != 0u || memory.offset > 0xfffu ||
+		    !ImmediateU32(load->Arg(2), voffset) || voffset != 0u ||
+		    !ImmediateU32(load->Arg(3), soffset) || soffset != 0u) {
+			return nullptr;
+		}
+		offset = memory.offset + component * 4u;
+		return load;
+	}
+
+	// KYTY_LANE_RECORD_IMAGES (default on): a storage image whose heap key each lane reads from
+	// records of one structured buffer (007 First Light's CS 0x44dac243fc373083, which writes
+	// texels of its streaming page tables): lane i < count reads update record i, whose `slot`
+	// dword selects record first + slot, whose `key` dword (V_READFIRSTLANE) is the heap key. The
+	// host reads the same records, so exactly the textures the updates write are bound: records no
+	// update selects keep the keys of earlier frames, which name unrelated textures by then.
+	//   selector: source and `key` offset, stride 0 (the V#'s own); ranks: source and `slot` offset;
+	//   selector_first: first; key_count: count.
+	// Only programs that were skipped before get this plan.
+	bool MatchLaneRecordKey(Value key, uint32_t pc, DescriptorSource::IndirectDescriptor& indirect,
+	                        DescriptorSource& material_source) {
+		const auto* lane = key.Resolve().TryInstruction();
+		if (lane == nullptr || lane->GetOpcode() != ValueOpcode::ReadFirstLane ||
+		    lane->NumArgs() != 2u) {
+			return WhyNot(__LINE__);
+		}
+		// The host reads the records before the dispatch: nothing but image stores may write.
+		for (const auto* block: m_program.blocks) {
+			for (const auto& inst: *block) {
+				const auto op     = inst.GetOpcode();
+				const auto buffer = BufferAccessOf(op);
+				if (buffer == BufferAccess::Write || buffer == BufferAccess::Atomic ||
+				    AddressOpcodeInfoOf(op).access == AddressAccess::Write) {
+					return WhyNot(__LINE__);
+				}
+			}
+		}
+		uint32_t    key_offset = 0, slot_offset = 0, first = 0;
+		const auto* key_load = StructuredRecordDword(lane->Arg(0), lane->Arg(1), key_offset);
+		if (key_load == nullptr) return WhyNot(__LINE__);
+		// The key's record: first + slot.
+		const auto  mask = key_load->Arg(4);
+		Value       slot = LaneValue(key_load->Arg(1), mask);
+		const auto* sum  = slot.TryInstruction();
+		if (sum != nullptr && sum->GetOpcode() == ValueOpcode::IAdd32 && sum->NumArgs() == 2u) {
+			if (ImmediateU32(sum->Arg(0), first)) {
+				slot = sum->Arg(1);
+			} else if (ImmediateU32(sum->Arg(1), first)) {
+				slot = sum->Arg(0);
+			}
+		}
+		const auto* update_load = StructuredRecordDword(slot, mask, slot_offset);
+		if (update_load == nullptr || first > INT32_MAX ||
+		    !EquivalentValue(m_program, update_load->Arg(0), key_load->Arg(0))) {
+			return WhyNot(__LINE__);
+		}
+		// The update's record is below a count the host can evaluate: the load's exec is
+		// index < count, as the compiler writes it.
+		const auto  index = LaneValue(update_load->Arg(1), update_load->Arg(4));
+		const auto* guard = update_load->Arg(4).Resolve().TryInstruction();
+		Value       count;
+		if (guard != nullptr && guard->GetOpcode() == ValueOpcode::LogicalNot) {
+			const auto* compare = guard->Arg(0).Resolve().TryInstruction();
+			if (compare != nullptr && compare->GetOpcode() == ValueOpcode::ULessThanEqual32 &&
+			    EquivalentValue(m_program, compare->Arg(1), index)) {
+				count = compare->Arg(0);
+			}
+		} else if (guard != nullptr && guard->GetOpcode() == ValueOpcode::ULessThan32 &&
+		           EquivalentValue(m_program, guard->Arg(0), index)) {
+			count = guard->Arg(1);
+		}
+		if (count.IsEmpty() || !ValidateRuntimeValue(m_program, count, RuntimeValueType::Integer)) {
+			return WhyNot(__LINE__);
+		}
+		const auto* material_handle = key_load->Arg(0).Resolve().TryInstruction();
+		if (material_handle == nullptr ||
+		    material_handle->GetOpcode() != ValueOpcode::GetBufferResource ||
+		    !MakeRuntimeTableSource(*material_handle, pc, material_source)) {
+			return WhyNot(__LINE__);
+		}
+		const auto source = InternSource(material_source);
+		indirect.selector.emplace(DescriptorSource::IndirectDescriptor::SelectorRead {
+		    .source = source, .stride = 0u, .offset = key_offset});
+		indirect.selector->ranks = DescriptorSource::IndirectDescriptor::SelectorRead::MaskRanks {
+		    .source = source, .stride = 0u, .offset = slot_offset};
+		indirect.selector_first = Value(first);
+		indirect.key_count      = count.Resolve();
+		return true;
+	}
+
 	Value BoundedLoopCount(Value key, const Block* use) const {
 		const auto* phi = key.Resolve().TryInstruction();
 		if (m_shader_writes || phi == nullptr || phi->GetOpcode() != ValueOpcode::Phi ||
@@ -3323,15 +3479,29 @@ private:
 			});
 			// The host reads key k's T# at table_offset + k * table_stride: any 4-byte-aligned
 			// stride that holds a T# (GT7's 188-byte material records).
-			if (!BindlessImagesEnabled() || !sampled_only || table_source.dword_count != 4u ||
-			    table_stride < (r128 ? 16u : 32u) || (table_stride & 3u) != 0u) {
-				return WhyNot(__LINE__);
+			const bool stores_only = std::ranges::all_of(handle.Uses(), [](const Use& use) {
+				return use.user->GetOpcode() == ValueOpcode::ImageWrite;
+			});
+			if (stores_only && GetCodegenOptions().lane_record_images && masked == nullptr &&
+			    !word0_shared && table_stride == 32u && !r128 && table_source.dword_count == 4u &&
+			    (table_offset & 3u) == 0u) {
+				indirect              = {};
+				indirect.table_offset = table_offset;
+				material_source       = {};
+				if (!MatchLaneRecordKey(key, pc, indirect, material_source)) {
+					return false;
+				}
+			} else {
+				if (!BindlessImagesEnabled() || !sampled_only || table_source.dword_count != 4u ||
+				    table_stride < (r128 ? 16u : 32u) || (table_stride & 3u) != 0u) {
+					return WhyNot(__LINE__);
+				}
+				indirect              = {};
+				indirect.table_offset = table_offset;
+				indirect.table_stride = table_stride;
+				indirect.bindless     = true;
+				material_source       = {};
 			}
-			indirect              = {};
-			indirect.table_offset = table_offset;
-			indirect.table_stride = table_stride;
-			indirect.bindless     = true;
-			material_source       = {};
 		}
 		if (masked != nullptr) {
 			// The shader looks up key & (mask >> 5), computed where the S_AND computes the offset

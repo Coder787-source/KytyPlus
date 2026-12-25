@@ -939,6 +939,12 @@ struct CodegenOptions {
 	// own group's image by the workgroup id. Off: such a program is skipped ("computes a descriptor
 	// at runtime that has no BDA path"), as before.
 	bool workgroup_images = false;
+	// KYTY_LANE_RECORD_IMAGES=0 turns off (default on): a compute shader that stores to a storage
+	// image whose heap key each lane reads from a structured buffer record (007 First Light's CS
+	// 0x44dac243fc373083, which writes texels of its streaming page tables) binds the textures its
+	// update records name, and the shader selects by the key. Off: such a program is
+	// skipped ("descriptor computed at runtime without a BDA path"), as before.
+	bool lane_record_images = true;
 	// KYTY_TABLE_KEY_BOUNDS=1 (default off; adapted from upstream KytyPS5 dfcf1c0b0, 20bb268a4,
 	// a3ac6d0d3 and b2053c286): an address-table image key that neither a bit scan nor a bounded
 	// loop covers is enumerated up to a constant maximum proven from its value (truncated clamped

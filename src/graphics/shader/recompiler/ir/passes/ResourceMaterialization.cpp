@@ -37,6 +37,8 @@ Live::Switch g_buffer_refresh_fusion("KYTY_BUFFER_REFRESH_FUSION", Live::ParseDe
 
 constexpr uint64_t AddressMask            = 0x0000ffffffffffffull;
 constexpr uint64_t MaxIndirectImageProbes = 65536u;
+// KYTY_LANE_RECORD_IMAGES: the updates one dispatch may make.
+constexpr uint32_t MaxLaneRecordUpdates = 65536u;
 
 // KYTY_WORKGROUP_IMAGES: set when a materialization on this thread failed for want of workgroup
 // counts (TakeWorkgroupCountsMissing).
@@ -696,6 +698,72 @@ bool MaterializeIndirectImage(const ResourcePlan& program,
 		}
 		keys.resize(key_count);
 		std::iota(keys.begin(), keys.end(), first);
+	} else if (indirect.selector->stride == 0u) {
+		// KYTY_LANE_RECORD_IMAGES (ResourceTracking MatchLaneRecordKey): update record i < count
+		// selects record first + slot, which holds the key. Only those keys.
+		ShaderBufferResource material;
+		uint32_t             first = 0, count = 0;
+		if (!indirect.selector->ranks || !DecodeBufferDescriptor(material_value, material) ||
+		    table_value.dword_count != 4u || !clean.Evaluate(indirect.selector_first, first) ||
+		    !clean.Evaluate(indirect.key_count, count) || material.Stride() < 4u ||
+		    (material.Stride() & 3u) != 0u || material.SwizzleEnabled() || material.AddTid() ||
+		    indirect.selector->offset + 4u > material.Stride() ||
+		    indirect.selector->ranks->offset + 4u > material.Stride()) {
+			return false;
+		}
+		const uint64_t records = material.GetSize() / material.Stride();
+		// An update past the V# reads zeros: slot 0.
+		if (count > MaxLaneRecordUpdates || records * material.Stride() > UINT32_MAX) {
+			return false;
+		}
+		const auto read_dword = [&](uint64_t record, uint32_t offset, uint32_t& value) {
+			value = 0u;
+			return record >= records ||
+			       ReadScalarTable(material.Base48(), material.GetSize(),
+			                       static_cast<uint32_t>(record * material.Stride() + offset), runtime,
+			                       {&value, 1});
+		};
+		keys.reserve(count);
+		for (uint32_t update = 0; update < count; ++update) {
+			uint32_t slot = 0;
+			if (!read_dword(update, indirect.selector->ranks->offset, slot)) return false;
+			keys.push_back(slot);
+		}
+		std::ranges::sort(keys);
+		keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+		for (auto& slot: keys) {
+			uint32_t key = 0;
+			if (!read_dword(static_cast<uint32_t>(first + slot), indirect.selector->offset, key)) {
+				return false;
+			}
+			slot = key;
+		}
+		std::ranges::sort(keys);
+		keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+		// A key past the heap selects no texture (its T# reads as zeros).
+		std::erase_if(keys, [&](uint32_t key) {
+			return uint64_t {key} * 32u + indirect.table_offset + 32u > table_size;
+		});
+		if (static std::atomic<uint32_t> logged {0}; logged.load(std::memory_order_relaxed) < 12u &&
+		    !keys.empty() && logged.fetch_add(1, std::memory_order_relaxed) < 12u) {
+			std::string text;
+			for (const auto key: keys) {
+				std::array<uint32_t, 8> words {};
+				(void)ReadScalarTable(table_base, table_size, key * 32u + indirect.table_offset, runtime,
+				                      words);
+				if (text.size() < 400u) {
+					text += fmt::format(" {}:{:08x}/{:08x}/{:08x}/{:08x}", key, words[0], words[1], words[2],
+					                    words[3]);
+				}
+			}
+			std::printf("KYTY_LANE_RECORD_IMAGES: %u updates write %zu textures (key:T#):%s\n", count,
+			            keys.size(), text.c_str());
+			std::fflush(stdout);
+		}
+		if (keys.empty()) {
+			snapshot.images[image_index]             = {};
+			snapshot.images[image_index].dword_count = 8u;
+		}
 	} else if (indirect.selector->bitset) {
 		// KYTY_SELECTOR_BITSET (adapted from upstream 145578ac0 and 914a3bb4b): the keys are
 		// first + count - 1 - rank for every rank some bitmap record of the buffer sets.
@@ -2075,7 +2143,8 @@ ResourcePlan ExtractResourcePlan(const Program& program) {
 			MarkCleanFlatSlots(plan, Source(plan, indirect.selector->ranks->source),
 			                   plan.clean_flat_slots);
 		}
-		if (GetCodegenOptions().selector_keys != 0u) {
+		if (GetCodegenOptions().selector_keys != 0u ||
+		    (indirect.selector && indirect.selector->stride == 0u)) {
 			MarkCleanFlatSlots(plan, nullptr, plan.clean_flat_slots, indirect.key_count);
 			MarkCleanFlatSlots(plan, nullptr, plan.clean_flat_slots, indirect.selector_first);
 		}
