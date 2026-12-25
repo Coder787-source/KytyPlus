@@ -44,6 +44,7 @@
 #include "graphics/host_gpu/renderer/pipeline/pipelineCompileQueue.h"
 #include "graphics/host_gpu/renderer/pipeline/pipelineCacheMappedFile.h"
 #include "graphics/host_gpu/renderer/pipeline/programDiskCache.h"
+#include "graphics/host_gpu/renderer/pipeline/rejectedShader.h"
 #include "graphics/host_gpu/renderer/pipeline/rtSession.h"
 #include "graphics/host_gpu/renderer/pipeline/shaderPrecompile.h"
 #include "graphics/host_gpu/renderer/pipeline/stagePrepWorker.h"
@@ -521,6 +522,11 @@ void FlushCompileStall() {
 	AtomicMax(g_compile_totals.stall_max_ns, ns);
 	AtomicMax(g_compile_totals.window_stall_max_ns, ns);
 	HangTrace::RecordCompileStall(ns);
+}
+
+// A shader module as the key of RejectedShader's code.
+uint64_t ModuleKey(vk::ShaderModule module) {
+	return (uint64_t)static_cast<VkShaderModule>(module); // NOLINT: a pointer or an integer by platform
 }
 
 // Content hashes of the program cache's shader modules: XXH3-64 of the SPIR-V the program cache
@@ -3618,6 +3624,9 @@ struct PipelineCache::ProgramCache {
 			module = CompileSPV(driver_spirv, device);
 		}
 		g_shader_modules.Add(module, driver_spirv);
+		if (options.stage == ShaderType::Compute && RejectedShader::Enabled()) {
+			RejectedShader::Keeper().Keep(ModuleKey(module), driver_spirv);
+		}
 		times.module_ns = CompileClockNs() - module_begin;
 		EXIT_IF(module == nullptr);
 		PipelineStats::RegisterModule(module, stage_name, options.shader_hash); // KYTY_PIPELINE_STATS
@@ -4920,6 +4929,10 @@ struct PipelineCache::ProgramCache {
 			// KYTY_CALL_EXCLUDE_FAILED: a stored refusal of a function expansion (an older cache) is
 			// translated again, so the callee behind it is learned and left out.
 			if (usable && disk_source->skip_dispatch && ExpansionHasBodies(params.call_expansion)) {
+				usable = false;
+			}
+			// KYTY_PROGRAM_CACHE_CODEGEN: this build may translate what the older one refused.
+			if (usable && disk_source->skip_dispatch && ShaderRecompiler::CodegenVersionPinned()) {
 				usable = false;
 			}
 			if (usable && SyncVerify()) {
@@ -11687,6 +11700,36 @@ PipelineCache::GetComputePipeline(const ShaderComputeInputInfo& input_info,
 	CreatePipelineInternal(m_graphics, *cached, input_info, compute_program.module, m_driver_cache,
 	                       fast_hook ? &fast_hook : nullptr,
 	                       tolerate_failure ? &build_result : nullptr);
+	// A driver that refuses the shader (not out of memory, not a lost device) is asked again without
+	// its pipeline cache and with optimizations off, then also without the required subgroup size
+	// where the device's own size is that size anyway. Nothing is lost: the dispatches would be
+	// skipped (issue #30, Metal).
+	if (tolerate_failure && (build_result == vk::Result::eErrorInitializationFailed ||
+	                         build_result == vk::Result::eErrorUnknown)) {
+		const auto required = m_graphics.ComputeSubgroupSize(
+		    input_info.stage.program->wave_size, input_info.host_subgroup_size);
+		const bool can_relax = required != 0 && (m_graphics.subgroup_size == required ||
+		                                         (m_graphics.min_subgroup_size == required &&
+		                                          m_graphics.max_subgroup_size == required));
+		for (uint32_t attempt = 0; attempt < (can_relax ? 2u : 1u); attempt++) {
+			ComputePipelineCreateHook retry = [&](const vk::ComputePipelineCreateInfo& info, vk::Pipeline* pipeline) {
+				auto edited = info;
+				edited.flags |= vk::PipelineCreateFlagBits::eDisableOptimization;
+				if (attempt != 0) edited.stage.pNext = nullptr;
+				return m_graphics.device.createComputePipelines(nullptr, 1, &edited, nullptr, pipeline);
+			};
+			const auto first_result = build_result;
+			CreatePipelineInternal(m_graphics, *cached, input_info, compute_program.module, m_driver_cache, &retry,
+			                       &build_result);
+			if (build_result == vk::Result::eSuccess && cached->pipeline != nullptr) {
+				PipelineCacheLog("Compute pipeline CS=0x{:016x}: the graphics driver refused it ({}) and built it with "
+				                 "optimizations off{}",
+				                 cs_hash, vk::to_string(first_result),
+				                 attempt != 0 ? " and its own subgroup size" : "");
+				break;
+			}
+		}
+	}
 	if (tolerate_failure && (build_result != vk::Result::eSuccess || cached->pipeline == nullptr)) {
 		static std::atomic<uint32_t> reported {0};
 		const auto                   count = reported.fetch_add(1, std::memory_order_relaxed) + 1u;
@@ -11701,6 +11744,14 @@ PipelineCache::GetComputePipeline(const ShaderComputeInputInfo& input_info,
 			LOGF("%s", text.c_str());
 			std::fprintf(stderr, "%s", text.c_str());
 		}
+		if (const auto words = RejectedShader::Keeper().Take(ModuleKey(compute_program.module)); !words.empty()) {
+			const auto path = RejectedShader::Save(cs_hash, words);
+			PipelineCacheLog("Rejected compute shader 0x{:016x}: {} lds_bytes={} lds_in_buffer={} wave={}; {}", cs_hash,
+			                 RejectedShader::Summarize(words), input_info.lds_size_dwords * 4u,
+			                 input_info.lds_storage ? 1 : 0, input_info.stage.program->wave_size,
+			                 path.empty() ? std::string("its SPIR-V could not be saved")
+			                              : "its SPIR-V is in " + path + " (KYTY_KEEP_REJECTED_SHADERS)");
+		}
 		cached->pipeline        = nullptr;
 		cached->pipeline_layout = nullptr;
 		cached->build_failed    = true;
@@ -11709,6 +11760,7 @@ PipelineCache::GetComputePipeline(const ShaderComputeInputInfo& input_info,
 		FlushCompileStall();
 		return *failed->second;
 	}
+	RejectedShader::Keeper().Drop(ModuleKey(compute_program.module));
 	GpuOpProfiler::RegisterComputePipeline(cached->pipeline, compute_program.id);
 	const auto created_pipeline = cached->pipeline;
 
