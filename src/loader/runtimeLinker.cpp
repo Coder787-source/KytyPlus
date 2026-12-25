@@ -1066,6 +1066,25 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 				}
 			}
 			dump_words("KYTY_WATCH_RANGE file start", info->r8 & ~uint64_t {0x7fffff}, 16);
+			// Issue #38: r8 is one past the end of a pointer array. The loop keeps the end it computed
+			// from its count at [rsp-8]; the slots before r8 show where the array begins, and the code
+			// before the fault and before the caller's return address where the count comes from.
+			dump_words("KYTY_WATCH_RANGE below rsp (loop end at rsp-8)", info->rsp - 64u, 8);
+			dump_words("KYTY_WATCH_RANGE before r8", (info->r8 & ~uint64_t {7}) - 64u * 8u, 56);
+			dump_words("KYTY_WATCH_RANGE code before pc", (info->exception_address & ~uint64_t {7}) - 96u * 8u, 128);
+			uint64_t caller = 0;
+			if (HangTrace::TryReadReadable(info->rsp + 6u * 8u, &caller, sizeof(caller))) {
+				dump_words("KYTY_WATCH_RANGE caller code", (caller & ~uint64_t {7}) - 64u * 8u, 72);
+			}
+			dump_words("KYTY_WATCH_RANGE stack", info->rsp, 128);
+			for (uint64_t slot = 0; slot < 6u; slot++) {
+				uint64_t object = 0;
+				if (HangTrace::TryReadReadable(info->rsp + slot * 8u, &object, sizeof(object)) && object >= 0x10000u &&
+				    (object & 7u) == 0 && (object >> 25u) != (info->r8 >> 25u)) {
+					dump_words("KYTY_WATCH_RANGE saved register object", object, 32);
+					dump_words("KYTY_WATCH_RANGE saved register object +0x380", object + 0x380u, 32);
+				}
+			}
 		}
 #endif
 		if (IsReadableRange(info->exception_address - 48, 96)) {

@@ -508,6 +508,8 @@ struct ShaderMappedData {
 void ShaderInit();
 void ShaderMapUserData(uint64_t addr, const ShaderMappedData& data);
 void ShaderUnmapCode(uint64_t addr, uint64_t size);
+// Diagnostics: the disassembly of the registered program at addr, to the log.
+void ShaderLogCode(uint64_t addr, uint64_t shader_hash);
 // Changes after every shader map update (draw-prep certificates compare it).
 [[nodiscard]] uint64_t ShaderMapGeneration();
 // GetDeclaredShaderHash for tests: the binary-info hash of the code at shader_addr, or 0.

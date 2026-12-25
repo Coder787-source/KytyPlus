@@ -421,6 +421,10 @@ uint32_t NanScanTake() {
 // <thumb frames> frames also write the sampled texels (every <step>-th row and column, default 4)
 // as float RGBA files <folder>/f<frame>_s<segment>_<address>_<aspect>_<w>x<h>.f32. Frames are slow
 // while dumping (each segment boundary ends the rendering). Local files only.
+// KYTY_PASS_DUMP_AUTO=<first s>,<interval s>,<count> (diagnostic, for a preset; no folder, trigger or
+// marker names needed): one frame at each of those times after the first draw, its lines in the log
+// and no texel files. A segment also ends after 48 draws and dispatches, as retail titles write no
+// markers: the log shows at which step of a frame an image turns black, NaN or constant.
 namespace PassDump {
 namespace {
 struct Output {
@@ -445,6 +449,12 @@ struct State {
 	std::vector<Output>                           seg_outputs;
 	std::FILE*                                    file = nullptr;
 	std::mutex                                    file_mutex;
+	uint32_t                                      auto_first    = 0;
+	uint32_t                                      auto_interval = 0;
+	uint32_t                                      auto_left     = 0;
+	uint32_t                                      seg_count     = 0; // draws and dispatches of the segment
+	std::chrono::steady_clock::time_point         auto_next {};
+	[[nodiscard]] bool                            Automatic() const { return auto_interval != 0; }
 };
 State& Get() {
 	static State s;
@@ -460,6 +470,18 @@ State& Get() {
 			std::printf("KYTY_PASS_DUMP enabled (diagnostic): trigger %s/pass.now, step %u\n", st.folder.c_str(),
 			            st.step);
 		}
+		if (const char* value = std::getenv("KYTY_PASS_DUMP_AUTO"); value != nullptr && st.folder.empty()) {
+			unsigned first = 0, interval = 0, count = 0;
+			if (std::sscanf(value, "%u,%u,%u", &first, &interval, &count) == 3 && interval != 0) {
+				st.auto_first    = first;
+				st.step          = 8;
+				st.auto_interval = interval;
+				st.auto_left     = count;
+				st.auto_next     = std::chrono::steady_clock::now() + std::chrono::seconds(first);
+				LOGF("PassDump: one frame every %u s from %u s on, %u times (KYTY_PASS_DUMP_AUTO)\n", interval, first,
+				     count);
+			}
+		}
 		return true;
 	};
 	static constinit Common::StaticOnce<std::remove_cvref_t<decltype(parsed_init())>> parsed_once;
@@ -474,10 +496,19 @@ void Track(RenderContext& context);
 // read back; the caller then ends the rendering and calls Flush.
 bool Before(RenderContext& context) {
 	auto& s = Get();
-	if (s.folder.empty()) return false;
+	if (s.folder.empty() && !s.Automatic()) return false;
 	const uint64_t frame = context.GetGpu().GetFrameNum();
 	if (!s.capturing && s.want_frames == 0) {
 		if ((s.polls++ & 63u) != 0u) return false;
+		if (s.Automatic()) {
+			if (s.auto_left == 0 || std::chrono::steady_clock::now() < s.auto_next) return false;
+			s.auto_left--;
+			s.auto_next   = std::chrono::steady_clock::now() + std::chrono::seconds(s.auto_interval);
+			s.want_frames = 1;
+			s.want_thumbs = 0;
+			s.arm_frame   = frame;
+			return false;
+		}
 		std::error_code error;
 		const auto      trigger = std::filesystem::path(s.folder) / "pass.now";
 		if (!std::filesystem::exists(trigger, error)) return false;
@@ -504,15 +535,17 @@ bool Before(RenderContext& context) {
 		s.seg_key     = PassCensus::CurrentKey();
 		s.seg_ops.clear();
 		s.seg_outputs.clear();
-		if (s.file == nullptr) {
+		s.seg_count = 0;
+		if (s.file == nullptr && !s.Automatic()) {
 			s.file = std::fopen((std::filesystem::path(s.folder) / "passdump.txt").string().c_str(), "a");
 		}
 		std::printf("KYTY_PASS_DUMP: capture starts at frame %llu\n", static_cast<unsigned long long>(frame));
 		std::fflush(stdout);
 		return false;
 	}
-	const auto key = PassCensus::CurrentKey();
-	if (frame == s.seg_frame && key == s.seg_key) return false;
+	const auto key  = PassCensus::CurrentKey();
+	const bool full = s.Automatic() && s.seg_count >= 48;
+	if (frame == s.seg_frame && key == s.seg_key && !full) return false;
 	if (!s.seg_outputs.empty()) return true;
 	Track(context);
 	return false;
@@ -539,6 +572,10 @@ void Flush(RenderContext& context) {
 		const auto head  = fmt::format("{} addr={:x} want={}x{} ", prefix, o.address, o.width, o.height);
 		const bool ok    = context.GetTextureCache().DebugPassSample(
             o.address, o.width, o.height, o.aspect, s.step, thumb, [file_state, head](std::string line) {
+                if (file_state->Automatic()) {
+                    LOGF("%s%s\n", head.c_str(), line.c_str());
+                    return;
+                }
                 std::scoped_lock lock(file_state->file_mutex);
                 if (file_state->file != nullptr) {
                     std::fprintf(file_state->file, "%s%s\n", head.c_str(), line.c_str());
@@ -552,7 +589,8 @@ void Flush(RenderContext& context) {
 	}
 	s.seg_outputs.clear();
 	s.seg_ops.clear();
-	s.seg_key = PassCensus::CurrentKey();
+	s.seg_count = 0;
+	s.seg_key   = PassCensus::CurrentKey();
 	if (frame != s.seg_frame) {
 		s.seg_frame = frame;
 		s.seg_index = 0;
@@ -602,6 +640,7 @@ void NoteOp(char kind, uint64_t hash) {
 	auto& s = Get();
 	if (!s.capturing) return;
 	s.seg_ops[{kind, hash}]++;
+	s.seg_count++;
 }
 
 // KYTY_PASS_DUMP_ADDRS=<hex address>[,...] (diagnostic, live, default off: every image; at most 8):
@@ -657,6 +696,63 @@ static void PassDumpNoteDispatch(const ShaderComputeInputInfo& input_info) {
 // (default 4000) compute dispatches and draws are logged as "FrameTrace" lines (programs, bound
 // images and buffers, render targets; frameTrace.h), then the file is removed. One frame's producers
 // and readers of any target, in submission order. Local logs only.
+// KYTY_FRAME_TRACE_AUTO=<seconds>[,<seconds>...][:<count>] (diagnostic, for a preset): the same trace
+// without the file, started once per listed time after the title's first multi-draw with a draw
+// index (FrameTraceAnchor), i.e. once its GPU-driven scene runs.
+static std::atomic<uint32_t> g_frame_trace_left {0};
+static std::atomic<int64_t>  g_frame_trace_anchor {0};
+
+static int64_t FrameTraceClock() {
+	return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+	    .count();
+}
+
+void FrameTraceAnchor() {
+	int64_t none = 0;
+	if (g_frame_trace_anchor.load(std::memory_order_relaxed) == 0) {
+		g_frame_trace_anchor.compare_exchange_strong(none, FrameTraceClock(), std::memory_order_relaxed);
+	}
+}
+
+bool FrameTraceRunning() {
+	return g_frame_trace_left.load(std::memory_order_relaxed) != 0;
+}
+
+static bool FrameTraceAutoDue(uint32_t& count) {
+	struct Schedule {
+		std::vector<int64_t> at_ms;
+		uint32_t             count = 4000;
+	};
+	static const Schedule schedule = [] {
+		Schedule parsed;
+		if (const char* value = std::getenv("KYTY_FRAME_TRACE_AUTO"); value != nullptr) {
+			char* end = nullptr;
+			for (const char* at = value; *at != '\0'; at = end) {
+				const auto seconds = std::strtoul(at, &end, 10);
+				if (end == at) break;
+				parsed.at_ms.push_back(static_cast<int64_t>(seconds) * 1000);
+				if (*end == ':') {
+					parsed.count = std::max(1u, static_cast<uint32_t>(std::strtoul(end + 1, nullptr, 10)));
+					break;
+				}
+				if (*end != ',') break;
+				end++;
+			}
+		}
+		return parsed;
+	}();
+	static std::atomic<size_t> next {0};
+	auto                       index = next.load(std::memory_order_relaxed);
+	if (index >= schedule.at_ms.size()) return false;
+	const auto anchor = g_frame_trace_anchor.load(std::memory_order_relaxed);
+	if (anchor == 0 || FrameTraceClock() - anchor < schedule.at_ms[index] ||
+	    !next.compare_exchange_strong(index, index + 1, std::memory_order_relaxed)) {
+		return false;
+	}
+	count = schedule.count;
+	return true;
+}
+
 bool FrameTraceTake() {
 	struct Request {
 		std::filesystem::path trigger;
@@ -677,16 +773,20 @@ bool FrameTraceTake() {
 	};
 	static constinit Common::StaticOnce<std::remove_cvref_t<decltype(request_init())>> request_once;
 	const Request& request = request_once.Get(request_init);
-	if (request.trigger.empty()) return false;
-	static std::atomic<uint32_t> left {0};
+	static const bool automatic = std::getenv("KYTY_FRAME_TRACE_AUTO") != nullptr;
+	if (request.trigger.empty() && !automatic) return false;
+	auto&                        left = g_frame_trace_left;
 	static std::atomic<uint32_t> polls {0};
 	if (left.load(std::memory_order_relaxed) == 0) {
 		if ((polls.fetch_add(1, std::memory_order_relaxed) & 255u) != 0u) return false;
-		std::error_code error;
-		if (!std::filesystem::exists(request.trigger, error)) return false;
-		std::filesystem::remove(request.trigger, error);
-		LOGF("FrameTrace: start, %u operations\n", request.count);
-		left.store(request.count, std::memory_order_relaxed);
+		uint32_t count = request.count;
+		if (!FrameTraceAutoDue(count)) {
+			std::error_code error;
+			if (request.trigger.empty() || !std::filesystem::exists(request.trigger, error)) return false;
+			std::filesystem::remove(request.trigger, error);
+		}
+		LOGF("FrameTrace: start, %u operations\n", count);
+		left.store(count, std::memory_order_relaxed);
 	}
 	auto value = left.load(std::memory_order_relaxed);
 	while (value != 0 && !left.compare_exchange_weak(value, value - 1, std::memory_order_relaxed)) {

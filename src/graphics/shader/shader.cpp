@@ -129,6 +129,25 @@ void ShaderMapUserData(uint64_t addr, const ShaderMappedData& data) {
 	g_shader_map_generation.fetch_add(1, std::memory_order_release);
 }
 
+void ShaderLogCode(uint64_t addr, uint64_t shader_hash) {
+	uint32_t bytes = 0;
+	{
+		std::scoped_lock lock(g_shader_map_mutex);
+		if (const auto entry = g_shader_map->find(addr); entry != g_shader_map->end()) {
+			bytes = entry->second.code_size_bytes;
+		}
+	}
+	std::vector<uint32_t> code(std::min(bytes, 64u * 1024u) / 4u);
+	if (code.empty() || !LibKernel::Memory::TryReadBacking(addr, code.data(), code.size() * 4u)) {
+		LOGF("ShaderCode 0x%016" PRIx64 ": no registered code at 0x%" PRIx64 "\n", shader_hash, addr);
+		return;
+	}
+	ShaderRecompiler::Decoder::Program decoded;
+	ShaderRecompiler::Decoder::DecodeProgram(code, decoded, true);
+	LOGF("ShaderCode 0x%016" PRIx64 ":\n%s\n", shader_hash,
+	     ShaderRecompiler::Decoder::ProgramToString(decoded).c_str());
+}
+
 void ShaderUnmapCode(uint64_t addr, uint64_t size) {
 	if (!RegisteredShaderCodeEnabled() || size == 0 || g_shader_map == nullptr) return;
 	std::scoped_lock lock(g_shader_map_mutex);

@@ -7124,8 +7124,39 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 			                    static_cast<uint32_t>(info.pixel_format), info.extent.width, info.extent.height);
 		}
 		if (state.depth_info.desc.info.data.address != 0) {
-			text += fmt::format(" | z=0x{:x} test{} write{}", state.depth_info.desc.info.data.address,
-			                    state.depth_info.depth_test_enable ? 1 : 0, state.depth_info.depth_write_enable ? 1 : 0);
+			text += fmt::format(" | z=0x{:x} test{} write{} op{} clear{}/{:g}", state.depth_info.desc.info.data.address,
+			                    state.depth_info.depth_test_enable ? 1 : 0, state.depth_info.depth_write_enable ? 1 : 0,
+			                    static_cast<uint32_t>(state.depth_info.depth_compare_op),
+			                    state.depth_info.depth_clear_enable ? 1 : 0, state.depth_info.depth_clear_value);
+		}
+		{
+			const auto& regs = buffer.GetRegisters();
+			const auto& vp   = regs.GetScreenViewport().viewports[0];
+			const auto& mc   = regs.GetModeControl();
+			text += fmt::format(" | vp={:g}x{:g} z={:g}+{:g} [{:g},{:g}] cull{}{} base={} first={}", vp.xscale, vp.yscale,
+			                    vp.zscale, vp.zoffset, vp.zmin, vp.zmax, mc.cull_front ? "F" : "", mc.cull_back ? "B" : "",
+			                    emit.vertex_offset, emit.first_instance);
+		}
+		// The vertex program's user data and buffers (first bytes: a draw's own table entry is read there).
+		if (const auto* vs = state.vertex_info[0].stage.program;
+		    vs != nullptr && state.vertex_info[0].stage.resources != nullptr) {
+			const auto& vs_resources = *state.vertex_info[0].stage.resources;
+			text += " | vud:";
+			for (const auto word: vs_resources.user_data) text += fmt::format(" {:x}", word);
+			for (uint32_t i = 0; i < vs->info.buffers.size() && i < vs_resources.buffers.size(); i++) {
+				const auto r = DecodeNativeDescriptor<ShaderBufferResource>(vs_resources.buffers[i]);
+				text += fmt::format(" | vb{}=0x{:x}/s{}/n{}", i, r.Base48(), r.Stride(), r.NumRecords());
+			}
+			// Its code, once per program, so that the log alone shows how the offsets are used.
+			static std::mutex         listed_mutex;
+			static std::set<uint64_t> listed;
+			const auto                code_address = buffer.GetShaders().GetVs().es_regs.data_addr;
+			bool                      list         = false;
+			if (buffer.GetShaders().GetVs().indirect_vertex_base) {
+				std::scoped_lock lock(listed_mutex);
+				list = listed.size() < 12 && listed.insert(vs->shader_hash).second;
+			}
+			if (list) ShaderLogCode(code_address, vs->shader_hash);
 		}
 		if (ps != nullptr && state.ps_input_info.stage.resources != nullptr) {
 			const auto& resources = *state.ps_input_info.stage.resources;

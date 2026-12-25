@@ -102,6 +102,10 @@ struct DrawIndirectArgs {
 	uint32_t start_instance_location;
 };
 
+// KYTY_FRAME_TRACE (renderCompute.cpp).
+void FrameTraceAnchor();
+bool FrameTraceRunning();
+
 struct DrawIndexedIndirectArgs {
 	uint32_t index_count_per_instance;
 	uint32_t instance_count;
@@ -155,6 +159,35 @@ static bool IndirectDrawIndexEnabled() {
 		return value == nullptr || std::strcmp(value, "0") != 0;
 	}();
 	return enabled;
+}
+
+// KYTY_INDIRECT_FIRST_INDEX=1 (default off; upstream 9f83fd5fb): an indexed indirect packet with its
+// first-index enable has the CP write each record's first index into the user SGPR it names. Kyty
+// parsed the location and dropped it. With the switch such a packet's records are read on the CPU,
+// which writes the SGPR; packets without the enable are not affected. A log line names the first
+// packet that asks for it either way.
+static uint32_t FirstIndexSgpr(IndirectDrawRegisters registers, bool indexed) {
+	if (!indexed || registers.index_offset == Pm4::SH_NOP) {
+		return 0;
+	}
+	static const bool enabled = [] {
+		const auto* value = std::getenv("KYTY_INDIRECT_FIRST_INDEX");
+		return value != nullptr && std::strcmp(value, "1") == 0;
+	}();
+	static std::atomic<bool> reported {false};
+	if (!reported.exchange(true, std::memory_order_relaxed)) {
+		LOGF("Kyty: an indirect draw asks for its first index in SH register 0x%x "
+		     "(KYTY_INDIRECT_FIRST_INDEX: %s)\n",
+		     registers.index_offset, enabled ? "written" : "off, not written");
+	}
+	if (!enabled) {
+		return 0;
+	}
+	if (const auto gs = registers.index_offset - Pm4::SPI_SHADER_USER_DATA_GS_0; gs < 32u) {
+		return 1u + gs;
+	}
+	const auto hs = registers.index_offset - Pm4::SPI_SHADER_USER_DATA_HS_0;
+	return hs < 32u ? 33u + hs : 0u;
 }
 
 // KYTY_INDIRECT_VALIDATE=1 (diagnostic): also read native arguments on the CPU, which drains
@@ -3589,28 +3622,36 @@ static CpSeq::DrawIndexOp CpuIndirectIndexDraw(uint64_t index_addr, uint32_t ind
 	return draw;
 }
 
-// `registers` (the SH locations the CP patches with a record's offsets) is not applied: native
-// (GPU-read) records never reach the CPU, and the start instance reaches its SGPR in the shader
-// (KYTY_START_INSTANCE_SGPR, recorded by the PM4 handler).
-void CommandProcessor::DrawIndirect(uint32_t data_offset,
-                                    [[maybe_unused]] IndirectDrawRegisters registers,
+static void WriteDrawIndexSgpr(HW::Shader* shaders, uint32_t encoded_sgpr, uint32_t index);
+
+// `registers` (the SH locations the CP patches with a record's offsets): the start instance and the
+// base vertex reach their SGPRs in the shader (KYTY_START_INSTANCE_SGPR, KYTY_INDIRECT_VERTEX_BASE,
+// recorded by the PM4 handler), so native (GPU-read) records work too; the first index needs the
+// record on the CPU (FirstIndexSgpr).
+void CommandProcessor::DrawIndirect(uint32_t data_offset, IndirectDrawRegisters registers,
                                     uint32_t draw_initiator, bool indexed, uint32_t records) {
 	// KYTY_DRAW_PREP_INDIRECT (drawPrep.h): the draw's programs are prepared in a window slot.
 	auto*      engine  = m_draw_prep.get();
-	const bool prepare = m_front_mode == FrontMode::Thread && engine != nullptr &&
-	                     engine->Parallel() && DrawPrep::Engine::IndirectEnabled();
+	// A preparation reads the user SGPRs before the record's first index is in them.
+	const uint32_t first_index_sgpr = FirstIndexSgpr(registers, indexed);
+	const bool     prepare = m_front_mode == FrontMode::Thread && engine != nullptr &&
+	                     engine->Parallel() && DrawPrep::Engine::IndirectEnabled() && first_index_sgpr == 0;
 	if (prepare && engine->SpeculativeSlots() != 0) {
 		// The slot must follow the real parse's (a SkipSlots op retires the speculative ones).
 		DropSpeculativeSlots();
 	}
-	auto op = IndirectDrawOp(data_offset, draw_initiator, indexed);
+	auto op             = IndirectDrawOp(data_offset, draw_initiator, indexed);
+	op.first_index_sgpr = first_index_sgpr;
 	if (records > 1) {
 		// KYTY_INDIRECT_RUNS: the run's records (a single draw keeps 0 here, as before).
 		op.max_count_or_count = records;
 		op.stride             = static_cast<uint32_t>(indexed ? sizeof(DrawIndexedIndirectArgs)
 		                                                      : sizeof(DrawIndirectArgs));
 	}
-	if (m_fence_overlap) {
+	if (m_fence_overlap && first_index_sgpr != 0) {
+		m_fence_overlap = false;
+		engine->Drain();
+	} else if (m_fence_overlap) {
 		// KYTY_DRAW_PREP_FENCE_OVERLAP (direct front): prepared behind the pending draws, which are
 		// committed first; the window position is the head when the op executes below.
 		m_fence_overlap = false;
@@ -3661,6 +3702,9 @@ void CommandProcessor::ExecDrawIndirect(const CpSeq::DrawIndirectOp& op) {
 	// checks for GPU ownership, binds and reads). False: the native path declined (CPU-clean records,
 	// a mesh draw it converts one record at a time, no multi-draw support, ...).
 	const auto run_native = [this, records](const CpSeq::DrawIndirectOp& run) {
+		if (run.first_index_sgpr != 0) {
+			return false; // each record writes a register first
+		}
 		if ((run.flags & CpSeq::IndirectFlagSetInstances) != 0) {
 			m_num_instances = run.num_instances;
 			m_pending_num_instances.clear();
@@ -3740,7 +3784,8 @@ void CommandProcessor::ExecDrawIndirect(const CpSeq::DrawIndirectOp& op) {
 	const auto args_addr   = op.args_base + op.data_offset;
 	const auto record_size = static_cast<uint32_t>(indexed ? sizeof(DrawIndexedIndirectArgs)
 	                                                       : sizeof(DrawIndirectArgs));
-	if (TryDrawIndirectNative({.args_addr           = args_addr,
+	if (op.first_index_sgpr == 0 &&
+	    TryDrawIndirectNative({.args_addr           = args_addr,
 	                           .stride              = record_size,
 	                           .max_count           = 1,
 	                           .count_addr          = 0,
@@ -3775,6 +3820,9 @@ void CommandProcessor::ExecDrawIndirect(const CpSeq::DrawIndirectOp& op) {
 	}
 
 	const auto args       = ReadGuestForCp<DrawIndexedIndirectArgs>(args_addr);
+	if (op.first_index_sgpr != 0) {
+		WriteDrawIndexSgpr(GetScheduler().BoundShaders(), op.first_index_sgpr, args.start_index_location);
+	}
 	const auto index_size = IndexElementSize(op.index_type_and_size);
 
 	const auto index_addr =
@@ -3830,13 +3878,14 @@ void CommandProcessor::ExecDrawIndirect(const CpSeq::DrawIndirectOp& op) {
 void CommandProcessor::DrawIndirectMulti(uint32_t data_offset, uint32_t max_count_or_count,
                                          const volatile uint32_t* count_addr,
                                          uint32_t                 stride_in_bytes,
-                                         [[maybe_unused]] IndirectDrawRegisters registers,
+                                         IndirectDrawRegisters registers,
                                          uint32_t draw_initiator, bool indexed,
                                          int32_t draw_index_sgpr) {
 	auto op               = IndirectDrawOp(data_offset, draw_initiator, indexed);
 	op.count_addr         = reinterpret_cast<uint64_t>(count_addr);
 	op.max_count_or_count = max_count_or_count;
 	op.stride             = stride_in_bytes;
+	op.first_index_sgpr   = FirstIndexSgpr(registers, indexed);
 	if (draw_index_sgpr >= 0 && IndirectDrawIndexEnabled()) {
 		op.draw_index_sgpr = static_cast<uint32_t>(draw_index_sgpr) + 1u;
 	}
@@ -3878,6 +3927,7 @@ void CommandProcessor::ExecDrawIndirectMulti(const CpSeq::DrawIndirectOp& op) {
 	    op.draw_index_sgpr != 0 ? GetScheduler().BoundShaders() : nullptr;
 	if (draw_index_shaders != nullptr) {
 		WriteDrawIndexSgpr(draw_index_shaders, op.draw_index_sgpr, 0);
+		FrameTraceAnchor(); // KYTY_FRAME_TRACE_AUTO
 		static std::atomic<bool> reported {false};
 		if (!reported.exchange(true, std::memory_order_relaxed)) {
 			LOGF("Kyty: indirect multi-draw writes the draw index to user SGPR %u "
@@ -3888,7 +3938,7 @@ void CommandProcessor::ExecDrawIndirectMulti(const CpSeq::DrawIndirectOp& op) {
 
 	// The renderer rejects strides shorter than a record; the CPU path below reports them.
 	const auto args_base = op.args_base + op.data_offset;
-	if ((draw_index_shaders == nullptr || max_count_or_count == 1) &&
+	if ((draw_index_shaders == nullptr || max_count_or_count == 1) && op.first_index_sgpr == 0 &&
 	    TryDrawIndirectNative({.args_addr           = args_base,
 	                           .stride              = stride_in_bytes,
 	                           .max_count           = max_count_or_count,
@@ -3909,6 +3959,26 @@ void CommandProcessor::ExecDrawIndirectMulti(const CpSeq::DrawIndirectOp& op) {
 		}
 	}
 
+	// KYTY_FRAME_TRACE(_AUTO): the count and the first records the CPU read for this packet.
+	if (FrameTraceRunning()) {
+		std::string text = fmt::format("FrameTrace MULTI: args=0x{:x} stride={} max={} count_addr=0x{:x} count={} index_sgpr={} first_index_sgpr={}",
+		                               args_base, stride_in_bytes, max_count_or_count, count_addr, draw_count,
+		                               op.draw_index_sgpr, op.first_index_sgpr);
+		for (uint32_t i = 0; i < std::min(draw_count, 6u); i++) {
+			const auto address = args_base + static_cast<uint64_t>(i) * stride_in_bytes;
+			if (indexed) {
+				const auto args = ReadGuestForCp<DrawIndexedIndirectArgs>(address);
+				text += fmt::format(" | {}x{} index {} base {} inst {}", args.index_count_per_instance, args.instance_count,
+				                    args.start_index_location, static_cast<int32_t>(args.base_vertex_location),
+				                    args.start_instance_location);
+			} else {
+				const auto args = ReadGuestForCp<DrawIndirectArgs>(address);
+				text += fmt::format(" | {}x{} vertex {} inst {}", args.vertex_count_per_instance, args.instance_count,
+				                    args.start_vertex_location, args.start_instance_location);
+			}
+		}
+		LOGF("%s\n", text.c_str());
+	}
 	if (count_addr != 0) {
 		NoteCpuIndirectArgs("multi-count", count_addr, sizeof(uint32_t), draw_count, max_count_or_count);
 	}
@@ -3940,6 +4010,9 @@ void CommandProcessor::ExecDrawIndirectMulti(const CpSeq::DrawIndirectOp& op) {
 		}
 
 		const auto args = ReadGuestForCp<DrawIndexedIndirectArgs>(args_addr);
+		if (op.first_index_sgpr != 0) {
+			WriteDrawIndexSgpr(GetScheduler().BoundShaders(), op.first_index_sgpr, args.start_index_location);
+		}
 
 		const auto index_addr =
 		    op.index_base_addr + static_cast<uint64_t>(args.start_index_location) * index_size;
