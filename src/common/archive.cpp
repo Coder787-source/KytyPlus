@@ -1,6 +1,7 @@
 #include "common/archive.h"
 
 #include "common/exfatImage.h"
+#include "common/ffpfscImage.h"
 
 #include "common/cpuPlacement.h"
 #include "common/stringUtils.h"
@@ -127,10 +128,52 @@ std::shared_ptr<ArchiveReader> OpenExFatImage(const std::filesystem::path& path)
 	return reader->Init(path) ? reader : nullptr;
 }
 
+// ".ffpfsc" images are compressed PFS containers decoded by the naps helper (common/ffpfscImage.h).
+class FfpfscReaderBackend final: public ArchiveReader {
+public:
+	bool Init(const std::filesystem::path& path) {
+		std::printf("IMAGE_MOUNT_START\n");
+		std::fflush(stdout);
+		if (!m_image.Init(path)) {
+			return false;
+		}
+		std::printf("IMAGE_MOUNT_READY\n");
+		std::fflush(stdout);
+		return true;
+	}
+
+	std::optional<Entry> Find(std::string_view member) override {
+		const auto entry = m_image.Find(member);
+		return entry ? std::optional<Entry>(Entry {entry->id, entry->size, entry->is_file}) : std::nullopt;
+	}
+
+	std::vector<File::DirEntry> List(std::string_view member) override {
+		std::vector<File::DirEntry> result;
+		for (auto& item: m_image.List(member)) {
+			result.push_back({std::move(item.name), item.is_file});
+		}
+		return result;
+	}
+
+	uint64_t Read(uint64_t id, uint64_t offset, uint32_t size, void* data) override {
+		return m_image.Read(id, offset, size, data);
+	}
+
+private:
+	FfpfscImage m_image;
+};
+
+std::shared_ptr<ArchiveReader> OpenFfpfscImage(const std::filesystem::path& path) {
+	auto reader = std::make_shared<FfpfscReaderBackend>();
+	return reader->Init(path) ? reader : nullptr;
+}
+
 // ".exfat" and ".ffpkg" images are exFAT volumes. The boot sector is checked on opening, so a file
 // with one of these extensions that holds something else is simply not opened.
-constexpr ArchiveFormat Formats[] = {
-    {".zar", OpenZArchive}, {".exfat", OpenExFatImage}, {".ffpkg", OpenExFatImage}};
+constexpr ArchiveFormat Formats[] = {{".zar", OpenZArchive},
+                                     {".exfat", OpenExFatImage},
+                                     {".ffpkg", OpenExFatImage},
+                                     {".ffpfsc", OpenFfpfscImage}};
 using NativeView                  = std::basic_string_view<std::filesystem::path::value_type>;
 
 const ArchiveFormat* FindFormat(NativeView path) {
