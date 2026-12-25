@@ -43,6 +43,12 @@ bool EvaluateCallTable(const CallTable& table, std::span<const uint32_t> user_da
                        uint32_t user_data_base, const Decoder::ShaderCodeReader& read,
                        CallTableView& view, std::string& failure);
 
+// KYTY_CALL_TRACE_MEMORY: the target of `expr` for a dispatch, as the program's registers hold it.
+// `code_base` is the guest address of the program (S_GETPC_B64).
+bool EvaluateCallTarget(const CallTargetExpr& expr, std::span<const uint32_t> user_data,
+                        uint32_t user_data_base, uint64_t code_base,
+                        const Decoder::ShaderCodeReader& read, uint64_t& target, std::string& failure);
+
 // The table's words (at most MaxCallTableBytes).
 bool ReadCallTable(const CallTableView& view, const Decoder::ShaderCodeReader& read,
                    std::vector<uint32_t>& words, std::string& failure);

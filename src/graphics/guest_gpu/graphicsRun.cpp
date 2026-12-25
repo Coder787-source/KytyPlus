@@ -5868,10 +5868,13 @@ bool CommandProcessor::CondExec(uint64_t address) {
 
 CpSeq::Result CommandProcessor::ExecCondExec(const CpSeq::CondExecOp& op) {
 	if (CpDecide::g_mode.Get() == 0 && !CpDecide::StatsEnabled()) {
-		return {false, *reinterpret_cast<const volatile uint32_t*>(op.address) != 0 ? 1u : 0u};
+		const uint32_t direct = *reinterpret_cast<const volatile uint32_t*>(op.address);
+		TraceCpLabel("cond-exec", reinterpret_cast<const void*>(op.address), direct, sizeof(direct));
+		return {false, direct != 0 ? 1u : 0u};
 	}
 	uint32_t value = 0;
 	(void)ReadDecision(CpDecide::SiteCondExec, op.address, sizeof(value), &value);
+	TraceCpLabel("cond-exec", reinterpret_cast<const void*>(op.address), value, sizeof(value));
 	return {false, value != 0 ? 1u : 0u};
 }
 
@@ -5894,6 +5897,8 @@ CpSeq::Result CommandProcessor::ExecBranch(const CpSeq::BranchOp& op) {
 	uint64_t value = 0;
 	(void)ReadDecision(CpDecide::SiteBranch, op.compare_addr, sizeof(value), &value);
 	const bool taken = TestWaitRegMemValue(value, op.reference, op.mask, op.function);
+	TraceCpLabel(taken ? "branch-taken" : "branch-not-taken", reinterpret_cast<const void*>(op.compare_addr),
+	             value, sizeof(value));
 	return {false, taken ? 1u : 0u};
 }
 

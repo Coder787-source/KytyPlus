@@ -2233,6 +2233,13 @@ uint32_t* KYTY_SYSV_ABI AgcCbSetShRegistersDirect(CommandBuffer*                
 	return first_cmd;
 }
 
+uint32_t KYTY_SYSV_ABI AgcCbSetShRegistersDirectGetSize(uint32_t num_regs) {
+	PRINT_NAME();
+
+	// One three-dword packet per register when no two offsets are adjacent (upstream 86a5da13).
+	return 12u * num_regs;
+}
+
 uint32_t* KYTY_SYSV_ABI AgcCbSetUcRegistersDirect(CommandBuffer*                 buf,
                                                   const volatile ShaderRegister* regs,
                                                   uint32_t                       num_regs) {
@@ -3575,6 +3582,10 @@ uint32_t* KYTY_SYSV_ABI AgcAcbDispatchIndirect(CommandBuffer*       buf,
 	cmd[3] = (modifier & 0xa038u) | 0x41u;
 
 	return cmd;
+}
+
+uint64_t KYTY_SYSV_ABI AgcAcbDispatchIndirectGetSize() {
+	return 4 * sizeof(uint32_t); // upstream f5b58932
 }
 
 uint32_t* KYTY_SYSV_ABI AgcAcbWriteData(CommandBuffer* buf, uint8_t dst, uint8_t cache_policy,

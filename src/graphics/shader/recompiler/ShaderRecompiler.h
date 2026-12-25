@@ -65,6 +65,26 @@ struct CallTable {
 	std::vector<CallTableStep> steps;
 };
 
+// KYTY_CALL_TRACE_MEMORY: a call target the program computes from user data with scalar loads,
+// copies and integer arithmetic. The nodes are in evaluation order; `low` and `high` are the ones
+// that hold the target pair.
+struct CallTargetExpr {
+	enum class Op : uint8_t { User, Const, CodeLow, CodeHigh, Load, Add, Carry, Mul, And, Or, Shl, Shr };
+	static constexpr uint32_t None = UINT32_MAX;
+	struct Node {
+		Op       op     = Op::Const;
+		bool     buffer = false; // Load: the base is a V#, not a 64-bit pointer
+		uint32_t a      = None;  // operands (Load: base low, base high, register offset)
+		uint32_t b      = None;
+		uint32_t c      = None;
+		uint32_t value  = 0; // User: the SGPR; Const: the value; Code*: the byte offset in the program
+		int64_t  offset = 0; // Load: the byte offset of the dword
+	};
+	std::vector<Node> nodes;
+	uint32_t          low  = None;
+	uint32_t          high = None;
+};
+
 // An S_SWAPPC_B64 call of a program and where its target comes from: user SGPRs
 // s[user_sgpr:+1] (user_sgpr != UINT32_MAX), a table (`table`), or neither (not traced).
 struct ShaderCall {
@@ -73,11 +93,12 @@ struct ShaderCall {
 	uint32_t                 return_reg = 0;
 	uint32_t                 user_sgpr  = UINT32_MAX;
 	std::optional<CallTable> table;
+	std::optional<CallTargetExpr> expr; // KYTY_CALL_TRACE_MEMORY
 	// KYTY_RAY_HIT_CALLS_RETURN: an untraced call of a ray-tracing program that returns at once.
 	bool                     null_callee = false;
 
 	[[nodiscard]] bool Traced() const {
-		return user_sgpr != UINT32_MAX || table.has_value() || null_callee;
+		return user_sgpr != UINT32_MAX || table.has_value() || expr.has_value() || null_callee;
 	}
 };
 

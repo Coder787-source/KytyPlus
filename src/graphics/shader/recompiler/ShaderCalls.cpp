@@ -128,6 +128,63 @@ bool EvaluateCallTable(const CallTable& table, std::span<const uint32_t> user_da
 	return true;
 }
 
+bool EvaluateCallTarget(const CallTargetExpr& expr, std::span<const uint32_t> user_data,
+                        uint32_t user_data_base, uint64_t code_base,
+                        const Decoder::ShaderCodeReader& read, uint64_t& target, std::string& failure) {
+	using Op = CallTargetExpr::Op;
+	std::vector<uint32_t> values;
+	values.reserve(expr.nodes.size());
+	const auto arg = [&](uint32_t index) { return index < values.size() ? values[index] : 0u; };
+	for (const auto& node: expr.nodes) {
+		uint32_t value = 0;
+		switch (node.op) {
+			case Op::User:
+				if (node.value < user_data_base || node.value - user_data_base >= user_data.size()) {
+					failure = fmt::format("s{} is not user data", node.value);
+					return false;
+				}
+				value = user_data[node.value - user_data_base];
+				break;
+			case Op::Const: value = node.value; break;
+			case Op::CodeLow: value = static_cast<uint32_t>(code_base + node.value); break;
+			case Op::CodeHigh: value = static_cast<uint32_t>((code_base + node.value) >> 32u); break;
+			case Op::Load: {
+				const auto high = uint64_t {node.buffer ? arg(node.b) & 0xffffu : arg(node.b)};
+				auto address    = (uint64_t {arg(node.a)} | (high << 32u)) & AddressMask;
+				if (address == 0) {
+					failure = "a load from a null pointer";
+					return false;
+				}
+				address += static_cast<uint64_t>(node.offset) +
+				           (node.c != CallTargetExpr::None ? uint64_t {arg(node.c)} : 0u);
+				address &= AddressMask & ~uint64_t {3};
+				if (!read(address, std::span(&value, 1u))) {
+					failure = fmt::format("unreadable 0x{:x}", address);
+					return false;
+				}
+				break;
+			}
+			case Op::Add: value = arg(node.a) + arg(node.b) + (node.c != CallTargetExpr::None ? arg(node.c) : 0u); break;
+			case Op::Carry:
+				value = static_cast<uint32_t>((uint64_t {arg(node.a)} + arg(node.b) +
+				                               (node.c != CallTargetExpr::None ? arg(node.c) : 0u)) >> 32u);
+				break;
+			case Op::Mul: value = arg(node.a) * arg(node.b); break;
+			case Op::And: value = arg(node.a) & arg(node.b); break;
+			case Op::Or: value = arg(node.a) | arg(node.b); break;
+			case Op::Shl: value = arg(node.a) << (arg(node.b) & 31u); break;
+			case Op::Shr: value = arg(node.a) >> (arg(node.b) & 31u); break;
+		}
+		values.push_back(value);
+	}
+	if (expr.low >= values.size() || expr.high >= values.size()) {
+		failure = "no target pair";
+		return false;
+	}
+	target = uint64_t {values[expr.low]} | (uint64_t {values[expr.high]} << 32u);
+	return true;
+}
+
 bool ReadCallTable(const CallTableView& view, const Decoder::ShaderCodeReader& read,
                    std::vector<uint32_t>& words, std::string& failure) {
 	words.resize(view.bytes / sizeof(uint32_t));
@@ -215,6 +272,16 @@ bool ShaderCallExpander::Refresh(Program& program, std::span<const uint32_t> cod
 				const auto target = static_cast<uint64_t>(options.user_data[index]) |
 				                    (static_cast<uint64_t>(options.user_data[index + 1u]) << 32u);
 				if ((target & AddressMask) != 0) site.addresses.push_back(target);
+			}
+		} else if (call.trace.expr) {
+			// KYTY_CALL_TRACE_MEMORY: read at every dispatch, the pair can change between them.
+			uint64_t    target = 0;
+			std::string why;
+			if (!EvaluateCallTarget(*call.trace.expr, options.user_data, options.user_data_base, base, read,
+			                        target, why)) {
+				fail(call, why);
+			} else if ((target & AddressMask) != 0) {
+				site.addresses.push_back(target);
 			}
 		} else {
 			CallTableView view;

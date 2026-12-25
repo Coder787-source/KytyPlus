@@ -586,6 +586,24 @@ static bool IsUnsupportedCall(const Decoder::Instruction& inst) {
 	       inst.opcode_id == 0x21u;
 }
 
+// The scalar register code of an operand (VCC is 106 and 107), or UINT32_MAX.
+static uint32_t ScalarCode(const Decoder::Operand& operand) {
+	switch (operand.kind) {
+		case Decoder::OperandKind::Sgpr: return operand.reg;
+		case Decoder::OperandKind::VccLo: return 106u;
+		case Decoder::OperandKind::VccHi: return 107u;
+		default: return UINT32_MAX;
+	}
+}
+
+// KYTY_CALL_TRACE_MEMORY=1 (default off; on in the PPSA29340 preset): a call whose target is
+// neither copied user data nor a table record is traced through scalar loads, copies and integer
+// arithmetic (CallTargetExpr), as upstream's PrepareCallTargets evaluates it.
+static bool CallTraceMemory() {
+	const char* value = std::getenv("KYTY_CALL_TRACE_MEMORY");
+	return value != nullptr && *value != '\0' && std::strcmp(value, "0") != 0;
+}
+
 // The SGPRs an instruction writes: its destination's width follows from the opcode (64-bit
 // scalar ops and lane masks write a pair, SMEM loads their dword count); a second destination
 // (carry-out) counts as a pair. Unsupported instructions other than calls write nothing known;
@@ -616,8 +634,9 @@ static bool WritesSgpr(const Decoder::Instruction& inst, uint32_t reg, bool wave
 		           : 1u;
 	}();
 	const auto covers = [&](const Decoder::Operand& operand, uint32_t count) {
-		return operand.kind == Decoder::OperandKind::Sgpr && reg >= operand.reg &&
-		       reg < operand.reg + count;
+		// VCC is the pair s[106:107].
+		const auto first = ScalarCode(operand);
+		return first != UINT32_MAX && reg >= first && reg < first + count;
 	};
 	return covers(inst.dst, width) || covers(inst.dst2, wave32 ? 1u : 2u);
 }
@@ -802,8 +821,10 @@ static std::string DescribeCallTargets(std::span<const CallTarget> targets, uint
 // use, else the only instruction anywhere in the program that writes it (so it reaches every
 // path), else the user SGPRs when nothing writes them. Only scalar loads with an immediate offset
 // are followed; anything else leaves the call out.
+// `exprs`, when given, receives (call pc, target) for the calls only CallTargetExpr describes.
 static std::vector<CallTable> FindCallTables(const Decoder::Program& decoded,
-                                             const CompileOptions& options, std::string& failures) {
+                                             const CompileOptions& options, std::string& failures,
+                                             std::vector<std::pair<uint32_t, CallTargetExpr>>* exprs = nullptr) {
 	const auto& insts     = decoded.instructions;
 	const bool  wave32    = GetCodegenOptions().call_trace_wave32 && options.wave_size == 32u;
 	const auto  WritesSgpr32 = [wave32](const Decoder::Instruction& inst, uint32_t reg) {
@@ -1129,11 +1150,151 @@ static std::vector<CallTable> FindCallTables(const Decoder::Program& decoded,
 		origin = inst.dst.reg;
 		return true;
 	};
-	std::vector<CallTable> tables;
-	for (size_t call = 0; call < insts.size(); call++) {
-		if (!IsUnsupportedCall(insts[call])) {
-			continue;
+	// KYTY_CALL_TRACE_MEMORY: the value of scalar register `reg` before instruction `at` as nodes of
+	// `expr` (the index of its node, or CallTargetExpr::None with `expr_why`). A wrong trace cannot run
+	// a wrong function: the expansion compares the pair the program holds with the traced address.
+	std::string expr_why;
+	std::function<uint32_t(uint32_t, size_t, uint32_t, CallTargetExpr&)> trace_register;
+	const auto trace_operand = [&](const Decoder::Operand& operand, uint32_t half, size_t at, uint32_t depth,
+	                               CallTargetExpr& expr) -> uint32_t {
+		if (operand.kind == Decoder::OperandKind::IntegerInlineConstant ||
+		    operand.kind == Decoder::OperandKind::LiteralConstant) {
+			const auto value = half == 0 ? operand.value
+			                   : operand.kind == Decoder::OperandKind::IntegerInlineConstant &&
+			                           static_cast<int32_t>(operand.value) < 0
+			                       ? UINT32_MAX
+			                       : 0u;
+			expr.nodes.push_back({.op = CallTargetExpr::Op::Const, .value = value});
+			return static_cast<uint32_t>(expr.nodes.size() - 1u);
 		}
+		const auto code = ScalarCode(operand);
+		if (code == UINT32_MAX) {
+			expr_why = fmt::format("pc 0x{:x} reads an operand of kind {}", insts[at].pc,
+			                       magic_enum::enum_name(operand.kind));
+			return CallTargetExpr::None;
+		}
+		return trace_register(code + half, at, depth + 1u, expr);
+	};
+	trace_register = [&](uint32_t reg, size_t at, uint32_t depth, CallTargetExpr& expr) -> uint32_t {
+		using Op           = CallTargetExpr::Op;
+		constexpr auto None = CallTargetExpr::None;
+		if (depth > 24u || expr.nodes.size() > 256u) {
+			expr_why = "too deep";
+			return None;
+		}
+		const auto add = [&](CallTargetExpr::Node node) {
+			expr.nodes.push_back(node);
+			return static_cast<uint32_t>(expr.nodes.size() - 1u);
+		};
+		std::vector<size_t> also;
+		auto                def = definition(reg, 1u, at, also);
+		if (def == Unknown || !also.empty()) {
+			def = reach_definition(reg, 1u, at);
+		}
+		if (def == Top) {
+			if (!user_sgpr(reg)) {
+				expr_why = fmt::format("s{} at pc 0x{:x} is unwritten but not user data", reg, insts[at].pc);
+				return None;
+			}
+			return add({.op = Op::User, .value = reg});
+		}
+		if (def == Unknown) {
+			std::string writers;
+			for (const auto& inst: insts) {
+				if (WritesSgpr32(inst, reg)) {
+					writers += fmt::format(" 0x{:x}:{}", inst.pc, magic_enum::enum_name(inst.opcode));
+				}
+			}
+			expr_why = fmt::format("s{} at pc 0x{:x} has no unique definition; writers{}", reg, insts[at].pc, writers);
+			return None;
+		}
+		const auto  index = static_cast<size_t>(def);
+		const auto& inst  = insts[index];
+		const auto  first = ScalarCode(inst.dst);
+		const auto  half  = first != UINT32_MAX && reg >= first ? reg - first : UINT32_MAX;
+		if (half == UINT32_MAX) {
+			expr_why = fmt::format("s{} is a second result of pc 0x{:x}", reg, inst.pc);
+			return None;
+		}
+		bool buffer = false;
+		if (smem_load(inst, buffer)) {
+			const auto base = ScalarCode(inst.src0);
+			if (base == UINT32_MAX) {
+				expr_why = fmt::format("the load at pc 0x{:x} has no register base", inst.pc);
+				return None;
+			}
+			CallTargetExpr::Node node {.op = Op::Load, .buffer = buffer};
+			node.a = trace_register(base, index, depth + 1u, expr);
+			if (node.a == None) return None;
+			node.b = trace_register(base + 1u, index, depth + 1u, expr);
+			if (node.b == None) return None;
+			if (inst.src1.kind != Decoder::OperandKind::Null) {
+				node.c = trace_operand(inst.src1, 0u, index, depth, expr);
+				if (node.c == None) return None;
+			}
+			node.offset = int64_t {static_cast<int32_t>(inst.offset)} + int64_t {half} * 4;
+			return add(node);
+		}
+		const auto binary = [&](Op op, uint32_t operand_half) -> uint32_t {
+			CallTargetExpr::Node node {.op = op};
+			node.a = trace_operand(inst.src0, operand_half, index, depth, expr);
+			if (node.a == None) return None;
+			node.b = trace_operand(inst.src1, operand_half, index, depth, expr);
+			if (node.b == None) return None;
+			return add(node);
+		};
+		using Decoder::Opcode;
+		switch (inst.opcode) {
+			case Opcode::S_MOV_B32:
+			case Opcode::S_MOVK_I32: return trace_operand(inst.src0, 0u, index, depth, expr);
+			case Opcode::S_MOV_B64: return trace_operand(inst.src0, half, index, depth, expr);
+			case Opcode::S_GETPC_B64:
+				return add({.op = half == 0u ? Op::CodeLow : Op::CodeHigh, .value = inst.pc + 4u});
+			case Opcode::S_ADD_U32:
+			case Opcode::S_ADD_I32: return binary(Op::Add, 0u);
+			case Opcode::S_ADDC_U32: {
+				// The carry of the S_ADD_U32 right before it, with nothing between that sets SCC.
+				for (size_t i = index; i-- > 0;) {
+					if (labels.contains(insts[i + 1u].pc)) break;
+					const auto op = insts[i].opcode;
+					if (op == Opcode::S_ADD_U32) {
+						CallTargetExpr::Node carry {.op = Op::Carry};
+						carry.a = trace_operand(insts[i].src0, 0u, i, depth, expr);
+						if (carry.a == None) return None;
+						carry.b = trace_operand(insts[i].src1, 0u, i, depth, expr);
+						if (carry.b == None) return None;
+						const auto            carry_node = add(carry);
+						CallTargetExpr::Node sum {.op = Op::Add};
+						sum.a = trace_operand(inst.src0, 0u, index, depth, expr);
+						if (sum.a == None) return None;
+						sum.b = trace_operand(inst.src1, 0u, index, depth, expr);
+						if (sum.b == None) return None;
+						sum.c = carry_node;
+						return add(sum);
+					}
+					bool load = false;
+					if (op != Opcode::S_MOV_B32 && op != Opcode::S_MOV_B64 && op != Opcode::S_MOVK_I32 &&
+					    !smem_load(insts[i], load) && !magic_enum::enum_name(op).starts_with("V_")) {
+						break;
+					}
+				}
+				expr_why = fmt::format("the carry of pc 0x{:x} is not traced", inst.pc);
+				return None;
+			}
+			case Opcode::S_MUL_I32: return binary(Op::Mul, 0u);
+			case Opcode::S_AND_B32: return binary(Op::And, 0u);
+			case Opcode::S_AND_B64: return binary(Op::And, half);
+			case Opcode::S_OR_B32: return binary(Op::Or, 0u);
+			case Opcode::S_OR_B64: return binary(Op::Or, half);
+			case Opcode::S_LSHL_B32: return binary(Op::Shl, 0u);
+			case Opcode::S_LSHR_B32: return binary(Op::Shr, 0u);
+			default: break;
+		}
+		expr_why = fmt::format("s{} is defined at pc 0x{:x} by {}", reg, inst.pc, magic_enum::enum_name(inst.opcode));
+		return None;
+	};
+	std::vector<CallTable> tables;
+	const auto trace_table = [&](size_t call) {
 		CallTable table;
 		table.call_pc     = insts[call].pc;
 		table.return_sgpr = (insts[call].raw[0] >> 16u) & 0x7fu;
@@ -1143,7 +1304,7 @@ static std::vector<CallTable> FindCallTables(const Decoder::Program& decoded,
 		};
 		if (target >= 104u || (target & 1u) != 0u) {
 			fail("odd target pair");
-			continue;
+			return;
 		}
 		// The target pair: two S_MOV_B32 copies of a consecutive pair.
 		uint32_t sources[2] = {};
@@ -1160,21 +1321,21 @@ static std::vector<CallTable> FindCallTables(const Decoder::Program& decoded,
 		}
 		if (!ok || sources[1] != sources[0] + 1u) {
 			fail("target pair not two S_MOV_B32 copies of a pair");
-			continue;
+			return;
 		}
 		// The record load: both halves from one S_BUFFER_LOAD with a register offset.
 		const auto load = straight_writer(sources[0], std::min(copies[0], copies[1]));
 		bool       buffer = false;
 		if (load < 0 || load != straight_writer(sources[1], std::min(copies[0], copies[1]))) {
 			fail(fmt::format("copied pair s{} has no single straight-line writer", sources[0]));
-			continue;
+			return;
 		}
 		const auto& record = insts[static_cast<size_t>(load)];
 		if (!smem_load(record, buffer) || !buffer || record.src1.kind == Decoder::OperandKind::Null ||
 		    sources[0] < record.dst.reg || sources[1] >= record.dst.reg + record.data_dwords) {
 			fail(fmt::format("pair writer at pc 0x{:x} is not a register-offset S_BUFFER_LOAD",
 			                 record.pc));
-			continue;
+			return;
 		}
 		table.target_word   = sources[0] - record.dst.reg;
 		table.record_offset = record.offset;
@@ -1197,7 +1358,7 @@ static std::vector<CallTable> FindCallTables(const Decoder::Program& decoded,
 		uint32_t origin = 0;
 		if (!shift_found) {
 			fail("no S_LSHL_B32 record index");
-			continue;
+			return;
 		}
 		// KYTY_CALL_TRACE_WAVE32: a table V# held in user data itself (no load step; PPSA03671's
 		// 0xfc0537b7278db60c keeps it in s[8:11]) is evaluated from the user data as it is.
@@ -1205,10 +1366,33 @@ static std::vector<CallTable> FindCallTables(const Decoder::Program& decoded,
 		    (table.steps.empty() && !GetCodegenOptions().call_trace_wave32)) {
 			fail(fmt::format("table descriptor s{} not traced ({})", record.src0.reg,
 			                 resolve_why.empty() ? std::string("held in user data") : resolve_why));
-			continue;
+			return;
 		}
 		table.table_index = record.src0.reg - origin;
 		tables.push_back(std::move(table));
+	};
+	for (size_t call = 0; call < insts.size(); call++) {
+		if (!IsUnsupportedCall(insts[call])) {
+			continue;
+		}
+		const auto table_count   = tables.size();
+		const auto failure_bytes = failures.size();
+		trace_table(call);
+		const auto target = insts[call].raw[0] & 0xffu;
+		if (tables.size() != table_count || exprs == nullptr || target >= 104u || (target & 1u) != 0u) {
+			continue;
+		}
+		CallTargetExpr expr;
+		expr.low = trace_register(target, call, 0u, expr);
+		if (expr.low != CallTargetExpr::None) {
+			expr.high = trace_register(target + 1u, call, 0u, expr);
+		}
+		if (expr.low == CallTargetExpr::None || expr.high == CallTargetExpr::None) {
+			failures += fmt::format(" (memory trace: {})", expr_why);
+			continue;
+		}
+		failures.resize(failure_bytes);
+		exprs->emplace_back(insts[call].pc, std::move(expr));
 	}
 	return tables;
 }
@@ -1225,7 +1409,8 @@ ShaderCallAnalysis AnalyzeShaderCalls(std::span<const uint32_t> code, const Comp
 	uint32_t                                   unresolved = 0;
 	(void)FindCallTargets(decoded, options, unresolved, &user_calls);
 	std::string table_failures;
-	auto        tables = FindCallTables(decoded, options, table_failures);
+	std::vector<std::pair<uint32_t, CallTargetExpr>> exprs;
+	auto tables = FindCallTables(decoded, options, table_failures, CallTraceMemory() ? &exprs : nullptr);
 	// KYTY_RAY_HIT_CALLS_RETURN=1 (default off; usa-ratt/KytyPS5-GT7's RayHitCallsReturn): in a
 	// program that traces rays (IMAGE_BVH_INTERSECT_RAY), a call whose target cannot be traced is
 	// a hit function (GT7's traversal calls one for a candidate on non-opaque geometry, with v7 = 1
@@ -1253,6 +1438,9 @@ ShaderCallAnalysis AnalyzeShaderCalls(std::span<const uint32_t> code, const Comp
 		} else if (const auto table = std::ranges::find(tables, inst.pc, &CallTable::call_pc);
 		           table != tables.end()) {
 			call.table = *table;
+		} else if (const auto expr = std::ranges::find(exprs, inst.pc, &std::pair<uint32_t, CallTargetExpr>::first);
+		           expr != exprs.end()) {
+			call.expr = expr->second;
 		} else if (traces_rays) {
 			call.null_callee = true;
 		} else {
@@ -1489,6 +1677,16 @@ TranslateResult TranslateProgram(std::span<const uint32_t> code, const CompileOp
 			skipped.call_targets       = FindCallTargets(decoded, options, unresolved);
 			std::string table_failures;
 			skipped.call_tables = FindCallTables(decoded, options, table_failures);
+			// Its disassembly, once per program, so that a log alone shows what the call needs.
+			if (decoded.instructions.size() <= 1024u) {
+				static std::mutex                   mutex;
+				static std::unordered_set<uint64_t> dumped;
+				std::scoped_lock                    lock(mutex);
+				if (dumped.size() < 16u && dumped.insert(options.shader_hash).second) {
+					Log::Write(fmt::format("skipped call program {} 0x{:016x}:\n{}\n", StageName(options.stage),
+					                       options.shader_hash, Decoder::ProgramToString(decoded)));
+				}
+			}
 			NoteSkippedProgram(
 			    options, call->pc,
 			    fmt::format("calls a function through S_SWAPPC_B64, which is not supported "
