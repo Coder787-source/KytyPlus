@@ -85,6 +85,15 @@ void NoteQueueWait(uint32_t queue, const char* kind, uint64_t address, uint64_t 
                    uint64_t observed = 0, uint64_t mask = 0, uint64_t compare = 0,
                    uint64_t size = 0);
 void ClearQueueWait(uint32_t queue);
+// Whether a shader or pipeline build is running or a draw or dispatch waits for one, and whether
+// the renderer submitted work to Vulkan in the last `ms` milliseconds. Lock-free, any thread;
+// false with KYTY_COMPILE_WATCH=0.
+[[nodiscard]] bool Compiling();
+[[nodiscard]] bool SubmittedWithin(uint64_t ms);
+
+// Called once on the monitor thread after each "Frame stall" line (null clears it). The GPU
+// breadcrumbs use it to print the operation each queue was in while the stall lasts.
+void SetStallHook(void (*hook)()) noexcept;
 
 // The monitor's decisions and lines, for the tests: one check at now_ms (0 = the clock), returns
 // what it printed.

@@ -1,5 +1,6 @@
 #include "graphics/host_gpu/gpuBreadcrumbs.h"
 
+#include "common/compileWatch.h"
 #include "common/logging/log.h"
 #include "graphics/host_gpu/breadcrumbLogic.h"
 #include "graphics/host_gpu/graphicContext.h"
@@ -122,6 +123,17 @@ uint32_t ChooseMemoryType(const vk::PhysicalDeviceMemoryProperties& memory, uint
 // The markers of every queue and the operations each may still run (Dump, the probe).
 void PrintState(const char* when, bool loss);
 
+// The frame-stall line (CompileWatch) while a stall lasts: a hung GPU may never report a device
+// loss before Windows gives up on the driver, so the breadcrumbs are printed at the stall itself,
+// at most 16 times a run (slow loading screens use up some before a real hang).
+static void PrintAtStall() {
+	static std::atomic<uint32_t> printed {0};
+	if (!Active() || printed.fetch_add(1, std::memory_order_relaxed) >= 16u) {
+		return;
+	}
+	PrintState("at a frame stall", true);
+}
+
 bool Requested(bool has_amd_buffer_marker, bool has_nv_checkpoints) {
 	if (!has_amd_buffer_marker) {
 		return false;
@@ -192,6 +204,7 @@ void Initialize(GraphicContext& graphics, bool device_coherent) {
 	                                                                     : "host memory");
 	std::fflush(stdout);
 	g_active.store(true, std::memory_order_release);
+	CompileWatch::SetStallHook(&PrintAtStall);
 	// KYTY_GPU_BREADCRUMBS_PROBE_S=<n> (test): print the markers every n seconds, three times, to
 	// check on a healthy device that every queue's markers advance (the third as a loss dump).
 	if (const auto* probe = std::getenv("KYTY_GPU_BREADCRUMBS_PROBE_S"); probe != nullptr) {
@@ -209,6 +222,7 @@ void Initialize(GraphicContext& graphics, bool device_coherent) {
 }
 
 void Shutdown(GraphicContext& graphics) {
+	CompileWatch::SetStallHook(nullptr);
 	const std::lock_guard lock(g_state_mutex);
 	if (!g_active.exchange(false)) {
 		return;

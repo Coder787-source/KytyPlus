@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fmt/format.h>
@@ -19,6 +20,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 namespace CompileWatch {
@@ -33,6 +36,8 @@ constexpr size_t   MaxWaits     = 64;
 constexpr size_t   MaxQueues    = 64;
 constexpr size_t   MaxCounters  = 8;
 constexpr size_t   ListedBuilds = 4;
+
+std::atomic<void (*)()> g_stall_hook {nullptr}; // SetStallHook
 
 const auto g_start = std::chrono::steady_clock::now();
 uint64_t   ClockMs() {
@@ -303,6 +308,32 @@ std::string Check(uint64_t now) {
 	// 3. Frame stall: the guest flipped before and has not flipped for StallMs.
 	const auto flips = s.flips.load(std::memory_order_relaxed);
 	const auto last  = s.last_flip_ms.load(std::memory_order_relaxed);
+	// KYTY_STALL_ABORT_S=<n> (default off; test aid for a GPU that hangs the whole PC): no flip for n
+	// seconds after the guest has flipped ends the process here, after printing the command
+	// processor waits and (the stall hook) the GPU breadcrumbs. Ending the process early is the
+	// only way to give a wedged driver a chance before Windows gives up on it; set it above 5 so
+	// the hang watchdog's report is written first.
+	static const uint64_t abort_ms = EnvU64("KYTY_STALL_ABORT_S", 0) * 1000;
+	// A hang is quiet: no flip, no Vulkan submission and no compile for the whole time. Loading
+	// screens go without flips but keep submitting, and compiles block the guest for seconds, so
+	// the time counts from the newest of the three.
+	static uint64_t busy_ms = 0;
+	if (!builds.empty() || !waits.empty()) busy_ms = now;
+	const auto quiet_since =
+	    std::max({last, busy_ms, static_cast<uint64_t>(s.last_submission_ms.load(std::memory_order_relaxed))});
+	if (abort_ms != 0 && flips != 0 && now - std::min(now, quiet_since) >= abort_ms) {
+		const auto cp = CpWaitsText(now);
+		emit(fmt::format("Stall abort: no flip, submission or compile for {} (after flip {}), ending the process (KYTY_STALL_ABORT_S). {}",
+		                 Seconds(now - std::min(now, quiet_since)), flips,
+		                 cp.empty() ? "Command processor: no queue wait." : "Command processor waits: " + cp + "."));
+		if (const auto hook = g_stall_hook.load(std::memory_order_acquire); hook != nullptr) hook();
+		std::fflush(stdout);
+#ifdef _WIN32
+		TerminateProcess(GetCurrentProcess(), 0x5741);
+#else
+		_exit(0x57);
+#endif
+	}
 	if (flips != 0 && now - std::min(now, last) >= StallMs &&
 	    (s.stall_flips != flips || now - s.last_stall_ms >= StallRepeat)) {
 		s.stall_flips   = flips;
@@ -320,11 +351,16 @@ std::string Check(uint64_t now) {
 		if (!builds.empty()) line += fmt::format(" {} build(s) in flight: {}.", builds.size(), ListBuilds(builds, now, ListedBuilds));
 		if (const auto queued = QueuedText(); !queued.empty()) line += " " + queued + ".";
 		emit(line);
+		if (const auto hook = g_stall_hook.load(std::memory_order_acquire); hook != nullptr) hook();
 	}
 	return printed;
 }
 
 } // namespace
+
+void SetStallHook(void (*hook)()) noexcept {
+	g_stall_hook.store(hook, std::memory_order_release);
+}
 
 const char* KindName(Kind kind) {
 	switch (kind) {
@@ -476,6 +512,22 @@ void ClearQueueWait(uint32_t queue) {
 	std::atomic_thread_fence(std::memory_order_release);
 	wait.kind.store(nullptr, std::memory_order_relaxed);
 	wait.version.store(version + 2, std::memory_order_release);
+}
+
+bool Compiling() {
+	if (!Enabled()) return false;
+	const auto used = [](const Slot& slot) { return slot.state.load(std::memory_order_relaxed) != 0; };
+	auto&      s    = S();
+	return std::any_of(s.builds.begin(), s.builds.end(), used) || std::any_of(s.waits.begin(), s.waits.end(), used);
+}
+
+bool SubmittedWithin(uint64_t ms) {
+	if (!Enabled()) return false;
+	auto& s = S();
+	if (s.submissions.load(std::memory_order_relaxed) == 0) return false;
+	const auto last = s.last_submission_ms.load(std::memory_order_relaxed);
+	const auto now  = ClockMs();
+	return now - std::min(now, last) <= ms;
 }
 
 std::string CheckForTest(uint64_t now_ms) {

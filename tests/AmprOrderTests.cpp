@@ -64,9 +64,23 @@ void TestRemapSplits() {
 	Check(kept == 0x1000 && pieces.size() == 2, "the middle page mapped later is kept");
 }
 
+// A wait at its cap is given up only when nothing that could still satisfy it is making progress.
+void TestEngineWaitCap() {
+	using Mode = Libs::LibAmpr::EngineWait::BusyMode;
+	using Libs::LibAmpr::EngineWait::KeepWaiting;
+	Check(!KeepWaiting(true, false, false, false, Mode::Renderer), "an idle emulator gives the wait up");
+	Check(KeepWaiting(true, true, false, false, Mode::Off), "other AMPR records always extend it");
+	Check(!KeepWaiting(true, false, true, true, Mode::Off), "off: the renderer does not extend it");
+	Check(KeepWaiting(true, false, true, false, Mode::Compiling), "a compile extends it by default");
+	Check(!KeepWaiting(true, false, false, true, Mode::Compiling), "GPU submissions alone do not by default");
+	Check(KeepWaiting(true, false, false, true, Mode::Renderer), "GPU submissions extend it in mode 2");
+	Check(!KeepWaiting(false, true, true, true, Mode::Renderer), "nothing extends it past the hard cap");
+}
+
 } // namespace
 
 int main() {
+	TestEngineWaitCap();
 	TestOlderUnmapKeepsNewerMap();
 	TestNewestUnmapRemovesAll();
 	TestRemapSplits();

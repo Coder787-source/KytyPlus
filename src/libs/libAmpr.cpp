@@ -1,5 +1,6 @@
 #include "common/abi.h"
 #include "common/assert.h"
+#include "common/compileWatch.h"
 #include "common/file.h"
 #include "common/hangTrace.h"
 #include "common/hangWatchdog.h"
@@ -1569,9 +1570,26 @@ static bool WaitBounded(Satisfied&& satisfied, uint64_t* waited_us) {
 	return ok;
 }
 
+// An abandoned wait runs the records behind it early, which can corrupt guest memory, so it is on the
+// console too: LOGF alone reaches nothing unless the printf log is on.
+static void PrintAbandonedWait(const CommandBufferState::SyncCommand& command, uint64_t observed,
+                               uint64_t waited_us, uint64_t count) {
+	if (count > 16 && (count & (count - 1)) != 0) {
+		return;
+	}
+	const bool address = command.kind == CommandBufferState::SyncKind::WaitOnAddress;
+	std::printf("AMPR: gave up a wait on %s 0x%" PRIx64 " (expected 0x%" PRIx64 " compare %u, observed 0x%" PRIx64
+	            ") after %" PRIu64 " ms; the reads behind it run now and may land too early (#%" PRIu64 ")\n",
+	            address ? "address" : "counter",
+	            address ? command.address : static_cast<uint64_t>(command.counter_index), command.value,
+	            static_cast<uint32_t>(command.op), observed, waited_us / 1000, count);
+	std::fflush(stdout);
+}
+
 static void ReportWaitTimeout(uint64_t command_buffer, const CommandBufferState::SyncCommand& command,
                               uint64_t observed, uint64_t waited_us) {
 	const auto count = g_sync_wait_timeouts.fetch_add(1, std::memory_order_relaxed) + 1;
+	PrintAbandonedWait(command, observed, waited_us, count);
 	if (count > 16 && (count & 255u) != 0) {
 		return;
 	}
@@ -2313,6 +2331,18 @@ struct DeferredBuffer {
 constexpr auto AMPR_ENGINE_WAIT_CAP = std::chrono::seconds(10);
 // ... restarted while other AMPR buffers keep executing records, up to this long in all.
 constexpr auto AMPR_ENGINE_WAIT_HARD_CAP = std::chrono::seconds(120);
+
+// KYTY_AMPR_WAIT_BUSY: what else restarts the cap, up to the hard cap (EngineWait::BusyMode). 1
+// (default): a shader or pipeline build in flight. 2 (007 First Light preset): also a submission to
+// the GPU in the last second. 0: neither, as before.
+static EngineWait::BusyMode EngineWaitBusyMode() {
+	static const auto mode = [] {
+		const char* value = std::getenv("KYTY_AMPR_WAIT_BUSY");
+		if (value == nullptr || value[0] == '\0') return EngineWait::BusyMode::Compiling;
+		return static_cast<EngineWait::BusyMode>(std::min(std::strtoul(value, nullptr, 10), 2ul));
+	}();
+	return mode;
+}
 // The engine thread's poll interval while every front waits (CPU stores and GPU writes do not
 // notify): doubles from the first value to the last while nothing progresses.
 constexpr auto AMPR_ENGINE_POLL_FIRST = std::chrono::microseconds(100);
@@ -2366,7 +2396,23 @@ static void EngineThread(AmprEngineQueue* engine, const char* name) {
 			const auto now            = std::chrono::steady_clock::now();
 			if (job.blocked_position == job.start && now - job.blocked_since >= AMPR_ENGINE_WAIT_CAP) {
 				const auto progress_now = g_ampr_progress.load(std::memory_order_relaxed);
-				if (progress_now != job.progress_seen && now - job.first_blocked < AMPR_ENGINE_WAIT_HARD_CAP) {
+				if (EngineWait::KeepWaiting(now - job.first_blocked < AMPR_ENGINE_WAIT_HARD_CAP,
+				                            progress_now != job.progress_seen, CompileWatch::Compiling(),
+				                            CompileWatch::SubmittedWithin(1000), EngineWaitBusyMode())) {
+					if (progress_now == job.progress_seen) {
+						// Rate-limited: a wait that would have been given up here before.
+						static std::atomic<uint64_t> extended {0};
+						const auto count = extended.fetch_add(1, std::memory_order_relaxed) + 1;
+						if (count <= 16 || (count & (count - 1)) == 0) {
+							std::printf("AMPR: a wait is unsatisfied after %lld s while the renderer is busy; "
+							            "still waiting (KYTY_AMPR_WAIT_BUSY, #%" PRIu64 ")\n",
+							            static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(
+							                                       now - job.first_blocked)
+							                                       .count()),
+							            count);
+							std::fflush(stdout);
+						}
+					}
 					job.progress_seen  = progress_now;
 					job.blocked_since  = now;
 					lock.lock();

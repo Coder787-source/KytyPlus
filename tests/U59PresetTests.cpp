@@ -221,7 +221,7 @@ void TestAsyncStreamingPreset(const char* title_id) {
 		const auto gta = LoadGamePreset(exe, title_id, unset);
 		const auto env = EnvFrom(gta.entries);
 		const bool is_first_light = std::string_view(title_id) == "PPSA11386";
-		Check(gta.status == Status::Loaded && env.values.size() == (is_first_light ? 10u : 4u) &&
+		Check(gta.status == Status::Loaded && env.values.size() == (is_first_light ? 12u : 4u) &&
 		          env.values.at("KYTY_AMPR_ASYNC") == "1",
 		      "the title enables deferred AMPR in both package layouts");
 		if (!is_first_light) {
@@ -255,7 +255,7 @@ void TestAsyncStreamingPreset(const char* title_id) {
 				return key == "KYTY_BINDLESS" || key == "KYTY_RUNTIME_IMAGES";
 			});
 			const auto override_env = EnvFrom(override_renderer.entries);
-			Check(override_env.values.size() == 8 && override_env.values.contains("KYTY_AMPR_ASYNC") &&
+			Check(override_env.values.size() == 10 && override_env.values.contains("KYTY_AMPR_ASYNC") &&
 			          override_env.values.contains("KYTY_CFG_CLONE_REGIONS") &&
 			          override_env.values.contains("KYTY_CFG_CLONE_EXITS"),
 			      "First Light preserves explicit renderer overrides");

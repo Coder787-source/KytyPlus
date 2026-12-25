@@ -93,4 +93,28 @@ inline std::vector<std::pair<uint64_t, uint64_t>> UnmapPieces(uint64_t va, uint6
 
 } // namespace Libs::LibAmpr::AmmOrder
 
+// Whether an AMPR engine gives up on a wait record that is still unsatisfied at its cap
+// (AMPR_ENGINE_WAIT_CAP) or keeps waiting for another cap. Giving up runs the records after the wait,
+// so a read can land in memory its producer has not released yet; hardware waits as long as it takes.
+// The value usually comes from the GPU or from a CPU thread that waits for the GPU, and both are only
+// slow, not lost, while a shader is compiled (a level load with a cold cache takes longer than the cap).
+namespace Libs::LibAmpr::EngineWait {
+
+enum class BusyMode : uint8_t {
+	Off       = 0, // only other AMPR buffers' records count as progress
+	Compiling = 1, // also a shader or pipeline build
+	Renderer  = 2  // also work submitted to the GPU
+};
+
+[[nodiscard]] constexpr bool KeepWaiting(bool within_hard_cap, bool ampr_progress, bool compiling,
+                                         bool gpu_submitted, BusyMode mode) noexcept {
+	if (!within_hard_cap) {
+		return false;
+	}
+	return ampr_progress || (mode != BusyMode::Off && compiling) ||
+	       (mode == BusyMode::Renderer && gpu_submitted);
+}
+
+} // namespace Libs::LibAmpr::EngineWait
+
 #endif // EMULATOR_SRC_LIBS_AMPRORDER_H_

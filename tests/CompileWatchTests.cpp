@@ -95,9 +95,26 @@ void Precompile() {
 	const auto          text = CompileWatch::CheckForTest(t0 + 6000);
 	Check(Has(text, "shader 0x0000000000000005 6.0 s); precompile 120/2580"), "precompile progress shown", text);
 }
+
+void Progress() {
+	CompileWatch::ResetForTest();
+	Check(!CompileWatch::Compiling() && !CompileWatch::SubmittedWithin(60000), "idle after a reset");
+	{
+		CompileWatch::Build build(CompileWatch::Kind::Shader, 0x6);
+		Check(CompileWatch::Compiling(), "a build counts as compiling");
+	}
+	Check(!CompileWatch::Compiling(), "a finished build does not");
+	{
+		CompileWatch::Wait wait("draw", CompileWatch::Kind::GraphicsPipeline, 0x7);
+		Check(CompileWatch::Compiling(), "a thread waiting for a build counts as compiling");
+	}
+	CompileWatch::NoteSubmission();
+	Check(CompileWatch::SubmittedWithin(60000), "a submission just now is recent");
+}
 } // namespace
 
 int main() {
+	Progress();
 	QuietWhenShort();
 	BlockedOnceThenPeriodic();
 	NotStartedYet();
