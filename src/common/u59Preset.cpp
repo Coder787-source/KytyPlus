@@ -108,11 +108,8 @@ LoadResult LoadGamePreset(const std::filesystem::path& executable_dir, std::stri
 		return result;
 	}
 	const bool astro = title_id == "PPSA01325" || title_id == "PPSA21564" || title_id == "PPSA21567";
-	if (!astro && title_id != "PPSA03671" && title_id != "PPSA38500" && title_id != "PPSA34299" &&
-	    title_id != "PPSA15972" && title_id != "PPSA29340" && title_id != "PPSA11386" &&
-	    title_id != "PPSA21915") {
-		return result;
-	}
+	// Any other title: the file the release ships in presets/ decides (a list of titles here left
+	// v8.8's San Andreas preset, issue #37, installed but never applied).
 	const auto root = executable_dir.filename() == "MacOS" && parent.filename() == "Contents"
 	                      ? parent / "Resources" / "presets"
 	                      : executable_dir / "presets";

@@ -221,7 +221,7 @@ void TestAsyncStreamingPreset(const char* title_id) {
 		const auto gta = LoadGamePreset(exe, title_id, unset);
 		const auto env = EnvFrom(gta.entries);
 		const bool is_first_light = std::string_view(title_id) == "PPSA11386";
-		Check(gta.status == Status::Loaded && env.values.size() == (is_first_light ? 12u : 4u) &&
+		Check(gta.status == Status::Loaded && env.values.size() == (is_first_light ? 13u : 4u) &&
 		          env.values.at("KYTY_AMPR_ASYNC") == "1",
 		      "the title enables deferred AMPR in both package layouts");
 		if (!is_first_light) {
@@ -246,6 +246,8 @@ void TestAsyncStreamingPreset(const char* title_id) {
 			      "GTA VI watches the issue #38 fault slots");
 		}
 		if (is_first_light) {
+			// v8.8: 25083 of 25088 DCC decisions drained the GPU (images over the metadata), ~10 ms each.
+			Check(env.values.at("KYTY_DCC_GPU_WIDE") == "3", "First Light decides aliased DCC keys on the GPU");
 			// First Light's story load skips runtime-descriptor shaders on v8.1.
 			// Use the real sampled-image path on supported devices.
 			Check(env.values.at("KYTY_BINDLESS") == "1" &&
@@ -255,7 +257,7 @@ void TestAsyncStreamingPreset(const char* title_id) {
 				return key == "KYTY_BINDLESS" || key == "KYTY_RUNTIME_IMAGES";
 			});
 			const auto override_env = EnvFrom(override_renderer.entries);
-			Check(override_env.values.size() == 10 && override_env.values.contains("KYTY_AMPR_ASYNC") &&
+			Check(override_env.values.size() == 11 && override_env.values.contains("KYTY_AMPR_ASYNC") &&
 			          override_env.values.contains("KYTY_CFG_CLONE_REGIONS") &&
 			          override_env.values.contains("KYTY_CFG_CLONE_EXITS"),
 			      "First Light preserves explicit renderer overrides");
@@ -322,7 +324,11 @@ void TestWwePreset() {
 		Check(!ec, "install WWE preset");
 		const auto preset = LoadGamePreset(exe, "PPSA34299", unset);
 		const auto env = EnvFrom(preset.entries);
-		Check(preset.status == Status::Loaded && env.values.size() == 8 &&
+		Check(preset.status == Status::Loaded && env.values.size() == 12 &&
+		          env.values.at("KYTY_PASS_DUMP_AUTO") == "100,30,8" &&
+		          env.values.at("KYTY_INDIRECT_VERTEX_BASE") == "1" &&
+		          env.values.at("KYTY_INDIRECT_FIRST_INDEX") == "1" &&
+		          env.values.at("KYTY_FRAME_TRACE_AUTO") == "15,60:3000" &&
 		          env.values.at("KYTY_BINDLESS") == "1" &&
 		          env.values.at("KYTY_RUNTIME_IMAGES") == "1" &&
 		          env.values.at("KYTY_BINDLESS_RETRY_LATE_DIRECT_VIEW") == "1" &&
@@ -367,7 +373,8 @@ void TestUndisputedPreset() {
 		Check(!ec, "install Undisputed preset");
 		const auto preset = LoadGamePreset(exe, "PPSA21915", unset);
 		const auto env = EnvFrom(preset.entries);
-		Check(preset.status == Status::Loaded && env.values.size() == 2 &&
+		Check(preset.status == Status::Loaded && env.values.size() == 3 &&
+		          env.values.at("KYTY_PASS_DUMP_AUTO") == "90,30,10" &&
 		          env.values.at("KYTY_DISPATCHER_CAP") == "262144" &&
 		          env.values.at("KYTY_SKIP_EMPTY_INDIRECT") == "0",
 		      "Undisputed is loaded from the packaged presets folder with the raised dispatcher cap "
@@ -386,6 +393,21 @@ void TestUndisputedPreset() {
 		      "Undisputed preserves an explicit dispatcher cap");
 		Check(LoadGamePreset(exe, "PPSA21916", unset).status == Status::Missing,
 		      "unrelated titles do not receive the Undisputed preset");
+		// Issue #37: v8.8 shipped San Andreas's file, but a fixed title list kept it from loading.
+		// Every per-title file loads from presets/ (Astro's need their shared file; tested below).
+		uint32_t shipped = 0;
+		for (const auto& item: std::filesystem::directory_iterator(source, ec)) {
+			const auto name = item.path().filename().string();
+			if (name.size() != 25 || name.rfind("u59-preset.PPSA", 0) != 0) continue;
+			const auto id = name.substr(11, 9);
+			if (id == "PPSA01325" || id == "PPSA21564" || id == "PPSA21567") continue;
+			std::filesystem::copy_file(item.path(), dir / name, std::filesystem::copy_options::overwrite_existing, ec);
+			Check(!ec, "install a shipped preset");
+			const auto any = LoadGamePreset(exe, id, unset);
+			Check(any.status == Status::Loaded && !any.entries.empty(), "every shipped title preset loads");
+			shipped++;
+		}
+		Check(shipped >= 10, "the shipped title presets were found");
 	}
 	std::filesystem::remove_all(root, ec);
 	std::puts("U59PresetTests: Undisputed dispatcher cap preset passed");
@@ -428,7 +450,9 @@ void TestDwoAndHalloweenPresets() {
 		      "DWO cold pipeline prefetch settings");
 		const auto halloween = LoadGamePreset(exe, "PPSA29340", unset);
 		const auto halloween_env = EnvFrom(halloween.entries);
-		Check(halloween.status == Status::Loaded && halloween_env.values.size() == 9 &&
+		Check(halloween.status == Status::Loaded && halloween_env.values.size() == 10 &&
+		          // v8.8: CS 0xca9f6fd3f7ed97f9 alone compiled for about 16 s with every queue waiting.
+		          halloween_env.values.at("KYTY_PIPELINE_FAST_FIRST_COMPUTE") == "nvidia" &&
 		          // v8.7: CS 0x226267e2cc1a4aa2 (one function call) was skipped at the menu transition.
 		          halloween_env.values.at("KYTY_SHADER_CALLS") == "1" &&
 		          halloween_env.values.at("KYTY_SHADER_CALLS_ASYNC") == "0" &&

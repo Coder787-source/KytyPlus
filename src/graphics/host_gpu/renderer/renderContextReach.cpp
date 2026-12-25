@@ -111,9 +111,10 @@ void RenderContext::PrepareBda(std::span<const BdaReachStage> stages) {
 			limited = false;
 			reach.totals.unbounded[std::min<size_t>(ranges.dma.reason, UnboundedCount - 1u)]++;
 			if (reach.logged.size() < 256 && reach.logged.insert(program.shader_hash).second) {
-				std::printf("BdaReach: program 0x%016" PRIx64 " stage %u reads through device addresses with an "
-				     "unproven reach (%s): full pass\n",
-				     program.shader_hash, static_cast<uint32_t>(program.stage), UnboundedName(ranges.dma.reason));
+				Log::WriteToConsoleAndLog(fmt::format(
+				    "BdaReach: program 0x{:016x} stage {} reads through device addresses with an "
+				    "unproven reach ({}): full pass\n",
+				    program.shader_hash, static_cast<uint32_t>(program.stage), UnboundedName(ranges.dma.reason)));
 			}
 			break;
 		}
@@ -153,9 +154,10 @@ void RenderContext::PrepareBda(std::span<const BdaReachStage> stages) {
 			limited = false;
 			reach.totals.failures[std::min<size_t>(static_cast<size_t>(why), FailureCount - 1u)]++;
 			if (reach.logged.size() < 256 && reach.logged.insert(program.shader_hash ^ 0x5bd1e995ull).second) {
-				std::printf("BdaReach: program 0x%016" PRIx64 " stage %u reach not known for a draw (%s): %s\n",
-				            program.shader_hash, static_cast<uint32_t>(program.stage),
-				            FailureName(static_cast<size_t>(why)), reach.evaluator.DescribeDmaFailure(ranges).c_str());
+				Log::WriteToConsoleAndLog(fmt::format(
+				    "BdaReach: program 0x{:016x} stage {} reach not known for a draw ({}): {}\n",
+				    program.shader_hash, static_cast<uint32_t>(program.stage),
+				    FailureName(static_cast<size_t>(why)), reach.evaluator.DescribeDmaFailure(ranges)));
 			}
 			break;
 		}
@@ -239,12 +241,13 @@ void RenderContext::PrepareBda(std::span<const BdaReachStage> stages) {
 		    v.restored - p.restored, v.trap_faults - p.trap_faults, v.trap_faults, v.log_overflows - p.log_overflows);
 		reach.verify_reported = v;
 	}
-	std::printf("BdaReach %.0fs (%s): %.0f frames | per frame: limited %.1f, full %.1f (%s), spans %.1f covering "
-	            "%.2f MB, limited uploads %.3f MB, %.3f ms in PrepareBda%s\n",
-	            elapsed, mode == 2 ? "verify" : "on", frames, (t.limited - r.limited) / frames,
-	            (t.full - r.full) / frames, why.empty() ? "-" : why.c_str() + 1, (t.spans - r.spans) / frames,
-	            (t.span_bytes - r.span_bytes) / frames / 1e6, (t.upload_bytes - r.upload_bytes) / frames / 1e6,
-	            (t.ns - r.ns) / frames / 1e6, verify.c_str());
+	Log::WriteToConsoleAndLog(fmt::format(
+	    "BdaReach {:.0f}s ({}): {:.0f} frames | per frame: limited {:.1f}, full {:.1f} ({}), spans {:.1f} covering "
+	    "{:.2f} MB, limited uploads {:.3f} MB, {:.3f} ms in PrepareBda{}\n",
+	    elapsed, mode == 2 ? "verify" : "on", static_cast<double>(frames), (t.limited - r.limited) / frames,
+	    (t.full - r.full) / frames, why.empty() ? "-" : why.c_str() + 1, (t.spans - r.spans) / frames,
+	    (t.span_bytes - r.span_bytes) / frames / 1e6, (t.upload_bytes - r.upload_bytes) / frames / 1e6,
+	    (t.ns - r.ns) / frames / 1e6, verify));
 	std::fflush(stdout);
 	reach.report_time  = now;
 	reach.report_frame = frame;

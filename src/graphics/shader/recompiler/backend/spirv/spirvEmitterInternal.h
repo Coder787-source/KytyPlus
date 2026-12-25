@@ -976,6 +976,12 @@ uint32_t AtomicUpdateLoop(EmitterState& state, uint32_t pointer, IR::ResourceKin
 	const auto initial   = state.builder.AllocateId();
 	const auto observed  = state.builder.AllocateId();
 	const auto exchanged = state.builder.AllocateId();
+	// KYTY_LOOP_GUARD: a guarded program's retries are bounded too. Every round some invocation's
+	// exchange succeeds, so a wave's contention ends far below the limit.
+	const bool     guarded    = state.loop_guard_variable != 0;
+	constexpr uint32_t RetryLimit = 4096;
+	const auto rounds      = guarded ? state.builder.AllocateId() : 0u;
+	const auto next_rounds = guarded ? state.builder.AllocateId() : 0u;
 	state.builder.AddFunction(spv::OpBranch, preheader);
 	EmitLabel(state, preheader);
 	state.builder.AddFunction(spv::OpAtomicLoad, TypeU32(state), initial, pointer,
@@ -985,6 +991,10 @@ uint32_t AtomicUpdateLoop(EmitterState& state, uint32_t pointer, IR::ResourceKin
 	EmitLabel(state, header);
 	state.builder.AddFunction(spv::OpPhi, TypeU32(state), observed, initial, preheader, exchanged,
 	                          cont);
+	if (guarded) {
+		state.builder.AddFunction(spv::OpPhi, TypeU32(state), rounds, ConstantU32(state, 0), preheader,
+		                          next_rounds, cont);
+	}
 	const auto next = desired(observed);
 	state.builder.AddFunction(spv::OpAtomicCompareExchange, TypeU32(state), exchanged, pointer,
 	                          ConstantU32(state, scope),
@@ -992,11 +1002,26 @@ uint32_t AtomicUpdateLoop(EmitterState& state, uint32_t pointer, IR::ResourceKin
 	                          ConstantU32(state, spv::MemorySemanticsMaskNone), next, observed);
 	const auto success = state.builder.AllocateId();
 	state.builder.AddFunction(spv::OpIEqual, TypeBool(state), success, exchanged, observed);
+	auto leave = success;
+	if (guarded) {
+		state.builder.AddFunction(spv::OpIAdd, TypeU32(state), next_rounds, rounds, ConstantU32(state, 1));
+		const auto exhausted =
+		    Binary(state, spv::OpUGreaterThan, TypeBool(state), next_rounds, ConstantU32(state, RetryLimit));
+		leave = Binary(state, spv::OpLogicalOr, TypeBool(state), success, exhausted);
+	}
 	state.builder.AddFunction(spv::OpLoopMerge, merge, cont, spv::LoopControlMaskNone);
-	state.builder.AddFunction(spv::OpBranchConditional, success, merge, cont);
+	state.builder.AddFunction(spv::OpBranchConditional, leave, merge, cont);
 	EmitLabel(state, cont);
 	state.builder.AddFunction(spv::OpBranch, header);
 	EmitLabel(state, merge);
+	if (guarded) {
+		// Given up: the invocation counts as exhausted, so its loops end and the hit is reported.
+		const auto spent = state.builder.AllocateId();
+		state.builder.AddFunction(spv::OpLoad, TypeU32(state), spent, state.loop_guard_variable);
+		state.builder.AddFunction(spv::OpStore, state.loop_guard_variable,
+		                          Select(state, TypeU32(state), success, spent,
+		                                 ConstantU32(state, GetCodegenOptions().loop_guard_budget + 1u)));
+	}
 	state.builder.AddFunction(spv::OpMemoryBarrier, ConstantU32(state, scope),
 	                          ConstantU32(state, spv::MemorySemanticsAcquireReleaseMask | memory));
 	return observed;
