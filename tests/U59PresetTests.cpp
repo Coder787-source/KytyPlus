@@ -415,7 +415,9 @@ void TestDwoAndHalloweenPresets() {
 		// the same scene at 25 to 49 FPS. KYTY_FRAME_FENCE=0 removes the 2 s hold per frame.
 		const auto dwo = LoadGamePreset(exe, "PPSA15972", unset);
 		const auto dwo_env = EnvFrom(dwo.entries);
-		Check(dwo.status == Status::Loaded && dwo_env.values.size() == 7 &&
+		Check(dwo.status == Status::Loaded && dwo_env.values.size() == 8 &&
+		          // v8.7: single compute pipelines blocked every dispatch for 10 to 28 s on NVIDIA.
+		          dwo_env.values.at("KYTY_PIPELINE_FAST_FIRST_COMPUTE") == "nvidia" &&
 		          dwo_env.values.at("KYTY_PIPELINE_PREFETCH") == "1" &&
 		          dwo_env.values.at("KYTY_PIPELINE_PREFETCH_THREADS") == "4" &&
 		          dwo_env.values.at("KYTY_PIPELINE_PREFETCH_PROGRAMS") == "1" &&
@@ -426,7 +428,11 @@ void TestDwoAndHalloweenPresets() {
 		      "DWO cold pipeline prefetch settings");
 		const auto halloween = LoadGamePreset(exe, "PPSA29340", unset);
 		const auto halloween_env = EnvFrom(halloween.entries);
-		Check(halloween.status == Status::Loaded && halloween_env.values.size() == 6 &&
+		Check(halloween.status == Status::Loaded && halloween_env.values.size() == 9 &&
+		          // v8.7: CS 0x226267e2cc1a4aa2 (one function call) was skipped at the menu transition.
+		          halloween_env.values.at("KYTY_SHADER_CALLS") == "1" &&
+		          halloween_env.values.at("KYTY_SHADER_CALLS_ASYNC") == "0" &&
+		          halloween_env.values.at("KYTY_CALL_TRACE_MEMORY") == "1" &&
 		          halloween_env.values.at("KYTY_LABEL_MODE") == "split",
 		      "Halloween uses completion-visible labels and command-processor overlay");
 		// Five Halloween logs (v7.8 to 37307df) show CS 0x0fecd0aa38db25a6 failing structurization

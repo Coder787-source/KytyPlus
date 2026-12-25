@@ -3174,7 +3174,8 @@ set(KYTY_ASTRO_PRESETS
 	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA34299.json"
 	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA15972.json"
 	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA21915.json"
-	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA29340.json")
+	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA29340.json"
+	"${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.PPSA03524.json")
 install(FILES ${KYTY_ASTRO_PRESETS} DESTINATION presets)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/tools/u59-preset.json" DESTINATION .)
 add_custom_target(kyty_astro_presets
