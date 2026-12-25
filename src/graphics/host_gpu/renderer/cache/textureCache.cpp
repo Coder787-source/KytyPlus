@@ -823,6 +823,25 @@ TextureCache::~TextureCache() {
 	});
 }
 
+// KYTY_MIP_PLACEMENT=1 (default off, PPSA03524 preset; upstream 410d38796): a new texture at a
+// recycled address can have the extent, pitch and size of the cached one with another number of
+// levels, which stores the levels both have at other offsets. The cached image is then not reused
+// for it, as its texels would be read from the wrong bytes.
+static bool MipPlacementChecked() {
+	static const bool on = [] {
+		const char* value = std::getenv("KYTY_MIP_PLACEMENT");
+		return value != nullptr && value[0] == '1';
+	}();
+	return on;
+}
+
+static bool SharedMipPlacementDiffers(const ImageInfo& cached, const ImageInfo& requested) {
+	const auto levels = std::min({cached.resources.levels, requested.resources.levels,
+	                              static_cast<uint32_t>(cached.mip_layout.size())});
+	return !std::equal(requested.mip_layout.begin(), requested.mip_layout.begin() + levels,
+	                   cached.mip_layout.begin());
+}
+
 bool TextureCache::SameBacking(const ImageInfo& cached, const ImageInfo& requested,
                                bool exact_format) {
 	if (cached.data.address != requested.data.address) {
@@ -855,6 +874,10 @@ bool TextureCache::SameBacking(const ImageInfo& cached, const ImageInfo& request
 		return false;
 	}
 	if (exact_format && cached.pixel_format != requested.pixel_format) {
+		return false;
+	}
+	if (cached.resources.levels != requested.resources.levels && MipPlacementChecked() &&
+	    SharedMipPlacementDiffers(cached, requested)) {
 		return false;
 	}
 	return true;
@@ -4997,7 +5020,13 @@ TextureCache::OverlapResult TextureCache::ResolveOverlap(const ImageInfo& reques
 		}
 		// Equal pitch does not imply equal mip placement: a changed extent can move
 		// a level into or out of the mip tail. These are separate guest layouts.
-		if (requested.tile_mode != cached.info.tile_mode ||
+		// KYTY_MIP_PLACEMENT: so does another number of levels, for a texture that holds guest bytes.
+		const bool moved_levels =
+		    MipPlacementChecked() && binding == BindingType::Texture &&
+		    requested.resources.levels != cached.info.resources.levels &&
+		    (!cached.IsGpuModified() || cached.IsDefinitelyCpuDirty() || cached.IsBufferModified()) &&
+		    SharedMipPlacementDiffers(cached.info, requested);
+		if (requested.tile_mode != cached.info.tile_mode || moved_levels ||
 		    (requested.resources == cached.info.resources &&
 		     requested.mip_layout != cached.info.mip_layout)) {
 			note_timed(); // a time-dependent decision (safe_to_delete)

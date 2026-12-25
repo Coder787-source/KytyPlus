@@ -1042,6 +1042,30 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 			}
 			append("KYTY_WATCH_RANGE r8 mapping:\n{}",
 			       Libs::LibKernel::Memory::DescribeAddressForCrash(info->r8));
+			// The words around the element, and the objects that the first stack slots point to in the
+			// same 32 MiB: the owner of the array holds its pointer and count, which tells a wrong
+			// pointer from wrong contents.
+			const auto dump_words = [&](const char* label, uint64_t address, int count) {
+				append("{} 0x{:016x}:", label, address);
+				for (int i = 0; i < count; i++) {
+					uint64_t value = 0;
+					if (!HangTrace::TryReadReadable(address + static_cast<uint64_t>(i) * 8u, &value, sizeof(value))) {
+						append(" (unreadable)");
+						break;
+					}
+					append("{}{:016x}", (i % 4 == 0) ? "\n " : " ", value);
+				}
+				append("\n");
+			};
+			dump_words("KYTY_WATCH_RANGE around r8", (info->r8 & ~uint64_t {7}) - 64u, 24);
+			for (uint64_t slot = 0; slot < 8u; slot++) {
+				uint64_t owner = 0;
+				if (HangTrace::TryReadReadable(info->rsp + slot * 8u, &owner, sizeof(owner)) && (owner & 7u) == 0 &&
+				    (owner >> 25u) == (info->r8 >> 25u)) {
+					dump_words("KYTY_WATCH_RANGE stack object", owner - 32u, 24);
+				}
+			}
+			dump_words("KYTY_WATCH_RANGE file start", info->r8 & ~uint64_t {0x7fffff}, 16);
 		}
 #endif
 		if (IsReadableRange(info->exception_address - 48, 96)) {
