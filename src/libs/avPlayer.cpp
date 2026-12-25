@@ -475,15 +475,17 @@ static uint64_t LateDropMs() {
 	static const uint64_t ms  = ParseLateDropMs(env != nullptr ? env : "0");
 	return ms;
 }
-// KYTY_AVPLAYER_AUDIO_LATENCY=0|1 (unset: 1; #44): Video() presents a frame when the playback clock
+// KYTY_AVPLAYER_AUDIO_LATENCY=1 (default off; #44): Video() presents a frame when the playback clock
 // minus the audio output queue delay reaches its time stamp. The clock restarts at each audio frame
 // the game fetches, and what the player hears comes that queue delay later (40 ms target, more on
-// a slow device), so without it the picture runs ahead of the sound in movies. 0: the clock as
-// before. The time AvPlayerCurrentTime reports to the game is not changed. Capped at 250 ms.
+// a slow device). The time AvPlayerCurrentTime reports to the game is not changed. Capped at 250 ms.
+// On by default in v8.5 and v8.6: it did not fix the reported sync, and the delay is the latest
+// sample of whichever output port wrote last, so the video clock could step back and hold frames
+// (the Astro Bot intro glitches returned in those releases).
 static uint64_t VideoAudioLatencyMs() {
 	static const bool on = [] {
 		const auto* v = std::getenv("KYTY_AVPLAYER_AUDIO_LATENCY");
-		return v == nullptr || v[0] == '\0' || std::strcmp(v, "0") != 0;
+		return v != nullptr && std::strcmp(v, "1") == 0;
 	}();
 	if (!on) {
 		return 0;
