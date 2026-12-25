@@ -399,7 +399,9 @@ int KernelEqueuePrivate::WaitForEvents(KernelEvent* ev, int num, uint32_t micros
 		if (micros == 0 && !has_timer) {
 			m_cond_var.Wait(&m_mutex);
 		} else {
-			const auto external_wait = micros != 0 ? micros - elapsed : UINT32_MAX;
+			// Slices of at most 10 ms, as CondVar::Wait: a queued guest exception runs when the host
+			// wait returns (semaphore.cpp).
+			const auto external_wait = micros != 0 ? std::min(micros - elapsed, 10000u) : 10000u;
 			m_cond_var.WaitFor(&m_mutex,
 			                   has_timer ? std::min(external_wait, timer_wait) : external_wait);
 		}

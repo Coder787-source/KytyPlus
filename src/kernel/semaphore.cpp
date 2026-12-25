@@ -264,8 +264,12 @@ KernelSemaPrivate::Result KernelSemaPrivate::Wait(int need_count, uint32_t* ptr_
 			return Result::TimedOut;
 		}
 
-		const bool woke =
-		    waiter.cond_var.WaitFor(&m_mutex, infinitely ? SIGNAL_APC_POLL_MICROS : micros - elapsed);
+		// A guest exception (sceKernelRaiseException, a special user APC) runs only when the host wait
+		// returns: a timed wait is sliced as an endless one is. Issue #33 (Undisputed, Unity): its
+		// garbage collector stops 30 threads, four of them in 6 to 54 s timed waits; they answered at
+		// their timeouts, so the game stood still for 40 s and more.
+		const bool woke = waiter.cond_var.WaitFor(
+		    &m_mutex, infinitely ? SIGNAL_APC_POLL_MICROS : std::min(micros - elapsed, SIGNAL_APC_POLL_MICROS));
 		if (stats && woke) {
 			auto& counters = GThreadStats::Local();
 			GThreadStats::Add(counters.sema_wake);
@@ -463,7 +467,8 @@ public:
 			SyncGuest();
 
 			if (timed_wait) {
-				m_cond_var.WaitFor(&m_mutex, *micros - elapsed);
+				// Sliced as KernelSemaPrivate::Wait: a queued guest exception runs between slices.
+				m_cond_var.WaitFor(&m_mutex, std::min(*micros - elapsed, SIGNAL_APC_POLL_MICROS));
 			} else {
 				m_cond_var.WaitFor(&m_mutex, SIGNAL_APC_POLL_MICROS);
 			}

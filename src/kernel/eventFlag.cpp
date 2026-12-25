@@ -12,6 +12,8 @@
 #include "libs/errno.h"
 #include "libs/libs.h"
 
+#include <algorithm>
+
 namespace Libs::LibKernel::EventFlag {
 
 LIB_NAME("libkernel", "libkernel");
@@ -143,7 +145,9 @@ KernelEventFlagPrivate::Result KernelEventFlagPrivate::Wait(uint64_t bits, WaitM
 		if (infinitely) {
 			m_cond_var.Wait(&m_mutex);
 		} else {
-			m_cond_var.WaitFor(&m_mutex, micros - elapsed);
+			// Slices of at most 10 ms, as CondVar::Wait: a queued guest exception runs when the host
+			// wait returns (semaphore.cpp).
+			m_cond_var.WaitFor(&m_mutex, std::min(micros - elapsed, 10000u));
 		}
 
 		m_waiting_threads--;
