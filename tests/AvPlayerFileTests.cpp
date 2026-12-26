@@ -11,6 +11,10 @@ namespace {
 std::filesystem::path content_root;
 }
 
+namespace Libs::Audio {
+uint32_t OutputQueuedUs() { return 0; }
+}
+
 namespace Libs::LibKernel {
 struct PthreadPrivate {
 	std::thread thread;
@@ -264,7 +268,22 @@ void CheckTwoVideoBuffers() {
 }
 }
 
+// Issue #44: the sound waits for the first picture and for later stalls, never without a bound.
+void CheckPictureHold() {
+	PictureHold hold;
+	hold.Start(0, 10);
+	Check(hold.Step(5, 10, true), "sound waits for the first picture");
+	hold.VideoDelivered(10);
+	Check(hold.Step(2500, 10, true), "sound waits while the first draw's pipeline builds");
+	Check(!hold.Step(2516, 11, true), "sound starts with the first flip after the frame");
+	Check(!hold.Step(3000, 11, true) && hold.Step(3016, 11, true), "a stall holds after 500 ms");
+	Check(!hold.Step(8016, 11, true) && !hold.Step(20000, 11, true), "a hold ends after 5 s, once");
+	Check(!hold.Step(20001, 12, false) && hold.Step(20501, 12, false) &&
+	          !hold.Step(21501, 12, false), "a hold without builds ends after 1 s");
+}
+
 int main() {
+	CheckPictureHold();
 	// A stale guest audio worker must not dereference an object after Close.
 	{
 		GuestHeap heap;

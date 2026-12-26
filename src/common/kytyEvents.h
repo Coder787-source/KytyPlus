@@ -50,6 +50,7 @@ void NoteBuildStart();
 void NoteBuildEnd();
 
 [[nodiscard]] uint64_t Frames();
+[[nodiscard]] int64_t  BuildsInFlight(); // shader and pipeline builds running now
 [[nodiscard]] double   Seconds();
 // "KYTY_EVENT: <name> frame=<n> t=<s> <extra>" for an event its caller prints (no newline).
 [[nodiscard]] std::string FormatEvent(const char* name, const std::string& extra);

@@ -1,11 +1,13 @@
 #include "common/common.h"
 #include "common/cpuPlacement.h"
 #include "common/file.h"
+#include "common/kytyEvents.h"
 #include "common/logging/log.h"
 #include "kernel/fileSystem.h"
 #include "kernel/pthread.h"
 #include "libs/audio.h"
 #include "libs/audioDiag.h"
+#include "libs/avPictureHold.h"
 #include "libs/libs.h"
 
 #include <algorithm>
@@ -20,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <fmt/format.h>
 #include <limits>
 #include <magic_enum.hpp>
 #include <memory>
@@ -491,6 +494,20 @@ static uint64_t VideoAudioLatencyMs() {
 		return 0;
 	}
 	return std::min<uint64_t>(OutputQueuedUs() / 1000u, 250u);
+}
+// KYTY_AVPLAYER_HOLD_AUDIO=1 (default off; on in u59-preset.json; #44): the sound and the playback
+// clock wait while the picture stands still (avPictureHold.h).
+static bool HoldAudioEnabled() {
+	static const bool on = [] {
+		const auto* v = std::getenv("KYTY_AVPLAYER_HOLD_AUDIO");
+		return v != nullptr && std::strcmp(v, "1") == 0;
+	}();
+	return on;
+}
+static uint64_t SteadyMs() {
+	return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+	                                 std::chrono::steady_clock::now().time_since_epoch())
+	                                 .count());
 }
 // KYTY_AVPLAYER_STATS=1: a video decode statistics line every 5 s while a video plays (one line
 // is always printed when a video stops).
@@ -1016,6 +1033,8 @@ public:
 			pause_time    = clock_start;
 			seek_video_frame_pending =
 			    paused_after_start && show_seek_frame && video_id.has_value();
+			hold_time_ms = ms;
+			picture_hold.Start(SteadyMs(), KytyEvents::Frames());
 		}
 
 		video_stats.Reset();
@@ -1064,6 +1083,13 @@ public:
 		if (state != State::Playing) {
 			return AVPLAYER_ERROR_OPERATION_FAILED;
 		}
+		if (!paused && picture_hold.Holding()) {
+			// The hold ends here; the pause keeps the clock where the hold froze it.
+			start_time_ms = hold_time_ms;
+			clock_start   = std::chrono::steady_clock::now();
+			paused_extra  = {};
+			picture_hold.Stop();
+		}
 		paused     = true;
 		pause_time = std::chrono::steady_clock::now();
 		return 0;
@@ -1073,6 +1099,7 @@ public:
 		std::lock_guard  lock(mutex);
 		if (paused) {
 			paused_extra += std::chrono::steady_clock::now() - pause_time;
+			picture_hold.Resume(SteadyMs());
 		}
 		paused                   = false;
 		seek_video_frame_pending = false;
@@ -1091,8 +1118,9 @@ public:
 		return state == State::Ready ||
 		       (state == State::Playing && !pipeline_failed && !DrainedNoLock());
 	}
-	uint64_t CurrentTime() const {
+	uint64_t CurrentTime() {
 		std::lock_guard lock(mutex);
+		StepHoldNoLock();
 		return CurrentTimeNoLock();
 	}
 	int Jump(uint64_t ms) {
@@ -1111,11 +1139,41 @@ public:
 		if (state != State::Playing) {
 			return 0;
 		}
+		if (picture_hold.Holding()) {
+			return hold_time_ms;
+		}
 		using namespace std::chrono;
 		auto now = paused ? pause_time : steady_clock::now();
 		return start_time_ms +
 		       static_cast<uint64_t>(
 		           duration_cast<milliseconds>(now - clock_start - paused_extra).count());
+	}
+	// Freezes the clock while the picture stands still and restarts it from there (#44).
+	void StepHoldNoLock() {
+		if (!HoldAudioEnabled() || paused || state != State::Playing || !video_id || !audio_id ||
+		    trick_speed != AVPLAYER_TRICK_SPEED_NORMAL) {
+			return;
+		}
+		const bool was   = picture_hold.Holding();
+		const auto time  = CurrentTimeNoLock();
+		const auto now   = SteadyMs();
+		const auto build = KytyEvents::BuildsInFlight() > 0;
+		const bool holds = picture_hold.Step(now, KytyEvents::Frames(), build);
+		if (holds && !was) {
+			hold_time_ms = time;
+		} else if (!holds && was) {
+			start_time_ms = hold_time_ms;
+			clock_start   = std::chrono::steady_clock::now();
+			paused_extra  = {};
+			const auto held = now - picture_hold.HoldBegin();
+			static std::atomic<uint32_t> reported {0};
+			if (held >= 50 && reported.fetch_add(1, std::memory_order_relaxed) < 100) {
+				Log::WriteToConsoleAndLog(fmt::format(
+				    "AvPlayer: sound waited {} ms for the picture at {} ms{}{}\n", held, hold_time_ms,
+				    build ? " (shader builds running)" : "",
+				    picture_hold.Spent() ? "; limit reached" : ""));
+			}
+		}
 	}
 	// The clock Video() compares frame time stamps with: CurrentTimeNoLock() minus the audio output
 	// queue delay while the file has audio (#44). Unchanged at the start, before the clock has run
@@ -1163,11 +1221,17 @@ public:
 		if (paused && !deliver_seek_frame) {
 			return false;
 		}
+		StepHoldNoLock();
 		auto frame = video_frames.TryPopIf([&](const ReadyFrame& candidate) {
 			if (deliver_seek_frame || sync_mode != 0) {
 				return true;
 			}
 			auto now = VideoClockNoLock();
+			if (picture_hold.Holding()) {
+				// A clock frozen at 0 must not let every frame through.
+				return !picture_hold.Delivered() ||
+				       candidate.info.time_stamp + candidate.timestamp_offset <= hold_time_ms;
+			}
 			return now == 0 || candidate.info.time_stamp + candidate.timestamp_offset <= now;
 		});
 		if (!frame) {
@@ -1192,6 +1256,7 @@ public:
 			}
 		}
 		video_stats.shown.fetch_add(1, std::memory_order_relaxed);
+		picture_hold.VideoDelivered(KytyEvents::Frames());
 		// The previously shown frame's buffer goes back to the decoder one Video() call later: the
 		// game's GPU work may still sample it, and a decoder that runs ahead overwrote it while that
 		// was pending (torn chroma in ASTRO's PLAYROOM's intro). With only two buffers holding one
@@ -1219,6 +1284,10 @@ public:
 		std::lock_guard lock(mutex);
 		if (paused || state != State::Playing || !audio_id ||
 		    trick_speed != AVPLAYER_TRICK_SPEED_NORMAL) {
+			return false;
+		}
+		StepHoldNoLock();
+		if (picture_hold.Holding()) {
 			return false;
 		}
 		auto frame = audio_frames.TryPop();
@@ -1952,6 +2021,8 @@ private:
 	int32_t                                  trick_speed   = AVPLAYER_TRICK_SPEED_NORMAL;
 	uint32_t                                 sync_mode     = 0;
 	uint64_t                                 start_time_ms = 0;
+	uint64_t                                 hold_time_ms            = 0; // the clock during a hold
+	PictureHold                              picture_hold;
 	uint64_t                                 last_output_loop_offset = 0;
 	uint32_t                                 pending_loop_warnings   = 0;
 	std::chrono::steady_clock::time_point    clock_start {};

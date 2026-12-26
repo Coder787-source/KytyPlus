@@ -172,6 +172,10 @@ uint64_t Frames() {
 	return g_frames.load(std::memory_order_relaxed);
 }
 
+int64_t BuildsInFlight() {
+	return g_builds_in_flight.load(std::memory_order_relaxed);
+}
+
 double Seconds() {
 	return static_cast<double>(ClockMs()) / 1000.0;
 }
