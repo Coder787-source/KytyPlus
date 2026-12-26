@@ -979,7 +979,7 @@ uint32_t AtomicUpdateLoop(EmitterState& state, uint32_t pointer, IR::ResourceKin
 	// KYTY_LOOP_GUARD: a guarded program's retries are bounded too. Every round some invocation's
 	// exchange succeeds, so a wave's contention ends far below the limit.
 	const bool     guarded    = state.loop_guard_variable != 0;
-	constexpr uint32_t RetryLimit = 4096;
+	constexpr uint32_t RetryLimit = 512;
 	const auto rounds      = guarded ? state.builder.AllocateId() : 0u;
 	const auto next_rounds = guarded ? state.builder.AllocateId() : 0u;
 	state.builder.AddFunction(spv::OpBranch, preheader);

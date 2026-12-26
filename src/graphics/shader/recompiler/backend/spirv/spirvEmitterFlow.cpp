@@ -878,14 +878,22 @@ uint32_t EmitIdentity(ValueEmitContext&, uint32_t value) {
 void EmitVoid(ValueEmitContext&) {}
 
 void EmitStoreCompletion(EmitterState& state) {
+	const auto semantics = spv::MemorySemanticsReleaseMask | spv::MemorySemanticsUniformMemoryMask |
+	                       spv::MemorySemanticsImageMemoryMask;
+	if (state.loop_guard_variable != 0 && !state.split_wave) {
+		// KYTY_LOOP_GUARD: an exhausted invocation leaves its loops on its own, so a rendezvous inside
+		// one could wait for it forever (Wolverine's tree refit, CS 0xbad108e74fb72e9f, has this wait in
+		// its climb to the root). The order of the wave's stores is kept, without waiting.
+		state.builder.AddFunction(spv::OpMemoryBarrier, ConstantU32(state, spv::ScopeDevice),
+		                          ConstantU32(state, semantics));
+		return;
+	}
 	// A split wave spans two host subgroups of its workgroup.
 	NoteWaveSync(state);
 	state.builder.AddFunction(
 	    spv::OpControlBarrier,
 	    ConstantU32(state, state.split_wave ? spv::ScopeWorkgroup : spv::ScopeSubgroup),
-	    ConstantU32(state, spv::ScopeDevice),
-	    ConstantU32(state, spv::MemorySemanticsReleaseMask | spv::MemorySemanticsUniformMemoryMask |
-	                          spv::MemorySemanticsImageMemoryMask));
+	    ConstantU32(state, spv::ScopeDevice), ConstantU32(state, semantics));
 }
 
 void EmitDataCacheInvalidate(EmitterState& state) {
