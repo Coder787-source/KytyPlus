@@ -103,10 +103,12 @@ bool Capturing();
 void NoteOp(char kind, uint64_t hash);
 void NoteOutput(uint64_t address, uint32_t width, uint32_t height, int aspect);
 bool SkipsDraw(uint64_t ps_hash);
+bool Probed();
+void NoteInputs(const ShaderRecompiler::IR::CompiledShaderInfo& program, const ShaderRecompiler::IR::ResourceSnapshot& resources);
 } // namespace PassDump
 // KYTY_FRAME_TRACE_DETAIL (renderCompute.cpp).
-bool FrameTraceDetail(uint64_t hash, uint64_t code_address);
-void FrameTraceBuffer(uint64_t hash, uint32_t index, uint64_t address, uint64_t size);
+void FrameTraceDetails(const ShaderRecompiler::IR::CompiledShaderInfo& program,
+                       const ShaderRecompiler::IR::ResourceSnapshot& resources, uint64_t code_address);
 
 // KYTY_GPU_INSTANCE_COUNT=1 (default off, live; GT7 fork dcac2bb4f): a draw without its own
 // instance count inherits the one a native indirect draw left in GPU memory. The command processor
@@ -7203,14 +7205,8 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 			text += fmt::format(" samples={}", state.color_info[0].desc.info.samples);
 		}
 		LOGF("%s\n", text.c_str());
-		if (ps != nullptr && state.ps_input_info.stage.resources != nullptr &&
-		    FrameTraceDetail(ps->shader_hash, buffer.GetShaders().GetPs().ps_regs.data_addr)) {
-			const auto& resources = *state.ps_input_info.stage.resources;
-			for (uint32_t i = 0; i < ps->info.buffers.size() && i < resources.buffers.size(); i++) {
-				const auto r = DecodeNativeDescriptor<ShaderBufferResource>(resources.buffers[i]);
-				FrameTraceBuffer(ps->shader_hash, i, r.Base48(),
-				                 uint64_t {r.NumRecords()} * std::max<uint64_t>(r.Stride(), 1));
-			}
+		if (ps != nullptr && state.ps_input_info.stage.resources != nullptr) {
+			FrameTraceDetails(*ps, *state.ps_input_info.stage.resources, buffer.GetShaders().GetPs().ps_regs.data_addr);
 		}
 	}
 	// KYTY_CONT_KERNEL: both tests below are functions of the run key (registers and programs) and
@@ -8551,6 +8547,11 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 				PassDump::NoteOutput(depth.desc.info.data.address, depth.desc.info.extent.width,
 				                     depth.desc.info.extent.height, 2);
 			}
+		}
+		if (PassDump::Probed() && state.ps_active && state.ps_input_info.stage) {
+			const auto& stage = state.ps_input_info.stage;
+			PassDump::NoteInputs(*stage.program, *stage.resources);
+			FrameTraceDetails(*stage.program, *stage.resources, buffer.GetShaders().GetPs().ps_regs.data_addr);
 		}
 	}
 	// KYTY_NAN_SCAN (renderCompute.cpp): the draw's colour targets, after it (ends the rendering).

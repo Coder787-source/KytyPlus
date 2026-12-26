@@ -425,6 +425,8 @@ uint32_t NanScanTake() {
 // marker names needed): one frame at each of those times after the first draw, its lines in the log
 // KYTY_PASS_DUMP_PROBE=<hex hash>[,...] (with _AUTO): a segment also ends after the first draw or
 // dispatch of each listed program in a frame, so the targets are seen right after that step.
+// KYTY_PASS_DUMP_INPUTS=1 (with _PROBE): the images such a step reads are sampled too ("input"), each
+// once per captured frame: whether a NaN came in with a texture or was made by the step.
 // KYTY_PASS_DUMP_SKIP_PS=<hex hash>[,...] (with _AUTO): in every second captured frame the draws with
 // these pixel programs emit nothing (that one frame only), which shows whether they lose the picture.
 // and no texel files. A segment also ends after 48 draws and dispatches, as retail titles write no
@@ -436,6 +438,7 @@ struct Output {
 	uint32_t width   = 0;
 	uint32_t height  = 0;
 	int      aspect  = 0;
+	bool     input   = false; // read by a probed step (KYTY_PASS_DUMP_INPUTS)
 };
 struct State {
 	std::string                                   folder;
@@ -461,6 +464,8 @@ struct State {
 	std::vector<uint64_t>                         probe;             // KYTY_PASS_DUMP_PROBE
 	std::vector<uint64_t>                         skip_ps;           // KYTY_PASS_DUMP_SKIP_PS
 	std::set<uint64_t>                            probed;            // listed programs seen this frame
+	std::set<uint64_t>                            inputs_seen;       // input images sampled this frame
+	bool                                          inputs     = false; // KYTY_PASS_DUMP_INPUTS
 	uint32_t                                      captures   = 0;    // automatic captures started
 	bool                                          seg_probed = false; // the segment ends now
 	[[nodiscard]] bool                            Automatic() const { return auto_interval != 0; }
@@ -502,6 +507,8 @@ State& Get() {
 				st.auto_next     = std::chrono::steady_clock::now() + std::chrono::seconds(first);
 				st.probe         = HashList("KYTY_PASS_DUMP_PROBE");
 				st.skip_ps       = HashList("KYTY_PASS_DUMP_SKIP_PS");
+				const char* inputs = std::getenv("KYTY_PASS_DUMP_INPUTS");
+				st.inputs          = inputs != nullptr && std::strcmp(inputs, "1") == 0;
 				LOGF("PassDump: one frame every %u s from %u s on, %u times (KYTY_PASS_DUMP_AUTO)\n", interval, first,
 				     count);
 			}
@@ -562,6 +569,7 @@ bool Before(RenderContext& context) {
 		s.seg_count  = 0;
 		s.seg_probed = false;
 		s.probed.clear();
+		s.inputs_seen.clear();
 		s.captures++;
 		if (s.Automatic() && !s.skip_ps.empty()) {
 			LOGF("PassDump: gpu_frame=%" PRIu64 " %s the KYTY_PASS_DUMP_SKIP_PS draws\n", frame,
@@ -600,9 +608,12 @@ void Flush(RenderContext& context) {
 		                                     o.aspect == 0 ? "c" : o.aspect == 1 ? "d" : "s")
 		                       : std::string();
 		auto* file_state = &s;
-		const auto head  = fmt::format("{} addr={:x} want={}x{} ", prefix, o.address, o.width, o.height);
-		const bool ok    = context.GetTextureCache().DebugPassSample(
-            o.address, o.width, o.height, o.aspect, s.step, thumb, s.seg_probed, // multisampled: at probed steps
+		const auto head  = fmt::format("{} {}addr={:x} want={}x{} ", prefix, o.input ? "input " : "", o.address,
+		                               o.width, o.height);
+		// Multisampled colour targets only at probed steps (a temporary image each).
+		const auto sample = [&](int aspect) {
+			return context.GetTextureCache().DebugPassSample(
+            o.address, o.width, o.height, aspect, s.step, thumb, s.seg_probed,
             [file_state, head](std::string line) {
                 if (file_state->Automatic()) {
                     LOGF("%s%s\n", head.c_str(), line.c_str());
@@ -614,7 +625,10 @@ void Flush(RenderContext& context) {
                     std::fflush(file_state->file);
                 }
             });
+		};
+		const bool ok = sample(o.aspect) || (o.input && sample(1)); // an input may be a depth image
 		if (!ok) {
+			if (o.input && s.Automatic()) LOGF("%snot sampled (not cached, compressed or volume)\n", head.c_str());
 			std::scoped_lock lock(s.file_mutex);
 			if (s.file != nullptr) std::fprintf(s.file, "%snot cached (aspect %d)\n", head.c_str(), o.aspect);
 		}
@@ -626,6 +640,7 @@ void Flush(RenderContext& context) {
 	s.seg_key    = PassCensus::CurrentKey();
 	if (frame != s.seg_frame) {
 		s.probed.clear();
+		s.inputs_seen.clear();
 		s.seg_frame = frame;
 		s.seg_index = 0;
 		if (frame - s.start_frame >= s.want_frames) {
@@ -678,6 +693,11 @@ void NoteOp(char kind, uint64_t hash) {
 	if (std::ranges::find(s.probe, hash) != s.probe.end() && s.probed.insert(hash).second) s.seg_probed = true;
 }
 
+// The step just noted is a listed one, seen for the first time in this frame.
+bool Probed() {
+	return Get().seg_probed;
+}
+
 bool SkipsDraw(uint64_t ps_hash) {
 	const auto& s = Get();
 	return s.capturing && (s.captures & 1u) == 0u && std::ranges::find(s.skip_ps, ps_hash) != s.skip_ps.end();
@@ -717,19 +737,39 @@ void NoteOutput(uint64_t address, uint32_t width, uint32_t height, int aspect) {
 	}
 	s.seg_outputs.push_back({address, width, height, aspect});
 }
+
+// The images the probed step just noted reads.
+void NoteInputs(const ShaderRecompiler::IR::CompiledShaderInfo& program, const ShaderRecompiler::IR::ResourceSnapshot& resources) {
+	auto& s = Get();
+	if (!s.capturing || !s.seg_probed || !s.inputs) return;
+	for (uint32_t i = 0; i < program.info.images.size() && i < resources.images.size(); i++) {
+		if (program.info.images[i].written) continue;
+		const auto r = DecodeNativeDescriptor<ShaderTextureResource>(resources.images[i]);
+		if (r.Base40() == 0 || !s.inputs_seen.insert(r.Base40()).second ||
+		    std::ranges::any_of(s.seg_outputs, [&](const Output& o) { return o.address == r.Base40(); })) {
+			continue;
+		}
+		s.seg_outputs.push_back({r.Base40(), static_cast<uint32_t>(r.Width5()) + 1u,
+		                         static_cast<uint32_t>(r.Height5()) + 1u, 0, true});
+	}
+}
 } // namespace PassDump
 
 // KYTY_PASS_DUMP: a dispatch and the images it wrote.
-static void PassDumpNoteDispatch(const ShaderComputeInputInfo& input_info) {
+void FrameTraceDetails(const ShaderRecompiler::IR::CompiledShaderInfo& program, const ShaderRecompiler::IR::ResourceSnapshot& resources,
+                       uint64_t code_address);
+static void PassDumpNoteDispatch(const ShaderComputeInputInfo& input_info, uint64_t code_address) {
 	if (!PassDump::Capturing() || input_info.stage.program == nullptr || input_info.stage.resources == nullptr) return;
 	const auto& program = *input_info.stage.program;
 	PassDump::NoteOp('c', program.shader_hash);
+	if (PassDump::Probed()) FrameTraceDetails(program, *input_info.stage.resources, code_address);
 	for (uint32_t i = 0; i < program.info.images.size(); i++) {
 		if (!program.info.images[i].written) continue;
 		const auto r = DecodeNativeDescriptor<ShaderTextureResource>(input_info.stage.resources->images[i]);
 		PassDump::NoteOutput(r.Base40(), static_cast<uint32_t>(r.Width5()) + 1u, static_cast<uint32_t>(r.Height5()) + 1u,
 		                     0);
 	}
+	PassDump::NoteInputs(program, *input_info.stage.resources);
 }
 
 // KYTY_FRAME_TRACE=<folder>[:<count>] (diagnostic): while <folder>/trace.now exists, the next <count>
@@ -835,10 +875,10 @@ bool FrameTraceTake() {
 	return value != 0;
 }
 
-// KYTY_FRAME_TRACE_DETAIL=<hex hash>[,...] (diagnostic, with KYTY_FRAME_TRACE_AUTO): programs whose
-// FrameTrace lines also list their code (once) and the first 64 dwords of each bound buffer (the
-// guest's bytes; the first three traced uses).
-bool FrameTraceDetail(uint64_t hash, uint64_t code_address) {
+// KYTY_FRAME_TRACE_DETAIL=<hex hash>[,...] (diagnostic, with KYTY_FRAME_TRACE_AUTO or, for probed
+// steps, KYTY_PASS_DUMP_PROBE): programs whose lines are followed by their code (once) and the first
+// 1024 dwords of each bound buffer (the guest's bytes; the first three uses seen).
+static bool FrameTraceDetail(uint64_t hash, uint64_t code_address) {
 	static const auto list = PassDump::HashList("KYTY_FRAME_TRACE_DETAIL");
 	if (list.empty() || std::ranges::find(list, hash) == list.end()) return false;
 	static std::mutex                             mutex;
@@ -852,14 +892,30 @@ bool FrameTraceDetail(uint64_t hash, uint64_t code_address) {
 	return use < 3;
 }
 
-void FrameTraceBuffer(uint64_t hash, uint32_t index, uint64_t address, uint64_t size) {
-	std::array<uint32_t, 64> words {};
-	const auto               bytes = std::min<uint64_t>(size, sizeof(words)) & ~uint64_t {3};
-	if (address == 0 || bytes == 0 || !LibKernel::Memory::TryReadBacking(address, words.data(), bytes)) return;
+static void FrameTraceBuffer(uint64_t hash, uint32_t index, uint64_t address, uint64_t size) {
+	// NaN and infinity patterns are counted over the first 256 KiB, 1024 dwords are listed.
+	std::vector<uint32_t> words(std::min<uint64_t>(size, 256u * 1024u) / 4u);
+	if (address == 0 || words.empty() || !LibKernel::Memory::TryReadBacking(address, words.data(), words.size() * 4u)) {
+		return;
+	}
+	const auto nan = std::ranges::count_if(words, [](uint32_t w) { return (w & 0x7fffffffu) > 0x7f800000u; });
+	const auto inf = std::ranges::count_if(words, [](uint32_t w) { return (w & 0x7fffffffu) == 0x7f800000u; });
+	if (words.size() > 1024) words.resize(1024);
+	while (!words.empty() && words.back() == 0) words.pop_back();
 	std::string text;
-	for (uint64_t i = 0; i < bytes / 4; i++) text += fmt::format(" {:08x}", words[i]);
-	LOGF("FrameTrace BUF: hash=0x%016" PRIx64 " b%u=0x%" PRIx64 " size=0x%" PRIx64 ":%s\n", hash, index, address, size,
-	     text.c_str());
+	for (const auto word: words) text += fmt::format(" {:x}", word);
+	LOGF("FrameTrace BUF: hash=0x%016" PRIx64 " b%u=0x%" PRIx64 " size=0x%" PRIx64 " nan=%lld inf=%lld:%s\n", hash,
+	     index, address, size, static_cast<long long>(nan), static_cast<long long>(inf), text.c_str());
+}
+
+void FrameTraceDetails(const ShaderRecompiler::IR::CompiledShaderInfo& program, const ShaderRecompiler::IR::ResourceSnapshot& resources,
+                       uint64_t code_address) {
+	if (!FrameTraceDetail(program.shader_hash, code_address)) return;
+	for (uint32_t i = 0; i < program.info.buffers.size() && i < resources.buffers.size(); i++) {
+		const auto r = DecodeNativeDescriptor<ShaderBufferResource>(resources.buffers[i]);
+		FrameTraceBuffer(program.shader_hash, i, r.Base48(),
+		                 uint64_t {r.NumRecords()} * std::max<uint64_t>(r.Stride(), 1));
+	}
 }
 
 static void TraceDispatch(RenderContext& context, const ShaderComputeInputInfo& input_info,
@@ -934,13 +990,7 @@ static void TraceDispatch(RenderContext& context, const ShaderComputeInputInfo& 
 		    static_cast<uint32_t>(r.TileMode()));
 	}
 	LOGF("%s\n", text.c_str());
-	if (frame && FrameTraceDetail(program.shader_hash, code_address)) {
-		for (uint32_t i = 0; i < program.info.buffers.size(); i++) {
-			const auto r = DecodeNativeDescriptor<ShaderBufferResource>(input_info.stage.resources->buffers[i]);
-			FrameTraceBuffer(program.shader_hash, i, r.Base48(),
-			                 uint64_t {r.NumRecords()} * std::max<uint64_t>(r.Stride(), 1));
-		}
-	}
+	if (frame) FrameTraceDetails(program, *input_info.stage.resources, code_address);
 }
 
 // KYTY_DISPATCH_PEEK=<address>+<bytes>[,<address>+<bytes>...] (hexadecimal address, or s<N>[@<hex
@@ -2362,7 +2412,7 @@ void RenderExecutor::DispatchDirectOne(uint64_t submit_id, CommandBuffer& buffer
 			DispatchCallSplit(buffer, pristine_info, split, cs_regs, sh_regs, thread_group_x,
 			                  thread_group_y, thread_group_z);
 			RunCsImageDump(m_context, image_dump);
-			PassDumpNoteDispatch(input_info); // KYTY_PASS_DUMP
+			PassDumpNoteDispatch(input_info, buffer.GetShaders().GetCs().cs_regs.data_addr); // KYTY_PASS_DUMP
 		}
 		return;
 	}
@@ -2687,7 +2737,7 @@ void RenderExecutor::DispatchDirectOne(uint64_t submit_id, CommandBuffer& buffer
 		ShaderAccessBarrier(buffer, vk::PipelineStageFlagBits::eComputeShader);
 		RunCsImageDump(m_context, image_dump);
 	}
-	PassDumpNoteDispatch(input_info); // KYTY_PASS_DUMP
+	PassDumpNoteDispatch(input_info, buffer.GetShaders().GetCs().cs_regs.data_addr); // KYTY_PASS_DUMP
 	if (const auto op = NanScanTake(); op != 0) {
 		ShaderAccessBarrier(buffer, vk::PipelineStageFlagBits::eComputeShader);
 		for (uint32_t i = 0; i < program.info.images.size(); i++) {
@@ -3115,7 +3165,7 @@ void RenderExecutor::DispatchIndirectOne(uint64_t submit_id, CommandBuffer& buff
 	if (!guest_barriers) {
 		ShaderAccessBarrier(buffer, vk::PipelineStageFlagBits::eComputeShader);
 	}
-	PassDumpNoteDispatch(input_info); // KYTY_PASS_DUMP
+	PassDumpNoteDispatch(input_info, buffer.GetShaders().GetCs().cs_regs.data_addr); // KYTY_PASS_DUMP
 	if (const auto op = NanScanTake(); op != 0) {
 		ShaderAccessBarrier(buffer, vk::PipelineStageFlagBits::eComputeShader);
 		for (uint32_t i = 0; i < program.info.images.size(); i++) {

@@ -221,7 +221,7 @@ void TestAsyncStreamingPreset(const char* title_id) {
 		const auto gta = LoadGamePreset(exe, title_id, unset);
 		const auto env = EnvFrom(gta.entries);
 		const bool is_first_light = std::string_view(title_id) == "PPSA11386";
-		Check(gta.status == Status::Loaded && env.values.size() == (is_first_light ? 13u : 4u) &&
+		Check(gta.status == Status::Loaded && env.values.size() == (is_first_light ? 16u : 4u) &&
 		          env.values.at("KYTY_AMPR_ASYNC") == "1",
 		      "the title enables deferred AMPR in both package layouts");
 		if (!is_first_light) {
@@ -248,6 +248,9 @@ void TestAsyncStreamingPreset(const char* title_id) {
 		if (is_first_light) {
 			// v8.8: 25083 of 25088 DCC decisions drained the GPU (images over the metadata), ~10 ms each.
 			Check(env.values.at("KYTY_DCC_GPU_WIDE") == "3", "First Light decides aliased DCC keys on the GPU");
+			// v8.9: 188,251 native image creates, 2 pool hits (usage always above the pool's mark).
+			Check(env.values.at("KYTY_NATIVE_IMAGE_POOL_FLOOR_MB") == "512",
+			      "First Light keeps recycling its transient targets under memory pressure");
 			// First Light's story load skips runtime-descriptor shaders on v8.1.
 			// Use the real sampled-image path on supported devices.
 			Check(env.values.at("KYTY_BINDLESS") == "1" &&
@@ -257,7 +260,7 @@ void TestAsyncStreamingPreset(const char* title_id) {
 				return key == "KYTY_BINDLESS" || key == "KYTY_RUNTIME_IMAGES";
 			});
 			const auto override_env = EnvFrom(override_renderer.entries);
-			Check(override_env.values.size() == 11 && override_env.values.contains("KYTY_AMPR_ASYNC") &&
+			Check(override_env.values.size() == 14 && override_env.values.contains("KYTY_AMPR_ASYNC") &&
 			          override_env.values.contains("KYTY_CFG_CLONE_REGIONS") &&
 			          override_env.values.contains("KYTY_CFG_CLONE_EXITS"),
 			      "First Light preserves explicit renderer overrides");
@@ -324,7 +327,7 @@ void TestWwePreset() {
 		Check(!ec, "install WWE preset");
 		const auto preset = LoadGamePreset(exe, "PPSA34299", unset);
 		const auto env = EnvFrom(preset.entries);
-		Check(preset.status == Status::Loaded && env.values.size() == 18 &&
+		Check(preset.status == Status::Loaded && env.values.size() == 19 &&
 		          env.values.at("KYTY_PASS_DUMP_AUTO") == "130,20,10" &&
 		          env.values.at("KYTY_PASS_DUMP_SKIP_PS") == "947ce5267a9c1768" &&
 		          env.values.at("KYTY_DISPATCH_PEEK") == "b7@206160+64,b7@404160+64,b3+64,b6+64" &&
@@ -375,8 +378,9 @@ void TestUndisputedPreset() {
 		Check(!ec, "install Undisputed preset");
 		const auto preset = LoadGamePreset(exe, "PPSA21915", unset);
 		const auto env = EnvFrom(preset.entries);
-		Check(preset.status == Status::Loaded && env.values.size() == 3 &&
+		Check(preset.status == Status::Loaded && env.values.size() == 6 &&
 		          env.values.at("KYTY_PASS_DUMP_AUTO") == "90,30,10" &&
+		          env.values.at("KYTY_PASS_DUMP_INPUTS") == "1" &&
 		          env.values.at("KYTY_DISPATCHER_CAP") == "262144" &&
 		          env.values.at("KYTY_SKIP_EMPTY_INDIRECT") == "0",
 		      "Undisputed is loaded from the packaged presets folder with the raised dispatcher cap "
