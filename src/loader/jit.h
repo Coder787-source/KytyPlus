@@ -75,6 +75,56 @@ struct TlsRegStub {
 	                    0x00, 0x00, 0x00, 0xC3, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
 };
 
+// A leaf function may keep live data in the 128 bytes below rsp (the SysV red zone). A call written
+// over "mov <reg>, fs:[0]" stores its return address there before any stub can step over it, so the
+// site jumps to a stub of its own instead, and the stub jumps back.
+struct TlsSiteJump {
+	void SetTarget(uint64_t target) {
+		*reinterpret_cast<uint32_t*>(&code[2]) =
+		    static_cast<uint32_t>(target - reinterpret_cast<uint64_t>(&code[6]));
+	}
+
+	static uint64_t GetSize() { return 9; }
+
+	// rex.w; jmp stub (REX.W for the same reason as in Call9)
+	// nop
+	uint8_t code[9] = {0x48, 0xE9, 0x00, 0x00, 0x00, 0x00, 0x0F, 0x1F, 0x00};
+};
+
+struct TlsSiteStub {
+	void Set(uint8_t reg, uint64_t safe_call, uint64_t return_address) {
+		*reinterpret_cast<uint32_t*>(&code[7]) =
+		    static_cast<uint32_t>(safe_call - reinterpret_cast<uint64_t>(&code[11]));
+		*reinterpret_cast<uint32_t*>(&code[24]) =
+		    static_cast<uint32_t>(return_address - reinterpret_cast<uint64_t>(&code[28]));
+		if (reg == 0) {
+			// The result stays in rax: drop the saved value instead of restoring it.
+			const uint8_t drop[4] = {0x48, 0x8D, 0x40, 0x00}; // lea rax,[rax+0]
+			for (int i = 0; i < 4; i++) {
+				code[11 + i] = drop[i];
+			}
+			code[5]  = 0x90;
+		} else {
+			// MOV r/m64, rax: REX.B selects R8-R15 as the destination.
+			code[11] = 0x48u | ((reg >> 3u) & 1u);
+			code[13] = 0xc0u | (reg & 7u);
+		}
+	}
+
+	static uint64_t GetSize() { return 32; }
+
+	// lea rsp,[rsp-0x80]
+	// push rax
+	// call safe_call
+	// mov <reg>,rax
+	// pop rax
+	// lea rsp,[rsp+0x80]
+	// jmp return_address
+	uint8_t code[32] = {0x48, 0x8D, 0x64, 0x24, 0x80, 0x50, 0xE8, 0x00, 0x00, 0x00, 0x00,
+	                    0x48, 0x89, 0xC0, 0x58, 0x48, 0x8D, 0xA4, 0x24, 0x80, 0x00, 0x00,
+	                    0x00, 0xE9, 0x00, 0x00, 0x00, 0x00, 0xCC, 0xCC, 0xCC, 0xCC};
+};
+
 struct SafeCall {
 	using func_t = KYTY_MS_ABI uint8_t* (*)();
 

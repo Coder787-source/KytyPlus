@@ -82,6 +82,10 @@ struct ThreadLocalStorage {
 	uint64_t image_size    = 0;
 	uint64_t tcb_offset    = 0;
 	uint64_t handler_vaddr = 0;
+	uint64_t stubs_vaddr   = 0; // one Jit::TlsSiteStub per patched site
+	uint64_t stubs_size    = 0;
+
+	std::vector<std::pair<uint64_t, uint8_t>> patched_sites; // address, destination register
 
 	std::vector<uint8_t>           init_image;
 	std::unordered_map<int, Block> tlss;

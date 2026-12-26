@@ -1463,10 +1463,49 @@ static void PatchProgram(Program* program, uint64_t address, uint64_t size) {
 				code->SetFunc(reg == 0
 				                  ? program->tls.handler_vaddr
 				                  : program->tls.handler_vaddr + Jit::TlsRegStub::GetOffset(reg));
+				program->tls.patched_sites.emplace_back(reinterpret_cast<uint64_t>(inst_ptr),
+				                                        static_cast<uint8_t>(reg));
 				ptr += prefix_count + Jit::Call9::GetSize() - 1;
 			}
 		}
 	}
+}
+
+// Turn the calls PatchProgram() wrote over TLS reads into jumps, which leave the red zone alone.
+// GTA VI keeps a loop end at [rsp-8] across such a read: the call replaced it with its return address
+// and the loop ran off its table. This runs after the instruction patcher, which reads the guest code
+// and would take a jump out of the function for its end.
+static void ReplaceTlsCallsWithJumps(Program* program) {
+	auto& tls = program->tls;
+	if (tls.stubs_vaddr == 0 || tls.patched_sites.empty()) {
+		return;
+	}
+	const uint64_t capacity = tls.stubs_size / Jit::TlsSiteStub::GetSize();
+	uint64_t       count    = 0;
+	for (const auto& [address, reg]: tls.patched_sites) {
+		// Leave a site that the instruction patcher has moved or overwritten.
+		Jit::Call9 expected;
+		const auto handler =
+		    reg == 0 ? tls.handler_vaddr : tls.handler_vaddr + Jit::TlsRegStub::GetOffset(reg);
+		const auto offset = static_cast<uint32_t>(handler - (address + 6));
+		std::memcpy(&expected.code[2], &offset, sizeof(offset));
+		auto* site = reinterpret_cast<void*>(address);
+		if (count == capacity || std::memcmp(site, expected.code, sizeof(expected.code)) != 0) {
+			continue;
+		}
+		auto* stub = new (reinterpret_cast<void*>(tls.stubs_vaddr +
+		                                          count * Jit::TlsSiteStub::GetSize())) Jit::TlsSiteStub;
+		stub->Set(reg, tls.handler_vaddr, address + Jit::TlsSiteJump::GetSize());
+		auto* jump = new (site) Jit::TlsSiteJump;
+		jump->SetTarget(reinterpret_cast<uint64_t>(stub));
+		count++;
+	}
+	Common::VirtualMemory::FlushInstructionCache(tls.stubs_vaddr, tls.stubs_size);
+	Common::VirtualMemory::FlushInstructionCache(program->base_vaddr, program->base_size_aligned);
+	Log::WriteToConsoleAndLog(fmt::format("Guest TLS reads: {} of {} keep the red zone\n", count,
+	                                      tls.patched_sites.size()));
+	tls.patched_sites.clear();
+	tls.patched_sites.shrink_to_fit();
 }
 
 uint64_t RuntimeLinker::GetEntry() {
@@ -2212,6 +2251,13 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 	uint64_t tls_handler_size = is_shared ? 0 : Jit::SafeCall::GetSize();
 	EXIT_IF(tls_handler_size > UINT64_MAX - program->base_size_aligned);
 	program->mapped_size = program->base_size_aligned + tls_handler_size;
+	// Room for the per-site TLS stubs. GTA VI has 111,578 sites (3.4 MiB) in 246 MiB.
+	const uint64_t tls_stubs_size =
+	    is_shared ? 0
+	              : std::clamp<uint64_t>(AlignUp(program->base_size_aligned / 32, GUEST_PAGE_SIZE),
+	                                     256u * 1024u, 32u * 1024u * 1024u);
+	EXIT_IF(tls_stubs_size > UINT64_MAX - program->mapped_size);
+	program->mapped_size += tls_stubs_size;
 	const bool emulate_amd = Config::AmdCpuEnabled();
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
 	const bool protect_memory_faults = Config::RedZoneProtectionEnabled();
@@ -2258,6 +2304,8 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 	if (!is_shared) {
 		program->tls.handler_vaddr =
 		    program->base_vaddr + program->base_size_aligned + program->instruction_trampoline_size;
+		program->tls.stubs_vaddr = program->tls.handler_vaddr + tls_handler_size;
+		program->tls.stubs_size  = tls_stubs_size;
 	}
 
 	g_desired_base_addr += CODE_BASE_INCR * (1 + program->mapped_size / CODE_BASE_INCR);
@@ -2436,6 +2484,7 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 	}
 
 	if (!is_shared) {
+		ReplaceTlsCallsWithJumps(program);
 		SetupTlsHandler(program);
 	}
 
