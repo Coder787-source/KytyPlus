@@ -133,6 +133,19 @@ bool PoolPressure(const GraphicContext& graphics) {
 	return graphics.GetDeviceMemoryUsage() >= mark;
 }
 
+// KYTY_NATIVE_IMAGE_POOL_FLOOR_MB=N (default 0: the pool is emptied, as before; 007 First Light
+// preset): under pressure the pool keeps up to N MB instead of nothing. A game whose transient
+// targets alias one heap frees and creates ~90 native images (~340 MB) of the same few shapes per
+// frame; with usage always above the mark every one of them was a driver allocation and release
+// (188,251 creates, 2 pool hits in one session). An allocation that fails still empties the pool.
+uint64_t PoolPressureFloorBytes() {
+	static const uint64_t bytes = [] {
+		const auto* value = std::getenv("KYTY_NATIVE_IMAGE_POOL_FLOOR_MB");
+		return (value != nullptr ? std::strtoull(value, nullptr, 10) : 0ull) * 1024ull * 1024ull;
+	}();
+	return bytes;
+}
+
 bool CanRecycleImage(const vk::ImageCreateInfo& info) {
 	const auto allowed_flags = vk::ImageCreateFlagBits::eMutableFormat |
 	                           vk::ImageCreateFlagBits::eExtendedUsage |
@@ -686,15 +699,24 @@ void GraphicContext::BindSparseImageLevels(VulkanImage& image, uint32_t first_le
 	VramStats::Note(VramStats::Kind::Image, true, static_cast<int64_t>(bytes));
 }
 
-void GraphicContext::ClearRetiredImages() {
+void GraphicContext::ClearRetiredImages(uint64_t keep_bytes) {
 	std::scoped_lock lock(m_retired_image_mutex);
-	for (const auto& retired: m_retired_images) {
+	// Oldest first, until at most keep_bytes stay.
+	size_t   count   = 0;
+	uint64_t removed = 0;
+	while (count < m_retired_images.size() && (keep_bytes == 0 || m_retired_image_bytes - removed > keep_bytes)) {
+		const auto& retired = m_retired_images[count];
 		DestroyNativeImage(allocator, retired.image, retired.allocation);
+		removed += retired.bytes;
+		++count;
 	}
-	Profiler::CountFrameEvent(Profiler::FrameEvent::NativeImagePoolRemovedBytes,
-	                          m_retired_image_bytes);
-	m_retired_images.clear();
-	m_retired_image_bytes = 0;
+	if (count == 0) {
+		return;
+	}
+	Profiler::CountFrameEvent(Profiler::FrameEvent::NativeImagePoolRemovedBytes, removed);
+	m_retired_images.erase(m_retired_images.begin(), m_retired_images.begin() + static_cast<std::ptrdiff_t>(count));
+	EXIT_IF(removed > m_retired_image_bytes);
+	m_retired_image_bytes -= removed;
 }
 
 uint64_t GraphicContext::ReleaseRetainedMemory() {
@@ -946,7 +968,7 @@ bool GraphicContext::CreateImage(const vk::ImageCreateInfo& image_info, VulkanIm
 	const bool recycle = NativeImagePoolEnabled() && CanRecycleImage(image_info);
 	if (recycle) {
 		if (PoolPressure(*this)) {
-			ClearRetiredImages();
+			ClearRetiredImages(PoolPressureFloorBytes());
 		}
 		std::scoped_lock lock(m_retired_image_mutex);
 		for (size_t i = m_retired_images.size(); i > 0; --i) {
@@ -1091,20 +1113,22 @@ void GraphicContext::DeleteImage(VulkanImage& image) {
 	}
 	bool retained = false;
 	if (image.pool_eligible && NativeImagePoolEnabled()) {
-		const bool pressure = PoolPressure(*this);
-		if (pressure) {
+		const bool     pressure = PoolPressure(*this);
+		const uint64_t floor    = pressure ? PoolPressureFloorBytes() : 0;
+		if (pressure && floor == 0) {
 			ClearRetiredImages();
 		} else {
 			VmaAllocationInfo allocation_info {};
 			vmaGetAllocationInfo(allocator, image.allocation, &allocation_info);
 			const auto bytes       = static_cast<uint64_t>(allocation_info.size);
-			const auto byte_limit  = RetiredImageByteLimit(*this);
+			const auto byte_limit  = pressure ? std::min(floor, RetiredImageByteLimit(*this))
+			                                  : RetiredImageByteLimit(*this);
 			const auto count_limit = RetiredImageCountLimit();
 			if (bytes <= byte_limit && count_limit != 0) {
 				std::scoped_lock lock(m_retired_image_mutex);
 				while (!m_retired_images.empty() &&
 				       (m_retired_images.size() >= count_limit ||
-				        bytes > byte_limit - m_retired_image_bytes)) {
+				        m_retired_image_bytes + bytes > byte_limit)) {
 					const auto oldest = m_retired_images.front();
 					DestroyNativeImage(allocator, oldest.image, oldest.allocation);
 					m_retired_image_bytes -= oldest.bytes;

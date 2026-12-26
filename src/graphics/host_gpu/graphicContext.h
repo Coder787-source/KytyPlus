@@ -381,7 +381,8 @@ private:
 		uint64_t bytes;
 		std::chrono::steady_clock::time_point retired;
 	};
-	void ClearRetiredImages();
+	// Destroys retained images, oldest first, until at most keep_bytes stay.
+	void ClearRetiredImages(uint64_t keep_bytes = 0);
 	std::mutex m_retired_image_mutex;
 	std::vector<RetiredNativeImage> m_retired_images;
 	uint64_t m_retired_image_bytes = 0;
