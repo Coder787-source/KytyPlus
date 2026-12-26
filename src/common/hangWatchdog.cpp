@@ -314,6 +314,20 @@ uint32_t Unwind(CONTEXT* context, uint64_t live, uint64_t copy, uint64_t size, u
 	Common::HostException::LeaveProbe();
 	return count;
 }
+// Whether the 7 bytes before an address end with a near call: E8 rel32, or FF /2 with a register,
+// [reg], [reg+disp8], [reg+disp32], [rip+disp32] or SIB operand.
+bool FollowsCall(const uint8_t* before) {
+	if (before[2] == 0xe8) return true;
+	const auto indirect = [&](size_t length) {
+		const auto* at = before + 7 - length;
+		if (at[0] != 0xff || ((at[1] >> 3u) & 7u) != 2u) return false;
+		const uint32_t mod = at[1] >> 6u, rm = at[1] & 7u;
+		const size_t   sib  = mod != 3 && rm == 4 ? 1 : 0;
+		const size_t   disp = mod == 1 ? 1 : mod == 2 || (mod == 0 && rm == 5) ? 4 : 0;
+		return length == 2 + sib + disp;
+	};
+	return indirect(2) || indirect(3) || indirect(4) || indirect(6) || indirect(7);
+}
 void WriteStacks(FILE* file) {
 	const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
 	if (snapshot == INVALID_HANDLE_VALUE) return;
@@ -336,6 +350,7 @@ void WriteStacks(FILE* file) {
 			}
 		}
 	}
+	const size_t            guest_begin = module_count;
 	const char*             module_kind = nullptr;
 	std::array<uint64_t, 8> range {};
 	for (const auto& guest: g_modules)
@@ -419,6 +434,27 @@ void WriteStacks(FILE* file) {
 					break;
 				}
 			if (!found) std::fprintf(file, "  guest/unknown 0x%llx\n", frames[i]);
+		}
+		// Guest code has no unwind data, so the frames above end a few hundred bytes into its stack.
+		// List every stack word that follows a call instruction of a guest module: the guest's call
+		// chain, innermost first, with possible stale entries.
+		uint32_t listed = 0;
+		for (size_t at = 0; at + 8 <= copied && listed < 96; at += 8) {
+			uint64_t value = 0;
+			std::memcpy(&value, stack.data() + at, sizeof(value));
+			for (size_t m = guest_begin; m < module_count; ++m) {
+				if (value < modules[m].base + 8 || value >= modules[m].base + modules[m].size) continue;
+				uint8_t code[7] {};
+				SIZE_T  read = 0;
+				if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(value - 7), code,
+				                      sizeof(code), &read) &&
+				    read == sizeof(code) && FollowsCall(code)) {
+					std::fprintf(file, "  guest-return rsp+0x%zx %s+0x%llx\n", at, modules[m].name,
+					             value - modules[m].base);
+					++listed;
+				}
+				break;
+			}
 		}
 	}
 	CloseHandle(snapshot);
@@ -567,7 +603,10 @@ void StartMonitor(std::string_view trace_directory) {
 					}
 					// One line per stall report, after every thread was resumed (not during a fatal
 					// shutdown, which may be tearing the log down).
-					if (!terminal) Log::WriteToConsoleAndLog(fmt::format(
+					if (!terminal && periodic) Log::WriteToConsoleAndLog(fmt::format(
+					    "Hang watchdog: periodic report {}/{} (flips={}) written to {}\n", reports,
+					    max_reports, g_flips.load(), path));
+					else if (!terminal) Log::WriteToConsoleAndLog(fmt::format(
 					    "Hang watchdog: no {} for {} ms (flips={}); report {}/{} written to {}\n",
 					    flips_only ? "flip" : "flip or submission", timeout, g_flips.load(),
 					    reports, max_reports, path));
