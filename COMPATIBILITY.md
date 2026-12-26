@@ -49,6 +49,7 @@ Each row records the latest available result for a game on one operating system 
 | Silent Hill 2 Remake | PPSA08709 | Windows | Other (interactive content-warning screen; stable 4-min run, single-digit FPS, first iGPU result; could boot further but untested, upstream baseline: crash at boot/splash #210, #77) | v3.5 | maintainer (Radeon 840M) |
 | Smurfs Kart | PPSA14050 | Windows | Reaches menu (in-menu display works; black screen when race starts; historical recording now unavailable). | v3.9 | [#HI2zP3J08RQ](https://www.youtube.com/watch?v=HI2zP3J08RQ) |
 | Sonic Superstars | PPSA06888 | Windows | Playable | Source build (game 01.001.008; see notes) | [#12](https://github.com/Coder787-source/KytyPlus/issues/12) |
+| Teenage Mutant Ninja Turtles: Shredder's Revenge | PPSA06732 | Windows | Playable (game 01.010.000; RTX 5060 Ti; about 60 FPS native; Episode 1 completed on source build 70bc141, story and combat retested on v8.8; online not tested). | v8.8 | [#39 update](https://github.com/Coder787-source/KytyPlus/issues/39#issuecomment-8076132657) |
 | Undisputed | PPSA21915 | Windows | Ingame (broken) (game 01.000.000; audio and HUD work, about 56 native FPS with FG off, arena and boxers invisible). | v7.5 | [#33 update](https://github.com/Coder787-source/KytyPlus/issues/33#issuecomment-7788842760) |
 
 ---
