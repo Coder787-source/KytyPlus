@@ -176,9 +176,10 @@ public:
 	// submission completed, `emit` gets one text record: extent, format, per-channel mean/min/max,
 	// NaN/Inf and all-zero counts, a hash of the sampled bytes and a 16x9 grid of region means; with
 	// `thumb_path` the sampled texels are also written there as float RGBA. False when no such
-	// image is cached or the format is block-compressed / multisampled.
+	// image is cached or the format is block-compressed. A multisampled colour image is resolved into
+	// a temporary image first when `resolve` is set, and refused otherwise.
 	bool DebugPassSample(uint64_t address, uint32_t want_width, uint32_t want_height, int aspect, uint32_t step,
-	                     const std::string& thumb_path, std::function<void(std::string)> emit);
+	                     const std::string& thumb_path, bool resolve, std::function<void(std::string)> emit);
 	[[nodiscard]] ImageId       FindImage(ImageDesc& desc, bool exact_format = false,
 	                                      RepeatLookup* record = nullptr);
 	// The lookup `record` describes, repeated for the same `desc` and `exact_format` (the caller

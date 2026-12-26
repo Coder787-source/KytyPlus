@@ -324,8 +324,10 @@ void TestWwePreset() {
 		Check(!ec, "install WWE preset");
 		const auto preset = LoadGamePreset(exe, "PPSA34299", unset);
 		const auto env = EnvFrom(preset.entries);
-		Check(preset.status == Status::Loaded && env.values.size() == 12 &&
-		          env.values.at("KYTY_PASS_DUMP_AUTO") == "100,30,8" &&
+		Check(preset.status == Status::Loaded && env.values.size() == 18 &&
+		          env.values.at("KYTY_PASS_DUMP_AUTO") == "130,20,10" &&
+		          env.values.at("KYTY_PASS_DUMP_SKIP_PS") == "947ce5267a9c1768" &&
+		          env.values.at("KYTY_DISPATCH_PEEK") == "b7@206160+64,b7@404160+64,b3+64,b6+64" &&
 		          env.values.at("KYTY_INDIRECT_VERTEX_BASE") == "1" &&
 		          env.values.at("KYTY_INDIRECT_FIRST_INDEX") == "1" &&
 		          env.values.at("KYTY_FRAME_TRACE_AUTO") == "15,60:3000" &&

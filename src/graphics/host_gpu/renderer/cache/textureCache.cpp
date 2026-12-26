@@ -2728,7 +2728,7 @@ static void PassSampleDecode(vk::Format format, int aspect, const uint8_t* p, fl
 }
 
 bool TextureCache::DebugPassSample(uint64_t address, uint32_t want_width, uint32_t want_height, int aspect,
-                                   uint32_t step, const std::string& thumb_path,
+                                   uint32_t step, const std::string& thumb_path, bool resolve,
                                    std::function<void(std::string)> emit) {
 	std::scoped_lock lock {m_lock};
 	ImageId          found {};
@@ -2753,8 +2753,23 @@ bool TextureCache::DebugPassSample(uint64_t address, uint32_t want_width, uint32
 		if (vk::to_string(format).find("S8") == std::string::npos) return false;
 		bytes = 1;
 	}
-	if (image.info.samples != 1 || bytes == 0 || block[0] != 1 || block[1] != 1) {
+	if (bytes == 0 || block[0] != 1 || block[1] != 1) {
 		return false;
+	}
+	// A multisampled colour target: its resolved copy (sample average).
+	std::shared_ptr<Image> resolved;
+	if (image.info.samples != 1) {
+		if (!resolve || aspect != 0 || image.backing.image_type != vk::ImageType::e2D) {
+			return false;
+		}
+		auto info            = image.info;
+		info.samples         = 1;
+		info.resources       = {1, 1};
+		info.data            = {};
+		info.stencil         = {};
+		info.metadata        = {};
+		resolved             = std::make_shared<Image>(m_graphics, m_scheduler, info, 0u);
+		resolved->Resolve(image, {0, 1, 0, 1}, {0, 1, 0, 1});
 	}
 	step                     = std::max(step, 1u);
 	const uint32_t width     = image.info.extent.width;
@@ -2776,7 +2791,7 @@ bool TextureCache::DebugPassSample(uint64_t address, uint32_t want_width, uint32
 	auto           buffer = std::make_shared<Buffer>(m_graphics, m_scheduler, MemoryUsage::Download, 0,
 	                                       vk::BufferUsageFlagBits::eTransferDst,
 	                                       Common::AlignUp(size, uint64_t {4}));
-	image.Download(copies, buffer->Handle(), 0, size);
+	(resolved != nullptr ? *resolved : image).Download(copies, buffer->Handle(), 0, size);
 	vk::MemoryBarrier2 to_host {};
 	to_host.srcStageMask  = vk::PipelineStageFlagBits2::eAllCommands;
 	to_host.srcAccessMask = vk::AccessFlagBits2::eMemoryWrite;
@@ -2787,8 +2802,13 @@ bool TextureCache::DebugPassSample(uint64_t address, uint32_t want_width, uint32
 	dependency.pMemoryBarriers    = &to_host;
 	m_scheduler.Current().HelperSink().pipelineBarrier2(dependency);
 	const auto head = fmt::format("{}x{} vk{} {} img{}", width, height, static_cast<uint32_t>(format),
-	                              aspect == 0 ? "color" : aspect == 1 ? "depth" : "stencil", found.index);
-	m_scheduler.DeferOperation([buffer, size, head, format, aspect, bytes, width, rows, step, thumb_path,
+	                              resolved != nullptr ? "msaa-color"
+	                              : aspect == 0       ? "color"
+	                              : aspect == 1       ? "depth"
+	                                                  : "stencil",
+	                              found.index);
+	// The temporary resolve target lives until its copy has completed.
+	m_scheduler.DeferOperation([buffer, resolved, size, head, format, aspect, bytes, width, rows, step, thumb_path,
 	                            emit = std::move(emit)] {
 		buffer->Invalidate(0, size);
 		const auto*    data = buffer->Mapped().data();

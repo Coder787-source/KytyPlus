@@ -102,7 +102,11 @@ void Flush(RenderContext& context);
 bool Capturing();
 void NoteOp(char kind, uint64_t hash);
 void NoteOutput(uint64_t address, uint32_t width, uint32_t height, int aspect);
+bool SkipsDraw(uint64_t ps_hash);
 } // namespace PassDump
+// KYTY_FRAME_TRACE_DETAIL (renderCompute.cpp).
+bool FrameTraceDetail(uint64_t hash, uint64_t code_address);
+void FrameTraceBuffer(uint64_t hash, uint32_t index, uint64_t address, uint64_t size);
 
 // KYTY_GPU_INSTANCE_COUNT=1 (default off, live; GT7 fork dcac2bb4f): a draw without its own
 // instance count inherits the one a native indirect draw left in GPU memory. The command processor
@@ -7185,7 +7189,29 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 				                    r.NumRecords());
 			}
 		}
+		// How the draw meets its targets.
+		if (state.color_count != 0) {
+			const auto& regs = buffer.GetRegisters();
+			text += fmt::format(" | mask={:x} rop={:x}/{:x}", regs.GetRenderTargetMask(), regs.GetColorControl().mode,
+			                    regs.GetColorControl().op);
+			for (uint32_t i = 0; i < state.color_count && i < 2; i++) {
+				const auto& bc = regs.GetBlendControl(i);
+				text += fmt::format(" blend{}={}:{}/{}/{},{}/{}/{}", i, bc.enable ? 1 : 0, bc.color_srcblend,
+				                    bc.color_comb_fcn, bc.color_destblend, bc.alpha_srcblend, bc.alpha_comb_fcn,
+				                    bc.alpha_destblend);
+			}
+			text += fmt::format(" samples={}", state.color_info[0].desc.info.samples);
+		}
 		LOGF("%s\n", text.c_str());
+		if (ps != nullptr && state.ps_input_info.stage.resources != nullptr &&
+		    FrameTraceDetail(ps->shader_hash, buffer.GetShaders().GetPs().ps_regs.data_addr)) {
+			const auto& resources = *state.ps_input_info.stage.resources;
+			for (uint32_t i = 0; i < ps->info.buffers.size() && i < resources.buffers.size(); i++) {
+				const auto r = DecodeNativeDescriptor<ShaderBufferResource>(resources.buffers[i]);
+				FrameTraceBuffer(ps->shader_hash, i, r.Base48(),
+				                 uint64_t {r.NumRecords()} * std::max<uint64_t>(r.Stride(), 1));
+			}
+		}
 	}
 	// KYTY_CONT_KERNEL: both tests below are functions of the run key (registers and programs) and
 	// passed for the record.
@@ -8176,7 +8202,9 @@ void RenderExecutor::ExecutePreparedDraw(uint64_t submit_id, CommandBuffer& buff
 	    (g_draw_skip_vs.Get() != 0 && state.vertex_info[0].stage.program != nullptr &&
 	     g_draw_skip_vs_set.Contains(state.vertex_info[0].stage.program->shader_hash)) ||
 	    (g_draw_skip_ps.Get() != 0 && state.ps_active && state.ps_input_info.stage.program != nullptr &&
-	     g_draw_skip_ps_set.Contains(state.ps_input_info.stage.program->shader_hash));
+	     g_draw_skip_ps_set.Contains(state.ps_input_info.stage.program->shader_hash)) ||
+	    (PassDump::Capturing() && state.ps_active && state.ps_input_info.stage.program != nullptr &&
+	     PassDump::SkipsDraw(state.ps_input_info.stage.program->shader_hash)); // KYTY_PASS_DUMP_SKIP_PS
 	const bool draw_stats = DrawStats::Path() != nullptr && !skip_draw && state.depth_info.desc.info.data.address != 0 &&
 	                        state.depth_info.depth_write_enable;
 	// KYTY_ENC_OFFLOAD: the draw part follows the bindings part (BeginRendering settled it if it
