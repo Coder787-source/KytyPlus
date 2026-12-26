@@ -366,6 +366,9 @@ public:
 
 	void UnmapMemory(uint64_t address, uint64_t size);
 	void ProcessDownloadImages();
+	// KYTY_READBACK_TILED_TEXELS: records the queued write-backs of small tiled images now, ahead of
+	// the end-of-pipe label about to be recorded (GPU thread).
+	void PublishSmallTiledImages();
 	// With storage readback (Config::ReadbackStorageImagesEnabled, upstream 9678c59b7), a GL2
 	// writeback makes GPU-written images visible to the CPU; returns whether a download was
 	// recorded.

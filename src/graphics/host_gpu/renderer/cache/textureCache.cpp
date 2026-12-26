@@ -3033,6 +3033,43 @@ static uint64_t SmallLinearReadbackBytes() {
 	return bytes;
 }
 
+// KYTY_READBACK_TILED_TEXELS=<n> (default 0: off; San Andreas preset): GPU-written single-sample
+// tiled images of at most n texels are copied back to guest memory, as --readback-tiled-images does
+// for up to 64x64, and before the next end-of-pipe label (PublishSmallTiledImages), so a guest that
+// waits for its fence reads the new bytes. Unreal Engine 4 renders the sky light's irradiance (nine
+// spherical harmonics) into a 9x1 RGBA16F target once per capture and reads it on the CPU; with the
+// stale bytes the ambient light is lost and shaded places are black. The first 64 write-backs are
+// logged with their first dwords.
+static uint64_t TiledReadbackTexels() {
+	static constexpr auto texels_init = [] {
+		const char* value = std::getenv("KYTY_READBACK_TILED_TEXELS");
+		const auto  count = value != nullptr ? std::strtoull(value, nullptr, 10) : 0ull;
+		return std::min<uint64_t>(count, SmallTiledReadbackTexels);
+	};
+	static constinit Common::StaticOnce<std::remove_cvref_t<decltype(texels_init())>> texels_once;
+	const uint64_t& texels = texels_once.Get(texels_init);
+	return texels;
+}
+
+static void LogSmallTiledWriteBack(const ImageInfo& info, uint64_t frame, const uint8_t* data) {
+	static std::atomic<uint32_t> logged {0};
+	if (logged.load(std::memory_order_relaxed) >= 64 ||
+	    logged.fetch_add(1, std::memory_order_relaxed) >= 64) {
+		return;
+	}
+	std::array<uint32_t, 18> dwords {};
+	const auto bytes = std::min<uint64_t>(info.data.size, sizeof(dwords));
+	std::memcpy(dwords.data(), data, bytes);
+	std::string text;
+	for (uint64_t i = 0; i < bytes / 4; i++) {
+		text += fmt::format(" {:08x}", dwords[i]);
+	}
+	LOGF("SmallTiledReadback: frame=%" PRIu64 " addr=0x%" PRIx64 " size=0x%" PRIx64
+	     " extent=%ux%u fmt=%u data=%s\n",
+	     frame, info.data.address, info.data.size, info.extent.width, info.extent.height,
+	     static_cast<uint32_t>(info.pixel_format), text.c_str());
+}
+
 // KYTY_READBACK_LINEAR_COPIES=1 (default off; Ghost of Yotei preset): with --readback-linear-images,
 // GPU-written linear depth targets and image copy destinations are read back after each
 // submission too, not only storage images and color targets. Erlou93/KytyPS5-Yotei M118: the
@@ -3055,7 +3092,8 @@ void TextureCache::TrackImageDownload(ImageId id, Image& image) {
 	                     info.extent.depth * info.resources.layers;
 	const bool small_linear = SmallLinearReadbackBytes() != 0 && info.samples == 1 &&
 	                          info.data.size <= SmallLinearReadbackBytes();
-	if (!info.data.Empty() && (info.IsTiled() ? m_readback_tiled_images && texels <= SmallTiledReadbackTexels
+	if (!info.data.Empty() && (info.IsTiled() ? (m_readback_tiled_images && texels <= SmallTiledReadbackTexels) ||
+	                                               (info.samples == 1 && texels <= TiledReadbackTexels())
 	                                         : m_readback_linear_images || small_linear)) {
 		if (!image.IsGpuModified()) {
 			EXIT("TextureCache: cannot enroll a non-GPU-owned image for download\n");
@@ -10541,9 +10579,17 @@ bool TextureCache::DownloadImageMemory(ImageId id, std::shared_ptr<std::atomic_b
 		    });
 		return true;
 	}
+	// Images only, a handful of bytes each: see KYTY_READBACK_TILED_TEXELS.
+	const bool log_small = TiledReadbackTexels() != 0 && image.info.IsTiled() &&
+	                       static_cast<uint64_t>(image.info.extent.width) * image.info.extent.height *
+	                               image.info.extent.depth * image.info.resources.layers <=
+	                           TiledReadbackTexels();
 	m_scheduler.DeferPriorityOperation([this, &download, range, mapped, offset, publication, pending, done,
-	                                    release_trap] {
+	                                    release_trap, log_small, info = image.info, frame = Frame()] {
 		download.Invalidate(offset, range.size);
+		if (log_small) {
+			LogSmallTiledWriteBack(info, frame, mapped);
+		}
 		WriteBackImageBytes(range, mapped, pending);
 		release_trap();
 		m_buffer_cache.EndBackingPublication(publication);
@@ -12314,7 +12360,8 @@ void TextureCache::ReportVram() {
 }
 
 void TextureCache::ProcessDownloadImages() {
-	if (!m_readback_linear_images && !m_readback_tiled_images && SmallLinearReadbackBytes() == 0) {
+	if (!m_readback_linear_images && !m_readback_tiled_images && SmallLinearReadbackBytes() == 0 &&
+	    TiledReadbackTexels() == 0) {
 		return;
 	}
 	std::scoped_lock lock {m_lock};
@@ -12349,6 +12396,27 @@ void TextureCache::ProcessDownloadImages() {
 		            m_frame.load(std::memory_order_relaxed), done, refused, skipped);
 	}
 	m_download_images.clear();
+}
+
+void TextureCache::PublishSmallTiledImages() {
+	const auto limit = TiledReadbackTexels();
+	if (limit == 0) {
+		return;
+	}
+	std::scoped_lock lock {m_lock};
+	std::erase_if(m_download_images, [&](ImageId id) {
+		const auto* image = m_slot_images.try_get(id);
+		if (image == nullptr || !image->registered || !image->IsGpuModified()) {
+			return true;
+		}
+		const auto& info   = image->info;
+		const auto  texels = static_cast<uint64_t>(info.extent.width) * info.extent.height *
+		                     info.extent.depth * info.resources.layers;
+		if (!info.IsTiled() || info.samples != 1 || texels > limit) {
+			return false;
+		}
+		return DownloadImageMemory(id);
+	});
 }
 
 uint64_t TextureCache::WriteBackTick(uint64_t address, uint64_t size) {
