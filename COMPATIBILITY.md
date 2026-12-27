@@ -33,24 +33,28 @@ Each row records the latest available result for a game on one operating system 
 
 | Title | Title ID | OS | Status | Last tested (version) | Report |
 |---|---|---|---|---|---|
-| Astro Bot | PPSA21564 | macOS | Does not boot (M4 Pro; KosmicKrisp DMEM mapping failure, MoltenVK shaderCullDistance startup rejection). | v7.5 | [#30 update](https://github.com/Coder787-source/KytyPlus/issues/30#issuecomment-7771662597) |
-| Astro Bot | PPSA21564 | Windows | Boots (Windows 10)/In-Game(Windows 11) | v8.2 | [#40](https://github.com/Coder787-source/KytyPlus/issues/40) |
+| 007 First Light | PPSA11386 | Windows | Ingame (broken) (game 01.018.000; opening story at about 3–6 FPS, then GPU device loss). | v8.9 | [#41 update](https://github.com/Coder787-source/KytyPlus/issues/41#issuecomment-8081824117) |
+| Astro Bot | PPSA21564 | macOS | Other (M4 Pro; runs 22+ seconds past the earlier startup errors with audio; what shows on screen is not confirmed). | v8.6 | [#30 update](https://github.com/Coder787-source/KytyPlus/issues/30#issuecomment-7998734376) |
+| Astro Bot | PPSA21564 | Windows | Ingame (unrated) (intro movie sound runs 2–4 s ahead of the picture; stutter while shaders build). | v8.9 | [#44 update](https://github.com/Coder787-source/KytyPlus/issues/44#issuecomment-8092374774) |
 | Astro's Playroom | PPSA01325 | Windows | Does not boot (reported patch/launcher issue; no gameplay verified in this report). | v3.8 | [#13](https://github.com/Coder787-source/KytyPlus/issues/13) |
 | Crash Bandicoot 4: It's About Time | PPSA02433 | Windows | Ingame (broken) (intro cutscene chain plays end-to-end; gameplay starts but is broken - crashes or corrupt visuals; upstream v0.0.5.5 gets farther than KytyPlus - #88) | v3.8 | maintainer (Radeon 840M) + [#88](https://github.com/KytyPS5/KytyPS5/issues/88) |
 | Dead Cells | PPSA15554 | Windows | Playable | v4.1 | [#3](https://github.com/Coder787-source/KytyPlus/issues/3) |
 | Demon's Souls | PPSA01341 | Windows | Ingame (broken) (tutorial reached, about 1 FPS). | v5.7 | [#17 update](https://github.com/Coder787-source/KytyPlus/issues/17#issuecomment-6519253610) |
-| Dynasty Warriors: Origins | PPSA15972 | Windows | Playable (game 01.008.000; RTX 5060 Ti; about 50 FPS average over sessions of 1 h 50 min and 1 h 2 min without a crash; stutters while shaders build the first time; hair glitch seen at Puyang Inn). | v8.9 | [#33 update](https://github.com/Coder787-source/KytyPlus/issues/33#issuecomment-8101776670) |
+| Dynasty Warriors: Origins | PPSA15972 | Windows | Playable (game 01.008.000; about 50 FPS, nearly 3 hours without a crash; some battle stutter and one hair glitch seen). | v8.9 | [#33 update](https://github.com/Coder787-source/KytyPlus/issues/33#issuecomment-8101776670) |
+| Grand Theft Auto: San Andreas – The Definitive Edition | PPSA03524 | Windows | Playable (game 01.003.000; about 16–20+ FPS, some very dark areas and brief stalls). | v8.9 | [#37 update](https://github.com/Coder787-source/KytyPlus/issues/37#issuecomment-8080968549) |
+| Grand Theft Auto VI | PPSA38500 | Windows | Boots / logos only (game 01.002.001; splash screen, then crashes while loading). | v8.9 | [#38 update](https://github.com/Coder787-source/KytyPlus/issues/38#issuecomment-8082207812) |
 | Gran Turismo 7 | PPSA01317 | Windows | Other (PKG installation failure; game not tested in gameplay). | 0.3.0 | [#20](https://github.com/Coder787-source/KytyPlus/issues/20) |
-| Halloween |  | Windows | Other (startup/boot crash; exact reached screen and game ID unconfirmed). | v7.5 | [#33](https://github.com/Coder787-source/KytyPlus/issues/33) |
+| Halloween | PPSA29340 | Windows | Reaches menu (game 01.011.000; menus render, story loading never finishes). | v8.9 | [#35 update](https://github.com/Coder787-source/KytyPlus/issues/35#issuecomment-8082790750) |
 | Klonoa Phantasy Reverie Series | PPSA04795 | Windows | Playable (historical recording; now unavailable). | v3.9 | [#WBa1htjsqc8](https://www.youtube.com/watch?v=WBa1htjsqc8&t=2s) |
 | LEGO Voyagers | PPSA23732 | macOS | Other (macOS M1; starts with music but black screen; no visible gameplay confirmed). | v5.7 | [#18 update](https://github.com/Coder787-source/KytyPlus/issues/18#issuecomment-6506723878) |
-| Marvel's Wolverine | PPSA03671 | Windows | Ingame (broken) (maintainer local experimental build; gameplay reached at roughly 1–2 FPS; not a released-build result). | Local experimental build (v7.5 era) | maintainer local test |
+| Marvel's Wolverine | PPSA03671 | Windows | Boots / logos only (game 01.001.005; GPU device loss before the main menu; the screen can black out for a few seconds). | v8.9 | [#34 update](https://github.com/Coder787-source/KytyPlus/issues/34#issuecomment-8082381157) |
 | Minecraft | PPSA17221 | Windows | Playable | v4.0 | maintainer |
 | Silent Hill 2 Remake | PPSA08709 | Windows | Other (interactive content-warning screen; stable 4-min run, single-digit FPS, first iGPU result; could boot further but untested, upstream baseline: crash at boot/splash #210, #77) | v3.5 | maintainer (Radeon 840M) |
 | Smurfs Kart | PPSA14050 | Windows | Reaches menu (in-menu display works; black screen when race starts; historical recording now unavailable). | v3.9 | [#HI2zP3J08RQ](https://www.youtube.com/watch?v=HI2zP3J08RQ) |
 | Sonic Superstars | PPSA06888 | Windows | Playable | Source build (game 01.001.008; see notes) | [#12](https://github.com/Coder787-source/KytyPlus/issues/12) |
-| Teenage Mutant Ninja Turtles: Shredder's Revenge | PPSA06732 | Windows | Playable (game 01.010.000; RTX 5060 Ti; about 60 FPS native; Episode 1 completed on source build 70bc141, story and combat retested on v8.8; online not tested). | v8.8 | [#39 update](https://github.com/Coder787-source/KytyPlus/issues/39#issuecomment-8076132657) |
-| Undisputed | PPSA21915 | Windows | Ingame (broken) (game 01.000.000; audio and HUD work, about 56 native FPS with FG off, arena and boxers invisible). | v7.5 | [#33 update](https://github.com/Coder787-source/KytyPlus/issues/33#issuecomment-7788842760) |
+| TMNT: Shredder's Revenge | PPSA06732 | Windows | Playable (about 60 FPS native; story and combat retested; online not tested). | v8.8 | [#39 update](https://github.com/Coder787-source/KytyPlus/issues/39#issuecomment-8076132657) |
+| Undisputed | PPSA21915 | Windows | Ingame (broken) (game 01.000.000; menus load quickly, but arena, ring, boxers and crowd are invisible in Quick Fight). | v8.9 | [#45](https://github.com/Coder787-source/KytyPlus/issues/45) |
+| WWE 2K26 | PPSA34299 | Windows | Ingame (broken) (game 01.006.000; matches run, but the wrestlers and 3D scene are invisible). | v8.9 | [#36 update](https://github.com/Coder787-source/KytyPlus/issues/36#issuecomment-8081368004) |
 
 ---
 
