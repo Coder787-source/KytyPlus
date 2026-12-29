@@ -456,7 +456,7 @@ void TestDwoAndHalloweenPresets() {
 		      "DWO cold pipeline prefetch settings");
 		const auto halloween = LoadGamePreset(exe, "PPSA29340", unset);
 		const auto halloween_env = EnvFrom(halloween.entries);
-		Check(halloween.status == Status::Loaded && halloween_env.values.size() == 14 &&
+		Check(halloween.status == Status::Loaded && halloween_env.values.size() == 11 &&
 		          // v8.8: CS 0xca9f6fd3f7ed97f9 alone compiled for about 16 s with every queue waiting.
 		          halloween_env.values.at("KYTY_PIPELINE_FAST_FIRST_COMPUTE") == "nvidia" &&
 		          // v8.7: CS 0x226267e2cc1a4aa2 (one function call) was skipped at the menu transition.
@@ -477,12 +477,12 @@ void TestDwoAndHalloweenPresets() {
 		          halloween_env.values.at("KYTY_HANG_WATCHDOG_MS") == "30000" &&
 		          halloween_env.values.at("KYTY_HANG_WATCHDOG_REPORTS") == "16",
 		      "Halloween records the threads behind its endless loading screen");
-		// v8.9: every DCC decision waited for the GPU (reason 152, aliased metadata; 215 ms of a 300 ms
-		// frame), and 150000 to 250000 pages a second were speculative dirty pages.
-		Check(halloween_env.values.at("KYTY_DCC_GPU_WIDE") == "3" &&
-		          halloween_env.values.at("KYTY_FAULT_AHEAD_SEQUENTIAL") == "1" &&
-		          halloween_env.values.at("KYTY_FAULT_AHEAD_ADAPT") == "256",
-		      "Halloween decides DCC on the GPU and limits speculative pages");
+		// v9.0 decided DCC on the GPU for this title (KYTY_DCC_GPU_WIDE=3, with fault-ahead limits):
+		// the house behind the menu no longer rendered and the story office never loaded (issue #35).
+		Check(!halloween_env.values.contains("KYTY_DCC_GPU_WIDE") &&
+		          !halloween_env.values.contains("KYTY_FAULT_AHEAD_SEQUENTIAL") &&
+		          !halloween_env.values.contains("KYTY_FAULT_AHEAD_ADAPT"),
+		      "Halloween keeps the v8.9 DCC and speculative page settings");
 		const auto explicit_clone = LoadGamePreset(exe, "PPSA29340", [](const std::string& key) {
 			return key == "KYTY_CFG_CLONE_REGIONS";
 		});
