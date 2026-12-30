@@ -135,6 +135,23 @@ LoadResult LoadGamePreset(const std::filesystem::path& executable_dir, std::stri
 	return result;
 }
 
+std::function<bool(const std::string&)> ChosenByUser(
+    const std::filesystem::path& executable_dir,
+    std::function<const char*(const char*)> value_of) {
+	auto bundled = executable_dir.empty()
+	                   ? LoadResult {}
+	                   : Load({executable_dir, executable_dir.parent_path()});
+	return [entries = std::move(bundled.entries), value_of = std::move(value_of)](const std::string& key) {
+		const char* value = value_of(key.c_str());
+		if (value == nullptr) {
+			return false;
+		}
+		return std::none_of(entries.begin(), entries.end(), [&](const Entry& entry) {
+			return entry.key == key && entry.value == value;
+		});
+	};
+}
+
 std::string TitleIdFromParamJson(std::string_view text) {
 	const auto document = nlohmann::json::parse(text.begin(), text.end(), nullptr, false);
 	if (document.is_discarded() || !document.is_object()) {

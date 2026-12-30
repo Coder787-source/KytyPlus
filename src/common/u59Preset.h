@@ -62,6 +62,14 @@ struct LoadResult {
                                         std::string_view title_id,
                                         const std::function<bool(const std::string&)>& is_set);
 
+// The `is_set` for LoadGamePreset: whether `key` holds a value somebody chose. The launcher (and
+// Launch-U59.ps1) put u59-preset.json into the environment before a title's file is loaded, and a
+// value that equals the bundled one must not hide the title's own file in presets/ (issue #37: San
+// Andreas's KYTY_PIPELINE_SKIP=1 lost to the bundled "0").
+[[nodiscard]] std::function<bool(const std::string&)> ChosenByUser(
+    const std::filesystem::path& executable_dir,
+    std::function<const char*(const char*)> value_of);
+
 // The title id of a game's sce_sys/param.json text: "titleId", else the nine characters of a
 // "contentId" (XX0000-PPSA01474_00-...); empty when neither is there or the text is not JSON.
 [[nodiscard]] std::string TitleIdFromParamJson(std::string_view text);

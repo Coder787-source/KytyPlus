@@ -566,9 +566,16 @@ static void ApplyTitlePreset(QProcess* process, const QString& title_id) {
 		return;
 	}
 	const std::filesystem::path dir(QApplication::applicationDirPath().toStdU16String());
-	const auto result = Common::U59Preset::LoadGamePreset(dir, title_id.toStdString(), [&](const std::string& key) {
-		return environment.contains(QString::fromStdString(key));
-	});
+	QByteArray value; // holds the last looked-up value while it is compared
+	const auto result = Common::U59Preset::LoadGamePreset(
+	    dir, title_id.toStdString(), Common::U59Preset::ChosenByUser(dir, [&](const char* key) -> const char* {
+		    const auto name = QString::fromUtf8(key);
+		    if (!environment.contains(name)) {
+			    return nullptr;
+		    }
+		    value = environment.value(name).toUtf8();
+		    return value.constData();
+	    }));
 	if (result.status == Common::U59Preset::Status::Missing) {
 		return;
 	}

@@ -1020,9 +1020,8 @@ static void ApplyTitlePresetFallback(int argc, char* argv[]) {
 	if (title_id.empty() || dir.empty()) {
 		return;
 	}
-	const auto result = U59Preset::LoadGamePreset(dir, title_id, [](const std::string& key) {
-		return std::getenv(key.c_str()) != nullptr;
-	});
+	const auto result = U59Preset::LoadGamePreset(
+	    dir, title_id, U59Preset::ChosenByUser(dir, [](const char* key) -> const char* { return std::getenv(key); }));
 	if (result.status == U59Preset::Status::Missing) {
 		return;
 	}

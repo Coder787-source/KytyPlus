@@ -191,6 +191,12 @@ void Run(const RunOptions& options) {
 	if (const char* title_preset = std::getenv("KYTY_TITLE_PRESET");
 	    title_preset != nullptr && title_preset[0] != '\0') {
 		Log::WriteToConsoleAndLog(fmt::format("Per-title preset applied: {}\n", title_preset));
+		// A copy next to the emulator or one folder up wins over presets/: easy to edit the wrong one.
+		const std::filesystem::path preset(std::u8string(reinterpret_cast<const char8_t*>(title_preset)));
+		if (preset.parent_path().filename() != "presets") {
+			Log::WriteToConsoleAndLog("Per-title preset: this copy is outside presets/, so the file for this "
+			                          "title in presets/ is not read\n");
+		}
 	}
 
 	int ok = atexit(KytyClose);

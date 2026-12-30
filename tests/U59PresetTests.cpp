@@ -551,6 +551,35 @@ void TestAstroPresets() {
 }
 
 // The emulator's own load of the title preset when the launcher did not apply it.
+// The launcher puts u59-preset.json into the environment first: its values must not hide a title's
+// own file in presets/, and a value somebody chose must still win.
+void TestBundledValuesDoNotHidePresets() {
+	const auto root = std::filesystem::temp_directory_path() /
+	                  ("kyty_bundled_preset_tests_" + std::to_string(KYTY_TEST_PID));
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+	const auto exe = root / "emulator";
+	std::filesystem::create_directories(exe / "presets", ec);
+	Check(!ec, "bundled preset test folders");
+	std::ofstream(exe / "u59-preset.json") << R"({"KYTY_PIPELINE_SKIP": "0", "KYTY_VRAM_STATS": "0"})";
+	std::ofstream(exe / "presets" / "u59-preset.PPSA03524.json")
+	    << R"({"KYTY_PIPELINE_SKIP": "1", "KYTY_VRAM_STATS": "1"})";
+
+	const auto environment = [](const char* key) -> const char* {
+		if (std::string_view(key) == "KYTY_PIPELINE_SKIP") {
+			return "0"; // the bundled value
+		}
+		return std::string_view(key) == "KYTY_VRAM_STATS" ? "2" : nullptr; // chosen by the user
+	};
+	const auto result = LoadGamePreset(exe, "PPSA03524", ChosenByUser(exe, environment));
+	const auto values = EnvFrom(result.entries).values;
+	Check(result.status == Status::Loaded && values.contains("KYTY_PIPELINE_SKIP"),
+	      "a bundled value does not hide the title's setting");
+	Check(!values.contains("KYTY_VRAM_STATS"), "a chosen value still wins");
+	std::filesystem::remove_all(root, ec);
+	std::puts("U59PresetTests: bundled values passed");
+}
+
 void TestEmulatorTitleFallback() {
 	Check(TitleIdFromParamJson(R"({"titleId": "PPSA01474", "contentId": "UP9000-PPSA01474_00-RATCHETPS5000000"})") ==
 	          "PPSA01474",
@@ -699,6 +728,7 @@ int main(int argc, char** argv) {
 	TestParse();
 	TestLoad();
 	TestLoadTitle();
+	TestBundledValuesDoNotHidePresets();
 	TestEmulatorTitleFallback();
 	TestShippedPreset();
 	TestAstroPresets();

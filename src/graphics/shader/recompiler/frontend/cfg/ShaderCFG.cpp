@@ -2680,6 +2680,10 @@ bool Structurize(Graph& graph) {
 			return true;
 		}
 	}
+	// The reason is the first attempt's, made with cloning off: say what the retries had enabled.
+	failure_reason += fmt::format(" (retries: KYTY_CFG_CLONE_EXITS={}, KYTY_CFG_CLONE_REGIONS={})",
+	                              GetCodegenOptions().cfg_clone_exits ? "on, did not help" : "off",
+	                              GetCodegenOptions().cfg_clone_regions ? "on, did not help" : "off");
 	SetFailure(graph, failure_kind, failure_block, failure_reason);
 	return false;
 }
