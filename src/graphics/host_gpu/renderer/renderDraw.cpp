@@ -3961,13 +3961,24 @@ enum class SkipRefusal : uint8_t { None, Stages, Occlusion, NotRecurrent, Progra
 constexpr const char* SkipRefusalNames[] = {"skippable", "stages", "occlusion", "not-recurrent",
                                             "program", "linear-target", "depth-clear"};
 
+// KYTY_PIPELINE_SKIP_MESH=1 (default off; on in the PPSA03524 preset): mesh (NGG/geometry) draws
+// may be skipped while their pipeline builds, under the same rules as the others. San Andreas
+// stood still for 1.1 s while the GPU thread built one 139k-word mesh shader's pipeline.
+static bool SkipMeshEnabled() {
+	static const bool on = [] {
+		const auto* value = std::getenv("KYTY_PIPELINE_SKIP_MESH");
+		return value != nullptr && std::strcmp(value, "1") == 0;
+	}();
+	return on;
+}
+
 static SkipRefusal DrawSkipRefusal(RenderContext& context, const DrawRenderState& state,
                                    std::span<const ShaderVertexInputInfo> vertex_stages, bool mesh_active) {
 	// KYTY_PIPELINE_SKIP_TESS: tessellated draws (LS/HS/TES) may be skipped too. GT7's car bodies
 	// and scenery are tessellated; their cold pipelines (200k-word stages) were built on the GPU
 	// thread while the game stood still (usa-ratt/KytyPS5-GT7 skips every draw that writes no memory).
 	const bool tess_ok = vertex_stages.size() == 3 && PipelineCache::SkipTessellatedEnabled();
-	if (mesh_active || (vertex_stages.size() != 1 && !tess_ok)) {
+	if ((mesh_active && !SkipMeshEnabled()) || (vertex_stages.size() != 1 && !tess_ok)) {
 		return SkipRefusal::Stages;
 	}
 	if (context.GetOcclusionCounter().Active() && !SkipOcclusionVisibleEnabled()) {
