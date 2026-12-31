@@ -7956,6 +7956,24 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_format, RepeatLookup
 	const bool recording = record != nullptr && record->valid;
 	MaterializeDccClear(result, desc, metadata_base_layer, recording ? &record->dcc : nullptr);
 	MaterializeCmaskClear(result, desc, metadata_base_layer, recording ? &record->cmask : nullptr);
+	// KYTY_CMASK_DRAW_EXPAND (from Jetsku/KytyPS5 PR 109; default off, =1 on): the colour block
+	// marks every CMASK tile it writes as expanded. The host renders uncompressed and never updates
+	// CMASK, so a guest that fast-clears CMASK with its own kernel and later reads it as data
+	// (Frostbite builds its UI tile mask from it) sees every tile as still cleared: a black menu.
+	// Binding a CMASK target for rendering marks its whole CMASK expanded, in order with the draws.
+	if (desc.cmask.valid && desc.type == BindingType::RenderTarget && desc.cmask.range.Valid()) {
+		static const bool draw_expand = [] {
+			const char* value = std::getenv("KYTY_CMASK_DRAW_EXPAND");
+			return value != nullptr && std::strcmp(value, "1") == 0;
+		}();
+		if (draw_expand) {
+			m_buffer_cache.FillBuffer(desc.cmask.range.address, desc.cmask.range.size, UINT32_MAX,
+			                          false);
+			if (recording) {
+				record->cmask.provable = false;
+			}
+		}
+	}
 	if (recording) {
 		record->valid = record->dcc.provable && record->cmask.provable;
 		if (!record->valid) {
