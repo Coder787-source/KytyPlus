@@ -30,6 +30,10 @@ uint32_t CurrentCpQueue();
 uint64_t CurrentCpSubmission();
 void     RegisterGuestCode(uint64_t base, uint64_t size, std::string_view name);
 void     NoteFatal(std::string_view text, std::string_view file, uint32_t line);
+// The guest fault context (registers, code bytes, stack). Kept in the snapshot so that it is on
+// disk even when the log goes to the console or nowhere. The first report wins; call it before the
+// fatal exit.
+void     NoteFaultReport(std::string_view report);
 void     NoteFlip();
 void     NoteSubmission();
 void     NotePacket(uint32_t queue, uint64_t submission, uint64_t address, uint32_t opcode,

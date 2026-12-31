@@ -18,6 +18,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -28,6 +29,7 @@
 #include <tlhelp32.h>
 #else
 #include <unistd.h>
+extern char** environ;
 #endif
 
 namespace HangWatchdog {
@@ -82,6 +84,9 @@ Record                              g_fatal;
 std::atomic_flag                    g_fatal_claimed = ATOMIC_FLAG_INIT;
 std::array<std::atomic<char>, 1024> g_fatal_text {};
 std::array<std::atomic<char>, 128>  g_fatal_file {};
+std::array<char, 32768>             g_fault_report {};
+std::atomic<size_t>                 g_fault_report_size {0};
+std::atomic_flag                    g_fault_report_claimed = ATOMIC_FLAG_INIT;
 std::array<Thread, MaxThreads>      g_threads;
 std::array<Queue, MaxQueues>        g_queues;
 std::array<Event, MaxEvents>        g_events;
@@ -179,6 +184,23 @@ bool Read(const Record& record, const char*& kind, std::array<uint64_t, 8>& args
 	}
 	return false;
 }
+// The KYTY_ environment variables, which is where title presets and the launcher put their switches.
+std::vector<std::string> KytySettings() {
+	std::vector<std::string> settings;
+	const auto               add = [&settings](std::string_view entry) {
+		if (entry.starts_with("KYTY_") && settings.size() < 128) settings.emplace_back(entry.substr(0, 200));
+	};
+#ifdef _WIN32
+	if (auto* block = GetEnvironmentStringsA(); block != nullptr) {
+		for (const char* entry = block; *entry != 0; entry += std::strlen(entry) + 1) add(entry);
+		FreeEnvironmentStringsA(block);
+	}
+#else
+	for (char** entry = environ; entry != nullptr && *entry != nullptr; ++entry) add(*entry);
+#endif
+	std::sort(settings.begin(), settings.end());
+	return settings;
+}
 std::string Snapshot() {
 	std::string out = fmt::format(
 	    "Kyty hang watchdog v1\nbuild={}\npid={} t_ms={} flips={} cp_submissions={} overflow={}\n",
@@ -194,6 +216,13 @@ std::string Snapshot() {
 	if (Read(g_fatal, kind, a))
 		out += fmt::format("fatal-before-shutdown tid={} t_ms={} file='{}' line={} message='{}'\n",
 		                   a[1], a[2], ReadName(g_fatal_file), a[0], ReadName(g_fatal_text));
+	if (const auto size = g_fault_report_size.load(std::memory_order_acquire); size != 0) {
+		out += "guest-fault-report:\n";
+		out.append(g_fault_report.data(), size);
+		if (out.back() != '\n') out += '\n';
+	}
+	// Which switches this run had: a tester cannot check a title preset without the log.
+	for (const auto& setting: KytySettings()) out += fmt::format("setting {}\n", setting);
 	for (const auto& module: g_modules)
 		if (Read(module.range, kind, a))
 			out += fmt::format("guest-module name='{}' base=0x{:x} size=0x{:x}\n",
@@ -705,6 +734,12 @@ void RegisterGuestCode(uint64_t base, uint64_t size, std::string_view name) {
 	}
 	CopyName(g_modules[index].name, name);
 	Store(g_modules[index].range, "guest-module", {base, size});
+}
+void NoteFaultReport(std::string_view report) {
+	if (!Enabled() || g_fault_report_claimed.test_and_set(std::memory_order_acquire)) return;
+	const auto size = std::min(report.size(), g_fault_report.size());
+	std::memcpy(g_fault_report.data(), report.data(), size);
+	g_fault_report_size.store(size, std::memory_order_release);
 }
 void NoteFatal(std::string_view text, std::string_view file, uint32_t line) {
 	if (!Enabled() || g_fatal_claimed.test_and_set(std::memory_order_acquire)) return;

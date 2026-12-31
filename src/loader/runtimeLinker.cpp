@@ -3,6 +3,7 @@
 #include "common/assert.h"
 #include "common/common.h"
 #include "common/crashContext.h"
+#include "common/hangWatchdog.h"
 #include "common/debugCounters.h"
 #include "common/emulatorConfig.h"
 #include "common/file.h"
@@ -1156,6 +1157,7 @@ static bool KytyExceptionHandler(const Common::HostException::ExceptionInfo& exc
 			}
 		}
 #endif
+		HangWatchdog::NoteFaultReport(report);
 		Log::WriteToConsoleAndLog(report);
 		std::fflush(stdout);
 	}

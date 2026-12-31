@@ -302,9 +302,15 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
   ProbeFaults();
 #endif
+  HangWatchdog::NoteFaultReport("--- Guest fault context ---\nrax=1\n");
+  HangWatchdog::NoteFaultReport("a later fault");
   HangWatchdog::NoteFatal("first mock fatal", "source/renderer.cpp", 53);
   HangWatchdog::NoteFatal("later cleanup failure", "source/cleanup.cpp", 99);
   const auto fatal = HangWatchdog::SnapshotForTest();
+  Check(fatal.find("guest-fault-report:\n--- Guest fault context ---\nrax=1\n") !=
+                std::string::npos &&
+            fatal.find("a later fault") == std::string::npos,
+        "first guest fault report kept");
   Check(fatal.find("file='renderer.cpp' line=53 message='first mock fatal'") !=
                 std::string::npos &&
             fatal.find("later cleanup failure") == std::string::npos,
