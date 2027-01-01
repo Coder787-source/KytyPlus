@@ -2262,7 +2262,11 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 	program->mapped_size += tls_stubs_size;
 	const bool emulate_amd = Config::AmdCpuEnabled();
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
-	const bool protect_memory_faults = Config::RedZoneProtectionEnabled();
+	// KYTY_RED_ZONE=1 (default off; Madden 27 preset, #46): the patch --redzone turns on, so a
+	// title preset can ask for it. A memory fault's exception frame can overwrite the red zone.
+	const char* red_zone_env = std::getenv("KYTY_RED_ZONE");
+	const bool  protect_memory_faults =
+	    Config::RedZoneProtectionEnabled() || (red_zone_env != nullptr && red_zone_env[0] == '1');
 #else
 	const bool protect_memory_faults = false;
 #endif
